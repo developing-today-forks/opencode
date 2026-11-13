@@ -124,4 +124,20 @@ describe("SessionHedge.race", () => {
       }),
     ),
   )
+
+  it.live("fails a leg instead of retaining more than its bounded pre-winner event buffer", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const result = yield* SessionHedge.race({
+          primary: Stream.fromIterable(Array.from({ length: 300 }, () => LLMEvent.stepStart({ index: 0 }))),
+          afterMs: 1_000,
+          deadlineMs: 2_000,
+          start: Effect.succeed(Option.none()),
+        })
+        const error = yield* result.stream.pipe(Stream.runCollect, Effect.flip)
+        expect(error).toBeInstanceOf(AIError)
+        expect(error.reason).toBeInstanceOf(ProviderInternalError)
+      }),
+    ),
+  )
 })

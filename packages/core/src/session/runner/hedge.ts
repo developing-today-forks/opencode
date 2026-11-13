@@ -1,6 +1,6 @@
 export * as SessionHedge from "./hedge.js"
 
-import { type AIError, LLMEvent } from "@opencode/ai"
+import { AIError, LLMEvent, ProviderInternalError } from "@opencode/ai"
 import { type Cause, Deferred, Effect, Exit, Fiber, Option, Queue, type Scope, Stream } from "effect"
 
 /** Events that mean the model has started answering. Nothing is published, and no tool runs, before
@@ -16,6 +16,8 @@ const OUTPUT = new Set<LLMEvent["type"]>([
   "media",
 ])
 
+const BUFFER_CAPACITY = 256
+
 export const isOutput = (event: LLMEvent) => OUTPUT.has(event.type)
 
 type Settled = { readonly status: "output" | "failed"; readonly at: number }
@@ -30,13 +32,22 @@ interface Leg {
 
 const startLeg = (source: Stream.Stream<LLMEvent, AIError>): Effect.Effect<Leg, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const queue = yield* Queue.unbounded<LLMEvent, AIError | Cause.Done>()
+    const queue = yield* Queue.bounded<LLMEvent, AIError | Cause.Done>(BUFFER_CAPACITY)
     const settled = yield* Deferred.make<Settled>()
     let output = false
     const fiber = yield* source.pipe(
       Stream.runForEach((event) =>
         Effect.suspend(() => {
-          Queue.offerUnsafe(queue, event)
+          // A hedge has no consumer until it wins; cap retained events and fail rather than
+          // allowing a verbose provider or stalled winner consumer to grow memory without bound.
+          if (!Queue.offerUnsafe(queue, event)) {
+            const error = new AIError({
+              reason: new ProviderInternalError({ message: `Hedge leg exceeded its ${BUFFER_CAPACITY}-event buffer` }),
+            })
+            return Deferred.succeed(settled, { status: "failed" as const, at: performance.now() }).pipe(
+              Effect.andThen(Effect.fail(error)),
+            )
+          }
           if (output) return Effect.void
           if (isOutput(event)) {
             output = true
