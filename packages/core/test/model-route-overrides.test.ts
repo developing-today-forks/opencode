@@ -545,3 +545,38 @@ describe("traced weights (#589)", () => {
     expect(trace.demotion).toBe(ModelRoute.weightOf(sonnet, 4, now + 3, rulesScope))
   })
 })
+
+describe("ModelRouteOverrides corrupt store (#2771)", () => {
+  const storeFile = () => path.join(dir, "route-overrides.json")
+  const corrupt = `{"version":1,"overrides":[{"id":"keep-me","action":"avoid","providers":["openai"],"until":${now + DAY}}`
+
+  test("add refuses to overwrite a store that is not valid JSON and leaves its bytes untouched", () => {
+    fs.writeFileSync(storeFile(), corrupt)
+    expect(() => ModelRouteOverrides.add(draft({ id: "new", providers: ["openai"] }))).toThrow("not valid JSON")
+    expect(fs.readFileSync(storeFile(), "utf8")).toBe(corrupt)
+  })
+
+  test("remove refuses to overwrite a store that is not valid JSON and leaves its bytes untouched", () => {
+    fs.writeFileSync(storeFile(), corrupt)
+    expect(() => ModelRouteOverrides.remove("keep-me")).toThrow("not valid JSON")
+    expect(fs.readFileSync(storeFile(), "utf8")).toBe(corrupt)
+  })
+
+  test("current() still reads a corrupt store as no overrides, so routing never stops", () => {
+    fs.writeFileSync(storeFile(), corrupt)
+    expect(ModelRouteOverrides.current()).toEqual([])
+  })
+
+  test("a missing store file is an empty store: add creates it", () => {
+    expect(fs.existsSync(storeFile())).toBe(false)
+    ModelRouteOverrides.add(draft({ id: "first", providers: ["openai"] }))
+    expect(ModelRouteOverrides.current().map((item) => item.id)).toEqual(["first"])
+  })
+
+  test("add and remove still work on a well-formed store", () => {
+    ModelRouteOverrides.add(draft({ id: "a", providers: ["openai"] }))
+    ModelRouteOverrides.add(draft({ id: "b", providers: ["anthropic"] }))
+    ModelRouteOverrides.remove("a")
+    expect(ModelRouteOverrides.current().map((item) => item.id)).toEqual(["b"])
+  })
+})

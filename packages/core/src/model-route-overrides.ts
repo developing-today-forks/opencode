@@ -302,13 +302,38 @@ function fileMode(file: string) {
   }
 }
 
+/** The write paths build their replacement list from the store's current contents, so a store
+ * file that exists but is not valid JSON must refuse the write: `current()` deliberately reads
+ * it as no overrides (routing must never stop), but building on that reading would overwrite
+ * the file and silently erase every override it holds. Mirrors the plan store's contract in
+ * model-plan.ts — a missing file is an empty store; a malformed one is an error (#2771). */
+const guardAgainstCorruptStore = () => {
+  const file = filePath()
+  let raw: string
+  try {
+    raw = fs.readFileSync(file, "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return
+    throw error
+  }
+  try {
+    JSON.parse(raw)
+  } catch {
+    throw new Error(`${file} is not valid JSON. Fix or move it before changing route overrides.`)
+  }
+}
+
 /** Adds one override, replacing any with the same id. */
-export const add = (item: Override, now = Date.now()) =>
-  save([...current().filter((existing) => existing.id !== item.id), item], now)
+export const add = (item: Override, now = Date.now()) => {
+  guardAgainstCorruptStore()
+  return save([...current().filter((existing) => existing.id !== item.id), item], now)
+}
 
 /** Removes one override, e.g. when the user says the interpretation was wrong. */
-export const remove = (id: string, now = Date.now()) =>
-  save(
+export const remove = (id: string, now = Date.now()) => {
+  guardAgainstCorruptStore()
+  return save(
     current().filter((item) => item.id !== id),
     now,
   )
+}
