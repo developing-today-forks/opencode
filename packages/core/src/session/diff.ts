@@ -28,7 +28,7 @@ export class MalformedLocationError extends Schema.TaggedError<MalformedLocation
   },
 ) {}
 
-const decodeLocation = Schema.decodeUnknown(Schema.fromJsonString(Location.Ref))
+const decodeLocation = Schema.decodeUnknownEffect(Schema.fromJsonString(Location.Ref))
 
 /**
  * Diff the files changed by the turn containing a user message. A turn runs from
