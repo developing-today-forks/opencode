@@ -623,6 +623,29 @@ describe("WebFetchTool registration", () => {
     }),
   )
 
+  it.effect("converts mixed-case HTML and XHTML content types", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      const html = "<h1>Hello</h1><p>world</p><script>bad()</script>"
+      for (const contentType of ["Text/HTML; charset=utf-8", "application/xhtml+xml; charset=utf-8"]) {
+        reset()
+        respond = () => Effect.succeed(new Response(html, { headers: { "content-type": contentType } }))
+        expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "markdown" }))).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "# Hello\n\nworld" }],
+        })
+        expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "Helloworld" }],
+        })
+        expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "html" }))).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: html }],
+        })
+      }
+    }),
+  )
+
   it.effect("converts deeply nested HTML without overflowing", () =>
     Effect.gen(function* () {
       reset()
