@@ -136,16 +136,16 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
   const before = switches.findLast((row) => row.seq < first.seq)?.location
   const after = switches.find((row) => row.seq > first.seq)?.previous
-  const recorded = before ?? after
-  const decoded = recorded === undefined ? Option.none() : decodeLocation(recorded)
+  const recordedLocation = before ?? after
+  const decoded = recordedLocation === undefined ? Option.none() : decodeLocation(recordedLocation)
   // An unreadable recorded location is rejected like a range spanning a location
   // change: falling back to the Session's current location could diff against the
   // wrong repository's snapshots.
-  if (recorded !== undefined && Option.isNone(decoded))
+  if (recordedLocation !== undefined && Option.isNone(decoded))
     return yield* new TurnRangeError({
       sessionID,
       field: "from",
-      message: `Recorded location for this turn is unreadable: ${recorded}`,
+      message: `Recorded location for this turn is unreadable: ${recordedLocation}`,
     })
   const location = Option.getOrUndefined(decoded) ?? input.session.location
   const recorded = steps.findLast((step) => step.end)?.end
