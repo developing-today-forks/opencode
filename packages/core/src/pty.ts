@@ -256,7 +256,6 @@ const layer = Layer.effect(
 
     const attach = Effect.fn("Pty.attach")(function* (id: ID, input: AttachInput) {
       const session = yield* requireSession(id)
-      if (session.info.status !== "running") return yield* new ExitedError({ ptyID: id })
       yield* Effect.logInfo("client attached to session", { id, directory: location.directory })
       const token = {}
       const subscriber: Subscriber = {
@@ -274,8 +273,30 @@ const layer = Layer.effect(
           : input.cursor !== undefined && Number.isSafeInteger(input.cursor)
             ? Math.max(0, input.cursor)
             : 0
+      const replay = session.buffer.slice(Math.max(0, from - (end - session.buffer.length)))
+      if (session.info.status !== "running") {
+        // Retained exited session: read-only replay. activate() fires onEnd once, after the
+        // caller has applied replay and cursor metadata, so clients see normal completion.
+        const exitCode = session.info.exitCode
+        let ended = false
+        return {
+          replay,
+          cursor: end,
+          write: (_data: string) => {},
+          activate: () => {
+            if (ended) return
+            ended = true
+            try {
+              input.onEnd({ exitCode })
+            } catch {}
+          },
+          detach: () => {
+            ended = true
+          },
+        }
+      }
       return {
-        replay: session.buffer.slice(Math.max(0, from - (end - session.buffer.length))),
+        replay,
         cursor: end,
         write: (data: string) => {
           if (session.info.status === "running") session.process.write(data)
