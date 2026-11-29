@@ -2,6 +2,7 @@ export * as SessionDiff from "./diff.js"
 
 import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm"
 import { Context, Effect, Schema } from "effect"
+import path from "path"
 import { Location } from "@opencode/schema/location"
 import { Database } from "../database/database.js"
 import { LocationServiceMap } from "../location-service-map.js"
@@ -18,7 +19,16 @@ export class TurnRangeError extends Schema.TaggedError<TurnRangeError>()("Sessio
   message: Schema.String,
 }) {}
 
-const decodeLocation = Schema.decodeUnknownSync(Schema.fromJsonString(Location.Ref))
+export class MalformedLocationError extends Schema.TaggedError<MalformedLocationError>()(
+  "Session.MalformedLocationError",
+  {
+    sessionID: SessionSchema.ID,
+    seq: Schema.Number,
+    message: Schema.String,
+  },
+) {}
+
+const decodeLocation = Schema.decodeUnknown(Schema.fromJsonString(Location.Ref))
 
 /**
  * Diff the files changed by the turn containing a user message. A turn runs from
@@ -131,9 +141,28 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     .pipe(Effect.orDie)
   if (switches.some((row) => row.seq > first.seq && row.seq < final.seq))
     return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
-  const before = switches.findLast((row) => row.seq < first.seq)?.location
-  const after = switches.find((row) => row.seq > first.seq)?.previous
-  const location = before ? decodeLocation(before) : after ? decodeLocation(after) : input.session.location
+  const before = switches.findLast((row) => row.seq < first.seq)
+  const after = switches.find((row) => row.seq > first.seq)
+  const stored = before
+    ? { seq: before.seq, raw: before.location }
+    : after?.previous
+      ? { seq: after.seq, raw: after.previous }
+      : undefined
+  // A damaged or legacy row can persist a location that no longer decodes,
+  // and the AbsolutePath brand alone does not reject a relative directory.
+  // Either is a typed failure naming the row, never a defect and never a
+  // fallback: diffing against the wrong repository would be worse than failing.
+  const location = yield* Effect.gen(function* () {
+    if (!stored) return input.session.location
+    const malformed = new MalformedLocationError({
+      sessionID,
+      seq: stored.seq,
+      message: `Stored location at message seq ${stored.seq} is not a valid location`,
+    })
+    const decoded = yield* decodeLocation(stored.raw).pipe(Effect.mapError(() => malformed))
+    if (!path.isAbsolute(decoded.directory)) return yield* malformed
+    return decoded
+  })
   const recorded = steps.findLast((step) => step.end)?.end
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
