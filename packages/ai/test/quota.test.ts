@@ -43,6 +43,7 @@ import {
   fetchQuotaForProviderInstances,
   listConfiguredQuotaProviders,
   listConfiguredQuotaProvidersDetailed,
+  QUOTA_TOTAL_DEADLINE_MS,
   quotaProbeFailureResult,
   withQuotaLegDeadline,
 } from "../src/quota/index.js"
@@ -3436,5 +3437,64 @@ describe("fetchAllQuota leg isolation (#2562)", () => {
     expect(groq[0]?.results[0]?.ok).toBe(false)
     expect(["leg-timeout", "leg-error"]).not.toContain(groq[0]?.results[0]?.failureClass)
     expect(groq[0]?.results[0]?.error).toContain("Invalid or revoked API key")
+  })
+})
+
+describe("fetchAllQuota total run deadline (#2883)", () => {
+  // ORACLE: issue #2883 — the per-leg deadline does not bound
+  // cumulative time when several providers stall serially. With a
+  // generous per-leg deadline and a short total budget, a run with
+  // multiple never-settling legs must still complete within the
+  // total budget, every stalled provider must get its own
+  // leg-timeout row, and healthy providers' results are preserved.
+  const legCtx = (fetchImpl: unknown) =>
+    ({
+      credentials: [
+        { id: "row-deepseek", integrationID: "deepseek", active: true, value: { type: "key", key: "sk-fixture" } },
+        { id: "row-groq", integrationID: "groq", active: true, value: { type: "key", key: "sk-fixture" } },
+      ],
+      disabledProviders: new Set<string>(),
+      instances: new Map(),
+      providerConfig: {},
+      env: { TURSO_API_TOKEN: "fixture-token" },
+      homeDir: "/nonexistent-quota-total-deadline",
+      fetchImpl,
+    }) as never
+
+  test("the production total deadline sits below the 240s gatherer cap", () => {
+    expect(QUOTA_TOTAL_DEADLINE_MS).toBeGreaterThan(0)
+    expect(QUOTA_TOTAL_DEADLINE_MS).toBeLessThan(240_000)
+  })
+
+  test("several never-settling legs complete within the total deadline, each with its own row", async () => {
+    const fetchImpl = async (url: unknown) => {
+      if (String(url).includes("api.deepseek.com") || String(url).includes("api.groq.com")) {
+        return new Promise<Response>(() => {})
+      }
+      return new Response("{}", { status: 401, headers: { "content-type": "application/json" } })
+    }
+    const started = Date.now()
+    const groups = await fetchAllQuota(legCtx(fetchImpl), { deadlineMs: 5_000, totalDeadlineMs: 150 })
+    const elapsed = Date.now() - started
+    // Serial per-leg deadlines would take ~10s for two stalled legs.
+    expect(elapsed).toBeLessThan(5_000)
+
+    for (const providerId of ["deepseek", "groq"]) {
+      const group = groups.filter((g) => g.providerId === providerId)
+      expect(group).toHaveLength(1)
+      expect(group[0]?.results).toHaveLength(1)
+      expect(group[0]?.results[0]?.ok).toBe(false)
+      expect(group[0]?.results[0]?.failureClass).toBe("leg-timeout")
+    }
+    // At least one stalled provider is cut by the total budget
+    // itself, not by a fresh per-leg deadline.
+    const errors = groups.flatMap((g) => g.results.map((r) => r.error ?? ""))
+    expect(errors.some((e) => e.includes("total run deadline"))).toBe(true)
+
+    // The healthy provider (turso, via env token) is still reported
+    // with its own result — not a leg-isolation row.
+    const turso = groups.filter((g) => g.providerId === "turso")
+    expect(turso).toHaveLength(1)
+    expect(["leg-timeout", "leg-error"]).not.toContain(turso[0]?.results[0]?.failureClass)
   })
 })
