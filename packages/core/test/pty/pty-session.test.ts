@@ -180,7 +180,7 @@ describe("pty", () => {
     }),
   )
 
-  ptyTest("notifies attachments with the exit code and rejects attach after exit", () =>
+  ptyTest("notifies attachments with the exit code", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service
       const events = yield* subscribePtyEvents()
@@ -191,10 +191,53 @@ describe("pty", () => {
       expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout("5 seconds"))).toEqual({ exitCode: 0 })
       yield* waitForEvents(events, info.id, 2)
 
-      const result = yield* pty.attach(info.id, { onData: () => {}, onEnd: () => {} }).pipe(Effect.exit)
-      expect(Exit.isFailure(result)).toBe(true)
-      if (Exit.isFailure(result))
-        expect(Cause.squash(result.cause)).toMatchObject({ _tag: "Pty.ExitedError", ptyID: info.id })
+      // Attaching after exit no longer rejects: it replays (empty here) and completes.
+      const replayed = yield* attachCollecting(info.id)
+      expect(replayed.attachment.replay).toBe("")
+      expect(yield* Deferred.await(replayed.ended).pipe(Effect.timeout("5 seconds"))).toEqual({ exitCode: 0 })
+    }),
+  )
+
+  ptyTest("replays retained output when attaching to an exited PTY", () =>
+    Effect.gen(function* () {
+      const pty = yield* Pty.Service
+      const events = yield* subscribePtyEvents()
+      const info = yield* createPty("/usr/bin/env", ["sh", "-c", "printf retained-marker"])
+
+      expect(yield* waitForEvents(events, info.id, 2)).toEqual(["created", "exited"])
+      const exited = yield* pty.get(info.id)
+      expect(exited.status).toBe("exited")
+
+      const attached = yield* attachCollecting(info.id)
+      expect(attached.attachment.replay).toContain("retained-marker")
+      expect(attached.attachment.cursor).toBeGreaterThan(0)
+      expect(yield* Deferred.await(attached.ended).pipe(Effect.timeout("5 seconds"))).toEqual({ exitCode: 0 })
+
+      // Writes after exit are a no-op and cannot revive the process.
+      attached.attachment.write("more\n")
+      expect((yield* pty.get(info.id)).status).toBe("exited")
+    }),
+  )
+
+  ptyTest("reconnects after exit with a cursor and replays only newer output", () =>
+    Effect.gen(function* () {
+      const events = yield* subscribePtyEvents()
+      const info = yield* createPty("/usr/bin/env", ["sh", "-c", "printf retained-marker"])
+      expect(yield* waitForEvents(events, info.id, 2)).toEqual(["created", "exited"])
+
+      const first = yield* attachCollecting(info.id)
+      const tail = yield* attachCollecting(info.id, first.attachment.cursor)
+      expect(tail.attachment.replay).toBe("")
+      expect(tail.attachment.cursor).toBe(first.attachment.cursor)
+      expect(yield* Deferred.await(tail.ended).pipe(Effect.timeout("5 seconds"))).toEqual({ exitCode: 0 })
+
+      const missing = yield* Effect.gen(function* () {
+        const pty = yield* Pty.Service
+        return yield* pty.attach(Pty.ID.make("pty_missing"), { onData: () => {}, onEnd: () => {} }).pipe(Effect.exit)
+      })
+      expect(Exit.isFailure(missing)).toBe(true)
+      if (Exit.isFailure(missing))
+        expect(Cause.squash(missing.cause)).toMatchObject({ _tag: "Pty.NotFoundError" })
     }),
   )
 })
