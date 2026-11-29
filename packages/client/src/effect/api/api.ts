@@ -676,6 +676,7 @@ export type ExperimentalSessionLogOutput =
             readonly agent?: Agent.ID | undefined
             readonly model?: Model.Ref | undefined
             readonly metadata?: Session.Metadata | undefined
+            readonly fleetCtxID?: string | undefined
             readonly subagentPolicy?: Session.SubagentPolicy | undefined
             readonly permissions?: Permission.Ruleset | undefined
             readonly detached?: true | undefined
@@ -894,7 +895,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID }
+          readonly data: { readonly sessionID: Session.ID; readonly fleetCtxID?: string | undefined }
         }
       | {
           readonly id: Event.ID
@@ -905,7 +906,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID }
+          readonly data: { readonly sessionID: Session.ID; readonly fleetCtxID?: string | undefined }
         }
       | {
           readonly id: Event.ID
@@ -918,6 +919,7 @@ export type ExperimentalSessionLogOutput =
             | undefined
           readonly data: {
             readonly sessionID: Session.ID
+            readonly fleetCtxID?: string | undefined
             readonly error: {
               readonly type: string
               readonly message: string
@@ -940,6 +942,7 @@ export type ExperimentalSessionLogOutput =
             | undefined
           readonly data: {
             readonly sessionID: Session.ID
+            readonly fleetCtxID?: string | undefined
             readonly reason: "user" | "shutdown" | "superseded" | "inactivity"
           }
         }
@@ -1203,6 +1206,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
+            readonly fleetCtxID?: string | undefined
             readonly name: string
           }
         }
@@ -1219,6 +1223,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
+            readonly fleetCtxID?: string | undefined
             readonly text: string
           }
         }
@@ -1235,6 +1240,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
+            readonly fleetCtxID?: string | undefined
             readonly input: { readonly [x: string]: unknown }
             readonly executed: boolean
             readonly native?: SessionMessage.Native | undefined
@@ -1253,6 +1259,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
+            readonly fleetCtxID?: string | undefined
             readonly content: readonly [
               (
                 | { readonly type: "text"; readonly text: string }
@@ -1291,6 +1298,7 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
+            readonly fleetCtxID?: string | undefined
             readonly error: {
               readonly type: string
               readonly message: string
@@ -2230,35 +2238,39 @@ export type RouteAttemptListInput = {
   readonly session?: string | undefined
   readonly route?: string | undefined
   readonly limit?: number | undefined
+  readonly cursor?: string | undefined
 }
-export type RouteAttemptListOutput = ReadonlyArray<{
-  readonly id: number
-  readonly timeStarted: number
-  readonly timeEnded: number
-  readonly sessionID?: string | undefined
-  readonly routeID: string
-  readonly providerID: string
-  readonly modelID: string
-  readonly variant?: string | undefined
-  readonly outcome: string
-  readonly errorTag?: string | undefined
-  readonly errorCode?: string | undefined
-  readonly errorStatus?: number | undefined
-  readonly errorMessage?: string | undefined
-  readonly retryable?: boolean | undefined
-  readonly outputStarted: boolean
-  readonly hedged?: boolean | undefined
-  readonly firstTokenMs?: number | undefined
-  readonly responseMs?: number | undefined
-  readonly tokensPerSecond?: number | undefined
-  readonly tokensInput?: number | undefined
-  readonly tokensOutput?: number | undefined
-  readonly tokensReasoning?: number | undefined
-  readonly tokensCacheRead?: number | undefined
-  readonly tokensCacheWrite?: number | undefined
-  readonly costUsd?: number | undefined
-  readonly cacheSavingsUsd?: number | undefined
-}>
+export type RouteAttemptListOutput = {
+  readonly data: ReadonlyArray<{
+    readonly id: number
+    readonly timeStarted: number
+    readonly timeEnded: number
+    readonly sessionID?: string | undefined
+    readonly routeID: string
+    readonly providerID: string
+    readonly modelID: string
+    readonly variant?: string | undefined
+    readonly outcome: string
+    readonly errorTag?: string | undefined
+    readonly errorCode?: string | undefined
+    readonly errorStatus?: number | undefined
+    readonly errorMessage?: string | undefined
+    readonly retryable?: boolean | undefined
+    readonly outputStarted: boolean
+    readonly hedged?: boolean | undefined
+    readonly firstTokenMs?: number | undefined
+    readonly responseMs?: number | undefined
+    readonly tokensPerSecond?: number | undefined
+    readonly tokensInput?: number | undefined
+    readonly tokensOutput?: number | undefined
+    readonly tokensReasoning?: number | undefined
+    readonly tokensCacheRead?: number | undefined
+    readonly tokensCacheWrite?: number | undefined
+    readonly costUsd?: number | undefined
+    readonly cacheSavingsUsd?: number | undefined
+  }>
+  readonly cursor: { readonly next?: string | undefined }
+}
 export type RouteAttemptListOperation<E = never> = (
   input?: RouteAttemptListInput,
 ) => Effect.Effect<RouteAttemptListOutput, E>

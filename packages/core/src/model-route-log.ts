@@ -1,7 +1,7 @@
 export * as ModelRouteLog from "./model-route-log.js"
 
 import { createHash } from "node:crypto"
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { Effect, Layer, Queue } from "effect"
 import { AIError, isRetryable, type HttpContext } from "@opencode/ai/effect"
@@ -892,6 +892,15 @@ export const errorBreakdown = (db: Database.Interface["db"], since: number, unti
     .orderBy(desc(count()))
     .all()
 
+/** A position in the attempts read order: the last row of a served page. The read order is
+ * time_started desc, id desc and ledger ids are unique, so the pair anchors a page boundary
+ * exactly — following it can neither repeat nor skip a row, however many rows share one
+ * time_started (#2795). */
+export interface AttemptCursor {
+  readonly timeStarted: number
+  readonly id: number
+}
+
 /** Filters for the read API over the ledger (#2497): a time window plus the dimensions both
  * direct readers filter by. `until` is exclusive-by-convention of the caller: rows with
  * time_started <= until are served, matching the readers' window queries. */
@@ -903,6 +912,8 @@ export interface AttemptFilter {
   readonly sessionID?: string
   readonly routeID?: string
   readonly limit?: number
+  /** Only rows strictly after this anchor in the read order are served. */
+  readonly cursor?: AttemptCursor
 }
 
 const attemptWindow = (filter: AttemptFilter) =>
@@ -913,15 +924,21 @@ const attemptWindow = (filter: AttemptFilter) =>
     filter.modelID === undefined ? undefined : eq(RouteAttemptTable.model_id, filter.modelID),
     filter.sessionID === undefined ? undefined : eq(RouteAttemptTable.session_id, filter.sessionID),
     filter.routeID === undefined ? undefined : eq(RouteAttemptTable.route_id, filter.routeID),
+    filter.cursor === undefined
+      ? undefined
+      : or(
+          lt(RouteAttemptTable.time_started, filter.cursor.timeStarted),
+          and(
+            eq(RouteAttemptTable.time_started, filter.cursor.timeStarted),
+            lt(RouteAttemptTable.id, filter.cursor.id),
+          ),
+        ),
   )
 
 /** Most rows the read API serves in one response. */
 export const ATTEMPT_API_LIMIT = 1_000
 
-/** Recent attempts for the read API (#2497), newest first. The select list is the API's
- * contract: credential_id, error_body and the quota snapshot are never selected, so no code
- * path through this surface can serve a credential or a provider response body. */
-export const filteredAttempts = (db: Database.Interface["db"], filter: AttemptFilter) =>
+const attemptsQuery = (db: Database.Interface["db"], filter: AttemptFilter, limit: number) =>
   db
     .select({
       id: RouteAttemptTable.id,
@@ -953,9 +970,38 @@ export const filteredAttempts = (db: Database.Interface["db"], filter: AttemptFi
     })
     .from(RouteAttemptTable)
     .where(attemptWindow(filter))
-    .orderBy(desc(RouteAttemptTable.time_started))
-    .limit(Math.min(Math.max(filter.limit ?? 100, 1), ATTEMPT_API_LIMIT))
+    .orderBy(desc(RouteAttemptTable.time_started), desc(RouteAttemptTable.id))
+    .limit(limit)
+
+/** Recent attempts for the read API (#2497), newest first. The select list is the API's
+ * contract: credential_id, error_body and the quota snapshot are never selected, so no code
+ * path through this surface can serve a credential or a provider response body. */
+export const filteredAttempts = (db: Database.Interface["db"], filter: AttemptFilter) =>
+  attemptsQuery(db, filter, Math.min(Math.max(filter.limit ?? 100, 1), ATTEMPT_API_LIMIT)).all()
+
+/** One page of the attempts read, plus the anchor of its last row when more rows follow in
+ * the same filtered read. A reader follows `next` as the next filter's cursor to walk past
+ * the ATTEMPT_API_LIMIT cap with no gaps or duplicates (#2795). */
+export interface AttemptPage {
+  readonly rows: Effect.Success<ReturnType<typeof filteredAttempts>>
+  readonly next?: AttemptCursor
+}
+
+export const filteredAttemptsPage = (db: Database.Interface["db"], filter: AttemptFilter) => {
+  const limit = Math.min(Math.max(filter.limit ?? 100, 1), ATTEMPT_API_LIMIT)
+  return attemptsQuery(db, filter, limit + 1)
     .all()
+    .pipe(
+      Effect.map((rows) => {
+        const page = rows.slice(0, limit)
+        const last = page.at(-1)
+        return {
+          rows: page,
+          next: rows.length > limit && last ? { timeStarted: last.timeStarted, id: last.id } : undefined,
+        } satisfies AttemptPage
+      }),
+    )
+}
 
 export interface TargetTotal {
   readonly providerID: string

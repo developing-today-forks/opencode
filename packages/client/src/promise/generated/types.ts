@@ -1840,7 +1840,7 @@ export type SessionExecutionStarted = {
   type: "session.execution.started"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID }
+  data: { sessionID: SessionID; fleetCtxID?: string }
 }
 
 export type SessionExecutionSucceeded = {
@@ -1850,7 +1850,7 @@ export type SessionExecutionSucceeded = {
   type: "session.execution.succeeded"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID }
+  data: { sessionID: SessionID; fleetCtxID?: string }
 }
 
 export type SessionExecutionFailed = {
@@ -1860,7 +1860,7 @@ export type SessionExecutionFailed = {
   type: "session.execution.failed"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; error: SessionStructuredError }
+  data: { sessionID: SessionID; fleetCtxID?: string; error: SessionStructuredError }
 }
 
 export type SessionExecutionInterrupted = {
@@ -1870,7 +1870,7 @@ export type SessionExecutionInterrupted = {
   type: "session.execution.interrupted"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; reason: "user" | "shutdown" | "superseded" | "inactivity" }
+  data: { sessionID: SessionID; fleetCtxID?: string; reason: "user" | "shutdown" | "superseded" | "inactivity" }
 }
 
 export type SessionInstructionsUpdated = {
@@ -2065,7 +2065,7 @@ export type SessionToolInputStarted = {
   type: "session.tool.input.started"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; name: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; name: string }
 }
 
 export type SessionToolInputEnded = {
@@ -2075,7 +2075,7 @@ export type SessionToolInputEnded = {
   type: "session.tool.input.ended"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; text: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; text: string }
 }
 
 export type SessionToolCalled = {
@@ -2089,6 +2089,7 @@ export type SessionToolCalled = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
+    fleetCtxID?: string
     input: { [x: string]: any }
     executed: boolean
     native?: SessionMessageNative1
@@ -2306,7 +2307,7 @@ export type SessionToolInputDelta = {
   metadata?: { [x: string]: any }
   type: "session.tool.input.delta"
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; delta: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; delta: string }
 }
 
 export type SessionToolProgress = {
@@ -2315,7 +2316,13 @@ export type SessionToolProgress = {
   metadata?: { [x: string]: any }
   type: "session.tool.progress"
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; metadata: { [x: string]: JsonValue } }
+  data: {
+    sessionID: SessionID
+    assistantMessageID: SessionMessageID
+    id: string
+    fleetCtxID?: string
+    metadata: { [x: string]: JsonValue }
+  }
 }
 
 export type SessionCompactionDelta = {
@@ -2705,6 +2712,7 @@ export type SessionToolSuccess = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
+    fleetCtxID?: string
     content: [ToolContent1, ...Array<ToolContent1>]
     metadata?: { [x: string]: JsonValue }
     executed: boolean
@@ -2723,6 +2731,7 @@ export type SessionToolFailed = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
+    fleetCtxID?: string
     error: SessionStructuredError
     content?: [ToolContent1, ...Array<ToolContent1>]
     metadata?: { [x: string]: JsonValue }
@@ -3307,6 +3316,7 @@ export type ConfigEntry =
         }
         providers?: {
           [x: string]: {
+            wallScope?: "per-model" | "provider" | "account"
             canonical?: ProviderID
             instanceOf?: ProviderID
             name?: string
@@ -3635,6 +3645,7 @@ export type SessionCreated = {
     agent?: AgentID
     model?: ModelRef
     metadata?: SessionMetadata
+    fleetCtxID?: string
     subagentPolicy?: SessionSubagentPolicy
     permissions?: PermissionRuleset
     detached?: true
@@ -5528,9 +5539,10 @@ export type RouteAttemptListInput = {
   readonly session?: string | undefined
   readonly route?: string | undefined
   readonly limit?: number | undefined
+  readonly cursor?: string | undefined
 }
 
-export type RouteAttemptListOutput = { data: Array<RouteAttemptAttempt> }["data"]
+export type RouteAttemptListOutput = { data: Array<RouteAttemptAttempt>; cursor: { next?: string | null } }
 
 export type RouteAttemptStatsInput = { readonly since?: number | undefined; readonly until?: number | undefined }
 

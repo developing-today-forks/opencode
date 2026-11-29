@@ -2,7 +2,7 @@ import { RouteAttempt } from "@opencode/schema/route-attempt"
 import { RouteOverride } from "@opencode/schema/route-override"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { InvalidRequestError } from "../errors.js"
+import { InvalidCursorError, InvalidRequestError } from "../errors.js"
 
 const AttemptQuery = Schema.Struct({
   since: Schema.NumberFromString.pipe(Schema.optional).annotate({
@@ -17,6 +17,10 @@ const AttemptQuery = Schema.Struct({
   route: Schema.String.pipe(Schema.optional),
   limit: Schema.NumberFromString.pipe(Schema.optional).annotate({
     description: "Maximum rows to return (default 100, capped at 1000).",
+  }),
+  cursor: Schema.String.pipe(Schema.optional).annotate({
+    description:
+      "Opaque pagination cursor returned as cursor.next in the previous response. Pass the same window and filters when following a cursor.",
   }),
 })
 
@@ -102,13 +106,19 @@ export const RouteGroup = HttpApiGroup.make("server.route")
   .add(
     HttpApiEndpoint.get("route.attempt.list", "/api/route/attempts", {
       query: AttemptQuery,
-      success: Schema.Struct({ data: Schema.Array(RouteAttempt.Attempt) }),
+      success: Schema.Struct({
+        data: Schema.Array(RouteAttempt.Attempt),
+        cursor: Schema.Struct({
+          next: Schema.String.pipe(Schema.optional),
+        }),
+      }),
+      error: InvalidCursorError,
     }).annotateMerge(
       OpenApi.annotations({
         identifier: "route.attempt.list",
         summary: "List route attempts",
         description:
-          "Recent route_attempt ledger rows in a time window, newest first, filtered by provider, model, session, or route (#2497). Read-only: this is the server-owned surface that replaces direct opencode.db reads by OpenChamber and the PM-stack aggregator. Rows never carry credentials, provider error bodies, or prompt/response content.",
+          "Recent route_attempt ledger rows in a time window, newest first, filtered by provider, model, session, or route (#2497). One response serves at most 1000 rows; when more rows match, cursor.next in the response continues the same read in the same stable order with no gaps or duplicates (#2795). Read-only: this is the server-owned surface that replaces direct opencode.db reads by OpenChamber and the PM-stack aggregator. Rows never carry credentials, provider error bodies, or prompt/response content.",
       }),
     ),
   )

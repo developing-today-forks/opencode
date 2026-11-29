@@ -1,8 +1,8 @@
 import { Database } from "@opencode/core/database/database"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { ModelRouteOverrides } from "@opencode/core/model-route-overrides"
-import { InvalidRequestError } from "@opencode/protocol/errors"
-import { Effect } from "effect"
+import { InvalidCursorError, InvalidRequestError } from "@opencode/protocol/errors"
+import { Effect, Option, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
 
@@ -37,6 +37,20 @@ const decision = (row: Effect.Success<ReturnType<typeof ModelRouteLog.filteredDe
   chosen: row.chosen ?? undefined,
   detail: row.detail ?? undefined,
 })
+
+const AttemptCursorInput = Schema.Struct({ timeStarted: Schema.Number, id: Schema.Number })
+const decodeAttemptCursor = Schema.decodeUnknownOption(Schema.fromJsonString(AttemptCursorInput))
+
+/** The wire form of a ModelRouteLog.AttemptCursor: opaque base64url JSON, so a reader treats
+ * it as a token and only this handler interprets it. */
+const attemptCursor = {
+  encode(anchor: ModelRouteLog.AttemptCursor) {
+    return Buffer.from(JSON.stringify({ timeStarted: anchor.timeStarted, id: anchor.id })).toString("base64url")
+  },
+  decode(input: string) {
+    return decodeAttemptCursor(Buffer.from(input, "base64url").toString("utf8"))
+  },
+}
 
 export const RouteHandler = HttpApiBuilder.group(Api, "server.route", (handlers) =>
   handlers
@@ -87,8 +101,12 @@ export const RouteHandler = HttpApiBuilder.group(Api, "server.route", (handlers)
     .handle(
       "route.attempt.list",
       Effect.fn(function* (ctx) {
+        const decoded = ctx.query.cursor
+          ? (Option.getOrUndefined(attemptCursor.decode(ctx.query.cursor)) ??
+            (yield* new InvalidCursorError({ message: "Invalid cursor" })))
+          : undefined
         const db = (yield* Database.Service).db
-        const rows = yield* ModelRouteLog.filteredAttempts(db, {
+        const page = yield* ModelRouteLog.filteredAttemptsPage(db, {
           since: ctx.query.since ?? Date.now() - DAY_MS,
           until: ctx.query.until,
           providerID: ctx.query.provider,
@@ -96,8 +114,12 @@ export const RouteHandler = HttpApiBuilder.group(Api, "server.route", (handlers)
           sessionID: ctx.query.session,
           routeID: ctx.query.route,
           limit: ctx.query.limit,
+          cursor: decoded,
         }).pipe(Effect.orDie)
-        return { data: rows.map(attempt) }
+        return {
+          data: page.rows.map(attempt),
+          cursor: { next: page.next ? attemptCursor.encode(page.next) : undefined },
+        }
       }),
     )
     .handle(
