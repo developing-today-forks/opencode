@@ -361,7 +361,7 @@ describe("SessionProjector", () => {
           type: "shell",
           seq: 1,
           time_created: 0,
-          data: { shellID: "sh_bad", content: 42 },
+          data: { shellID: "sh_bad", content: 42 } as never,
         })
         .run()
         .pipe(Effect.orDie)
@@ -373,7 +373,7 @@ describe("SessionProjector", () => {
           type: "compaction",
           seq: 2,
           time_created: 0,
-          data: { status: "running", content: 42 },
+          data: { status: "running", content: 42 } as never,
         })
         .run()
         .pipe(Effect.orDie)
@@ -385,7 +385,7 @@ describe("SessionProjector", () => {
           type: "assistant",
           seq: 3,
           time_created: 0,
-          data: { content: 42, time: { created: 0 } },
+          data: { content: 42, time: { created: 0 } } as never,
         })
         .run()
         .pipe(Effect.orDie)
@@ -3066,7 +3066,7 @@ describe("Session fromRow timestamps (opencode#2870)", () => {
 
   it.effect("keeps valid timestamps and null optional ones as they were", () =>
     Effect.gen(function* () {
-      const db = yield* seedSession({
+      yield* seedSession({
         time_created: 1_700_000_000_000,
         time_updated: 1_700_000_500_000,
         time_busy: 1_700_000_100_000,
@@ -3117,7 +3117,7 @@ describe("Session fromRow revert (opencode#2893)", () => {
         sql`update session_v2 set revert = ${JSON.stringify({ messageID: "msg_revert_test" })} where id = ${sessionID}`,
       )
       const revert = fromRow(yield* storedRow).revert
-      expect(revert?.messageID).toBe("msg_revert_test")
+      expect(revert?.messageID).toBe(SessionMessage.ID.make("msg_revert_test"))
     }),
   )
 })

@@ -160,7 +160,7 @@ describe("Session.revert files", () => {
               type: "assistant",
               seq: 1,
               time_created: 0,
-              data: { content: 42, time: { created: 0 } },
+              data: { content: 42, time: { created: 0 } } as never,
             })
             .run()
             .pipe(Effect.orDie)
