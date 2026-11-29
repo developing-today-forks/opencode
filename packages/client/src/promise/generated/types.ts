@@ -371,6 +371,8 @@ export type RouteAttemptTargetTotal = {
   sessions: number
   first: number | null
   last: number | null
+  lastSuccess: number | null
+  lastFailure: number | null
 }
 
 export type RouteAttemptHedgeAccuracy = { providerID: string; modelID: string; hedges: number; wins: number }

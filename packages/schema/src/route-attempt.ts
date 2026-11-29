@@ -60,6 +60,8 @@ export const TargetTotal = Schema.Struct({
   sessions: Schema.Number,
   first: Schema.NullOr(Schema.Number),
   last: Schema.NullOr(Schema.Number),
+  lastSuccess: Schema.NullOr(Schema.Number),
+  lastFailure: Schema.NullOr(Schema.Number),
 }).annotate({ identifier: "RouteAttempt.TargetTotal" })
 export type TargetTotal = typeof TargetTotal.Type
 
