@@ -19,7 +19,9 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionMessageTable } from "@opencode/core/session/sql"
 import { Snapshot } from "@opencode/core/snapshot"
+import { eq } from "drizzle-orm"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -202,6 +204,109 @@ describe("Session.diff", () => {
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
+    { timeout: 30_000 },
+  )
+
+  it.live(
+    "fails with a typed error when the stored location history is malformed",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const directory = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(directory)
+          await Bun.write(path.join(directory, "file.txt"), "before\n")
+          await $`git init -q`.cwd(directory).quiet()
+          await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
+        })
+        const sessions = yield* Session.Service
+        const database = yield* Database.Service
+        const locations = yield* LocationServiceMap.Service
+        const created = yield* sessions.create({ location: { directory: AbsolutePath.make(directory) } })
+        const session = yield* sessions.get(created.id)
+        const turn = () => SessionDiff.turn(database.db, locations, { session, active: false, context: 0 })
+
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const start = yield* snapshot.capture()
+          if (!start) throw new Error("Start snapshot missing")
+          yield* Effect.promise(() => Bun.write(path.join(directory, "file.txt"), "after\n"))
+          const end = yield* snapshot.capture()
+          if (!end) throw new Error("End snapshot missing")
+
+          // Hand-built history: one recorded step, plus stored location-switch
+          // rows written directly, the way a damaged or legacy row would persist.
+          const insert = (type: "user" | "assistant" | "location-switched", seq: number, data: unknown) =>
+            database.db
+              .insert(SessionMessageTable)
+              .values({
+                id: SessionMessage.ID.create(),
+                session_id: created.id,
+                type,
+                seq,
+                time_created: 0,
+                data,
+              })
+              .run()
+              .pipe(Effect.orDie)
+          yield* insert("user", 10, { text: "Edit the file", files: [], agents: [], skills: [], time: { created: 0 } })
+          yield* insert("assistant", 20, {
+            agent: Agent.defaultID,
+            model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+            content: [],
+            snapshot: { start, end },
+            time: { created: 0, completed: 1 },
+          })
+          const switchedID = SessionMessage.ID.create()
+          yield* database.db
+            .insert(SessionMessageTable)
+            .values({
+              id: switchedID,
+              session_id: created.id,
+              type: "location-switched",
+              seq: 5,
+              time_created: 0,
+              data: { location: { directory }, time: { created: 0 } },
+            })
+            .run()
+            .pipe(Effect.orDie)
+
+          // A valid stored switch before the turn is decoded and used.
+          expect((yield* turn()).map((item) => [item.file, item.status])).toEqual([["file.txt", "modified"]])
+
+          // A schema-invalid stored location must surface as a typed,
+          // session-scoped error naming the row, never as a defect.
+          yield* database.db
+            .update(SessionMessageTable)
+            .set({ data: { location: { directory: "relative" }, time: { created: 0 } } })
+            .where(eq(SessionMessageTable.id, switchedID))
+            .run()
+            .pipe(Effect.orDie)
+          expect(yield* turn().pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: 5,
+          })
+
+          // The same holds for a malformed previous.location on the first
+          // switch after the turn.
+          yield* database.db
+            .delete(SessionMessageTable)
+            .where(eq(SessionMessageTable.id, switchedID))
+            .run()
+            .pipe(Effect.orDie)
+          yield* insert("location-switched", 30, {
+            location: { directory },
+            previous: { location: { directory: "relative" } },
+            time: { created: 0 },
+          })
+          expect(yield* turn().pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: 30,
+          })
+        }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
+      }),
     { timeout: 30_000 },
   )
 })
