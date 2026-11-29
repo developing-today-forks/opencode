@@ -2,10 +2,11 @@ export * as ProjectIcon from "./icon.js"
 
 import path from "path"
 import { Effect, Option, Schema } from "effect"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Hash } from "@opencode/util/hash"
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
+import { decodeStoredAbsoluteArray, decodeStoredAbsolutePath } from "../database/path.js"
 import { ProjectTable } from "./sql.js"
 import type { ProjectSchema } from "./schema.js"
 
@@ -47,10 +48,22 @@ export const refresh = Effect.fn("ProjectIcon.refresh")(function* (
   db: EffectDrizzleSqlite.EffectSQLiteDatabase,
   id: ProjectSchema.ID,
 ) {
-  const project = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get()
-  if (!project || id === "global") return
-  const image = yield* discover(fs, project.worktree)
-  if (!image || (project.icon_url && Hash.fast(project.icon_url) === Hash.fast(image.url))) return
+  // Read the stored cells raw: the throwing column decoders would die this
+  // best-effort refresh (and its caller's ignoreCause path) on a poison row.
+  const stored = yield* db
+    .select({
+      worktree: sql<string>`${ProjectTable.worktree}`,
+      sandboxes: sql<string>`${ProjectTable.sandboxes}`,
+      icon_url: ProjectTable.icon_url,
+    })
+    .from(ProjectTable)
+    .where(eq(ProjectTable.id, id))
+    .get()
+  if (!stored || id === "global") return
+  const worktree = decodeStoredAbsolutePath(stored.worktree)
+  if (worktree === undefined || decodeStoredAbsoluteArray(stored.sandboxes) === undefined) return
+  const image = yield* discover(fs, worktree)
+  if (!image || (stored.icon_url && Hash.fast(stored.icon_url) === Hash.fast(image.url))) return
   return yield* db.update(ProjectTable).set({ icon_url: image.url }).where(eq(ProjectTable.id, id)).returning().get()
 })
 
