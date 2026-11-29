@@ -1,6 +1,6 @@
 export * as MessagingEmbedding from "./embedding.js"
 
-import { createHash, type Hash } from "node:crypto"
+import { createHash, randomUUID, type Hash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { mkdir, open, rename, rm, stat, readdir, chmod } from "node:fs/promises"
 import net from "node:net"
@@ -435,6 +435,36 @@ const finish = Effect.fnUntraced(function* (input: DownloadInput, part: string, 
   yield* Effect.tryPromise({ try: () => rename(part, input.dest), catch: toError })
 })
 
+/**
+ * The staging directory one installer extracts into (#2878). Unique per call, so
+ * concurrent first-use installs sharing `global.bin` never delete or interleave
+ * each other's staging tree the way the shared `${llamaDir}.tmp` path did.
+ */
+export const uniqueStagingDir = (llamaDir: string) => `${llamaDir}.tmp-${process.pid}-${randomUUID()}`
+
+/**
+ * Publishes a fully extracted staging tree as `dest` (#2878): the rename is the
+ * atomic winner/loser decision. Exactly one concurrent installer wins it
+ * ("installed"); a loser whose rename fails because the winner's complete tree
+ * is already at `dest` removes only its own staging tree and reuses the
+ * winner's ("reused") — the caller then verifies a usable server at `dest`, so
+ * no partial destination is ever served. A rename failure with no directory at
+ * `dest` is a real failure and propagates.
+ */
+export const publishInstall = Effect.fnUntraced(function* (staging: string, dest: string) {
+  const renamed = yield* Effect.exit(Effect.tryPromise({ try: () => rename(staging, dest), catch: toError }))
+  if (renamed._tag === "Success") return "installed" as const
+  const present = yield* Effect.promise(() =>
+    stat(dest).then(
+      (info) => info.isDirectory(),
+      () => false,
+    ),
+  )
+  if (!present) return yield* Effect.failCause(renamed.cause)
+  yield* Effect.promise(() => rm(staging, { recursive: true, force: true }))
+  return "reused" as const
+})
+
 async function hashFile(file: string, hash: Hash, signal: AbortSignal) {
   for await (const chunk of createReadStream(file)) {
     if (signal.aborted) return
@@ -624,7 +654,9 @@ const layer = (options: Options) =>
         readonly sha256: string
         readonly size: number
       }) {
-        const archive = path.join(llamaRoot, asset.name)
+        // The archive path is unique to this process: two server processes installing
+        // concurrently must not share the download destination (or its `.part` file) either.
+        const archive = path.join(llamaRoot, `${asset.name}.${process.pid}-${randomUUID()}`)
         state.phase = "downloading"
         yield* download({
           url: `https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_BUILD}/${asset.name}`,
@@ -633,8 +665,11 @@ const layer = (options: Options) =>
           size: asset.size,
           onProgress: track(asset.name),
         })
-        const staging = `${llamaDir}.tmp`
-        yield* Effect.tryPromise({ try: () => rm(staging, { recursive: true, force: true }), catch: toError })
+        // Unique staging per installer (#2878): a shared `${llamaDir}.tmp` let a second
+        // process `rm` the first process's in-progress extraction tree. Each installer
+        // extracts into its own staging tree; publishInstall renames one winner into
+        // place atomically and the loser reuses the winner's verified tree.
+        const staging = uniqueStagingDir(llamaDir)
         yield* Effect.tryPromise({ try: () => mkdir(staging, { recursive: true }), catch: toError })
         // Windows zips go through the bsdtar in System32, as ripgrep does: Git's GNU tar cannot read zip, and bsdtar
         // only sees the ASCII archive name relative to the staging directory.
@@ -645,11 +680,13 @@ const layer = (options: Options) =>
               staging,
             )
           : run("tar", ["-xzf", archive, "-C", staging], staging)
-        if (result.code !== 0)
+        if (result.code !== 0) {
+          yield* Effect.promise(() => rm(staging, { recursive: true, force: true }))
           return yield* Effect.fail(
             new Error(result.stderr.trim() || result.stdout.trim() || `llama.cpp extraction failed (${result.code})`),
           )
-        yield* Effect.tryPromise({ try: () => rename(staging, llamaDir), catch: toError })
+        }
+        yield* publishInstall(staging, llamaDir)
         yield* Effect.promise(() => rm(archive, { force: true }))
         const server = yield* findServer(llamaDir)
         if (!server) return yield* Effect.fail(new Error(`llama.cpp ${LLAMA_BUILD} archive has no ${executable}`))
