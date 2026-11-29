@@ -1,6 +1,6 @@
 export * as Bus from "./bus.js"
 
-import { Cause, Clock, Context, Effect, Either, Layer, Option, PubSub, Schema, Stream } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, PubSub, Schema, Stream } from "effect"
 import { Event } from "@opencode/schema/event"
 import type { EventLog } from "@opencode/schema/event-log"
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm"
@@ -82,28 +82,32 @@ const requireAggregateID = (type: string, aggregate: string, data: unknown) => {
 // InvalidDurableEventError so callers choose between failing typed (replay) and skipping the
 // row as a gap (log reads) instead of dying the fiber with an untyped ParseError defect.
 const decodeStoredData = (definition: Event.DurableDefinition, data: unknown) =>
-  Schema.decodeUnknownEither(definition.data)(SessionLegacy.event(definition.type, data))
+  Schema.decodeUnknownExit(definition.data)(SessionLegacy.event(definition.type, data))
 
-const undecodableError = (type: string, cause: { readonly message: string }) =>
-  new InvalidDurableEventError({ type, message: `Undecodable stored data for durable event type ${type}: ${cause.message}` })
+const undecodableError = (type: string, cause: Cause.Cause<unknown>) => {
+  const squashed = Cause.squash(cause)
+  return new InvalidDurableEventError({
+    type,
+    message: `Undecodable stored data for durable event type ${type}: ${squashed instanceof Error ? squashed.message : String(squashed)}`,
+  })
+}
 
-const decodeSerializedEvent = (event: SerializedEvent): Either.Either<Event.Payload, InvalidDurableEventError> => {
+const decodeSerializedEvent = (event: SerializedEvent): Exit.Exit<Event.Payload, InvalidDurableEventError> => {
   const definition = Durable.get(event.type)
   if (!definition?.durable) {
-    return Either.left(
+    return Exit.fail(
       new InvalidDurableEventError({ type: event.type, message: `Unknown durable event type ${event.type}` }),
     )
   }
-  return decodeStoredData(definition, event.data).pipe(
-    Either.mapLeft((cause) => undecodableError(event.type, cause)),
-    Either.map((data) => ({
-      id: event.id,
-      created: event.created ?? 0,
-      type: definition.type,
-      durable: envelope(event.aggregateID, event.seq, definition.durable.version),
-      data,
-    })),
-  )
+  const decoded = decodeStoredData(definition, event.data)
+  if (Exit.isFailure(decoded)) return Exit.fail(undecodableError(event.type, decoded.cause))
+  return Exit.succeed({
+    id: event.id,
+    created: event.created ?? 0,
+    type: definition.type,
+    durable: envelope(event.aggregateID, event.seq, definition.durable.version),
+    data: decoded.value,
+  })
 }
 
 export const versionedType = Event.versionedType
@@ -672,14 +676,15 @@ export function configured(options?: Options) {
                 new InvalidDurableEventError({ type: event.type, message: `Unknown durable event type ${event.type}` }),
               )
             const decoded = decodeStoredData(definition, event.data)
-            if (Either.isLeft(decoded)) return yield* Effect.fail(undecodableError(event.type, decoded.left))
+            if (Exit.isFailure(decoded)) return yield* Effect.fail(undecodableError(event.type, decoded.cause))
+            const data = decoded.value
             yield* durableLocks.withLock(event.aggregateID)(
               Effect.gen(function* () {
                 const payload = {
                   id: event.id,
                   created: event.created ?? 0,
                   type: definition.type,
-                  data: decoded.right,
+                  data,
                 } as Event.Payload
                 const committed = yield* commitDurableEvent(definition, payload, {
                   seq: event.seq,
@@ -815,7 +820,7 @@ export function configured(options?: Options) {
                   type: event.type,
                   data: event.data,
                 })
-                return Either.isRight(decoded) ? [decoded.right] : []
+                return Exit.isSuccess(decoded) ? [decoded.value] : []
               }),
             })),
           )

@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Ref, Schema, Stream } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Session } from "@opencode/schema/session"
@@ -1352,10 +1352,8 @@ describe("Bus", () => {
 
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) {
-        const failure = Cause.failureOption(exit.cause)
-        expect(Option.isSome(failure)).toBe(true)
-        if (Option.isSome(failure)) expect(failure.value).toBeInstanceOf(Bus.InvalidDurableEventError)
-        expect(Option.isSome(Cause.dieOption(exit.cause))).toBe(false)
+        expect(Cause.squash(exit.cause)).toBeInstanceOf(Bus.InvalidDurableEventError)
+        expect(Cause.hasDies(exit.cause)).toBe(false)
       }
     }),
   )
