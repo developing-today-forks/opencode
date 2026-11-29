@@ -29,6 +29,7 @@ const requests: Array<{ readonly url: string; readonly headers: Record<string, s
 const assertions: Permission.AssertInput[] = []
 const checks: Permission.AssertInput[] = []
 const denied = new Set<string>()
+let denyRules: Permission.Ruleset = []
 let respond = (_request: HttpClientRequest.HttpClientRequest) =>
   Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 
@@ -42,7 +43,19 @@ const http = Layer.succeed(
   ),
 )
 const permission = permissionLayer({
-  assert: (input) => Effect.sync(() => assertions.push(input)),
+  assert: (input) =>
+    Effect.sync(() => assertions.push(input)).pipe(
+      Effect.andThen(
+        // Oracle: the production Permission.evaluate matcher over the test's denyRules.
+        input.resources.some(
+          (resource) => Permission.evaluate(input.action, resource, denyRules).effect === "deny",
+        )
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void,
+      ),
+    ),
   assertNotDenied: (input) =>
     Effect.sync(() => checks.push(input)).pipe(
       Effect.andThen(
@@ -66,6 +79,7 @@ const reset = () => {
   assertions.length = 0
   checks.length = 0
   denied.clear()
+  denyRules = []
   respond = () => Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain" } }))
 }
 
@@ -548,13 +562,14 @@ describe("WebFetchTool registration", () => {
     }),
   )
 
-  it.effect("matches rules against the URL as written without the fragment and rejects credentials", () =>
+  it.effect("matches rules against the canonical URL without the fragment and rejects credentials", () =>
     Effect.gen(function* () {
       reset()
       const registry = yield* Tool.Service
 
       yield* executeTool(registry, call({ url: "https://Example.com#top", format: "text" }))
-      expect(assertions.map((assertion) => assertion.resources)).toEqual([["https://Example.com"]])
+      expect(assertions.map((assertion) => assertion.resources)).toEqual([["https://example.com/"]])
+      expect(requests.map((request) => request.url)).toEqual(["https://example.com/"])
 
       reset()
       expect(yield* executeTool(registry, call({ url: "https://user@example.com/", format: "text" }))).toMatchObject({
@@ -564,6 +579,60 @@ describe("WebFetchTool registration", () => {
       expect(requests).toEqual([])
     }),
   )
+
+  it.effect("checks permissions and requests the canonical href for a numeric-IP alias", () =>
+    Effect.gen(function* () {
+      reset()
+      const registry = yield* Tool.Service
+      // Oracle: the platform URL parser's canonicalization of the alias.
+      const canonical = new URL("http://2130706433:33173/secret").href
+      expect(canonical).toBe("http://127.0.0.1:33173/secret")
+
+      expect(
+        yield* executeTool(registry, call({ url: "http://2130706433:33173/secret", format: "text" })),
+      ).toMatchObject({ status: "completed" })
+      expect(assertions.map((assertion) => assertion.resources)).toEqual([[canonical]])
+      expect(requests.map((request) => request.url)).toEqual([canonical])
+    }),
+  )
+
+  live.effect("denies the canonical URL and its numeric-IP alias before any request reaches the server", () => {
+    let hits = 0
+    return Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: () => {
+            hits++
+            return new Response("internal-only", { headers: { "content-type": "text/plain" } })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          reset()
+          // evaluate is last-match-wins, so the deny is listed after the broad allow.
+          denyRules = [
+            { action: "webfetch", resource: "*", effect: "allow" },
+            { action: "webfetch", resource: `http://127.0.0.1:${server.port}/*`, effect: "deny" },
+          ]
+          const registry = yield* Tool.Service
+
+          for (const url of [
+            `http://127.0.0.1:${server.port}/secret`,
+            `http://2130706433:${server.port}/secret`,
+          ]) {
+            expect(yield* executeTool(registry, call({ url, format: "text" }))).toMatchObject({
+              status: "error",
+              error: { message: "Permission denied: webfetch" },
+            })
+          }
+          // Oracle: the deny outcome above and a server hit count of 0.
+          expect(hits).toBe(0)
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+  })
 
   it.effect("rejects redirects to non-HTTP schemes and endless redirect chains", () =>
     Effect.gen(function* () {

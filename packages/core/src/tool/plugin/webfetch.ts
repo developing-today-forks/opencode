@@ -139,11 +139,17 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact
-              // URL from matching.
-              const url = input.url.split("#")[0]
-              yield* Effect.try({
-                try: () => assertHttpUrl(new URL(url)),
+              // Rules match the canonical URL: parse once and use the normalized href for the permission
+              // check and the request, so an alternate spelling (a numeric IP, a default port, host case)
+              // cannot slip past a rule written for the canonical form. The fragment is never sent, and
+              // would keep a rule for the exact URL from matching.
+              const url = yield* Effect.try({
+                try: () => {
+                  const parsed = new URL(input.url)
+                  assertHttpUrl(parsed)
+                  parsed.hash = ""
+                  return parsed.href
+                },
                 catch: (error) => error,
               })
 
