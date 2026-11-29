@@ -610,6 +610,11 @@ const layer = Layer.effect(
             ...inherited,
           })
           .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
+        // A fork inherits the source session's Fleet context: registering the
+        // child here — after publication succeeds, before the fork hooks run —
+        // makes the fork's execution and tool events carry the source context
+        // ID with extended ancestry. A failed publication retains no context.
+        SessionFleetContext.start({ sessionID, parentID: parent.id })
         const forked = yield* result.get(sessionID).pipe(Effect.orDie)
         yield* Effect.gen(function* () {
           yield* Plugin.awaitActivation
