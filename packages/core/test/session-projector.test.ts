@@ -348,6 +348,95 @@ describe("SessionProjector", () => {
     }).pipe(Effect.provide(sessionsLayer)),
   )
 
+  it.effect("skips undecodable rows in shell, compaction, and assistant reads instead of defecting", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      // One row per read shape, each outside every known message shape (#2897).
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: SessionMessage.ID.make("msg_bad_shell"),
+          session_id: sessionID,
+          type: "shell",
+          seq: 1,
+          time_created: 0,
+          data: { shellID: "sh_bad", content: 42 },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: SessionMessage.ID.make("msg_bad_compaction"),
+          session_id: sessionID,
+          type: "compaction",
+          seq: 2,
+          time_created: 0,
+          data: { status: "running", content: 42 },
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: SessionMessage.ID.make("msg_bad_assistant"),
+          session_id: sessionID,
+          type: "assistant",
+          seq: 3,
+          time_created: 0,
+          data: { content: 42, time: { created: 0 } },
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      // Shell and compaction lookups skip the undecodable rows instead of throwing a defect.
+      yield* bus.publish(SessionEvent.Shell.Ended, {
+        sessionID,
+        shell: Shell.Info.make({
+          id: Shell.ID.make("sh_bad"),
+          status: "exited",
+          command: "pwd",
+          cwd: "/project",
+          shell: "/bin/sh",
+          file: "/tmp/sh_bad.out",
+          exit: 0,
+          metadata: {},
+          time: { started: 0, completed: 1 },
+        }),
+        output: { output: "/project", cursor: 8, size: 8, truncated: false },
+      })
+      yield* bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: "partial" })
+
+      // The newest assistant row is undecodable, so the step starts clean and part appends still land.
+      const assistantID = SessionMessage.ID.make("msg_after_bad")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: assistantID,
+        agent: build,
+        model,
+        started: 1,
+      })
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID: assistantID, ordinal: 1 })
+      expect(
+        yield* db
+          .select({ type: SessionMessageTable.type })
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.id, assistantID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ type: "assistant" })
+      expect(
+        yield* db
+          .select({ ordinal: SessionPartTable.ordinal })
+          .from(SessionPartTable)
+          .where(eq(SessionPartTable.message_id, assistantID))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(1)
+    }),
+  )
+
   it.effect("checks session existence before resolving a missing message cursor", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service

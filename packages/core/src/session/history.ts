@@ -22,6 +22,7 @@ const decodeSync = Schema.decodeUnknownSync(SessionMessage.Info)
 const decodeStoredUser = Schema.decodeUnknownEffect(SessionStored.User)
 const decodeMedia = Schema.decodeUnknownEffect(SessionMessage.MediaInfo)
 const decodePartSync = Schema.decodeUnknownSync(SessionMessage.AssistantContent)
+const decodePart = Schema.decodeUnknownEffect(SessionMessage.AssistantContent)
 export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
 
 /**
@@ -132,6 +133,18 @@ const rowInput = (row: typeof SessionMessageTable.$inferSelect) => ({
 
 export const decodePartRowSync = (row: typeof SessionPartTable.$inferSelect) =>
   decodePartSync(SessionLegacy.part({ ...row.data, type: row.type }))
+
+/** The typed sibling of {@link decodePartRowSync}: a part row outside known shapes fails as `MessageDecodeError`. */
+export const decodePartRow = (row: typeof SessionPartTable.$inferSelect) =>
+  decodePart(SessionLegacy.part({ ...row.data, type: row.type })).pipe(
+    Effect.mapError(
+      () =>
+        new MessageDecodeError({
+          sessionID: row.session_id,
+          messageID: row.message_id,
+        }),
+    ),
+  )
 
 export const decodeMessageRowSync = (row: typeof SessionMessageTable.$inferSelect) => decodeSync(rowInput(row))
 

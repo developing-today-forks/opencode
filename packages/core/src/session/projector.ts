@@ -451,8 +451,12 @@ function run(db: DatabaseService, event: MessageEvent) {
             .get()
             .pipe(Effect.orDie)
           if (!row) return
-          const message = SessionHistory.decodeMessageRowSync(row)
-          return message.type === "shell" ? message : undefined
+          // An undecodable row fails typed as MessageDecodeError; the lookup's answer for it is
+          // the same as for a row of the wrong shape: undefined.
+          const message: SessionMessage.Info | undefined = yield* SessionHistory.decodeMessageRow(row).pipe(
+            Effect.catch(() => Effect.succeed(undefined)),
+          )
+          return message?.type === "shell" ? message : undefined
         })
       },
       getCompaction() {
@@ -472,8 +476,10 @@ function run(db: DatabaseService, event: MessageEvent) {
             .get()
             .pipe(Effect.orDie)
           if (!row) return
-          const message = SessionHistory.decodeMessageRowSync(row)
-          return message.type === "compaction" ? message : undefined
+          const message: SessionMessage.Info | undefined = yield* SessionHistory.decodeMessageRow(row).pipe(
+            Effect.catch(() => Effect.succeed(undefined)),
+          )
+          return message?.type === "compaction" ? message : undefined
         })
       },
       appendMessage: (message) => insertMessage(db, event, message),
@@ -486,7 +492,7 @@ function run(db: DatabaseService, event: MessageEvent) {
 function assistantReads(
   db: DatabaseService,
   event: MessageEvent,
-  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info>,
+  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined>,
 ): Pick<Writes, "getCurrentAssistant" | "getAssistant"> {
   return {
     getCurrentAssistant() {
@@ -504,7 +510,7 @@ function assistantReads(
           .pipe(Effect.orDie)
         if (!row || ("completed" in row.data.time && row.data.time.completed)) return
         const message = yield* decode(row)
-        return message.type === "assistant" && !message.time.completed ? message : undefined
+        return message?.type === "assistant" && !message.time.completed ? message : undefined
       })
     },
     getAssistant(messageID) {
@@ -523,7 +529,7 @@ function assistantReads(
           .pipe(Effect.orDie)
         if (!row) return
         const message = yield* decode(row)
-        return message.type === "assistant" ? message : undefined
+        return message?.type === "assistant" ? message : undefined
       })
     },
   }
@@ -607,7 +613,9 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
   })
   const reads = assistantReads(db, event, (row) =>
     SessionHistory.withParts(db, [row]).pipe(
-      Effect.map(([withParts = row]) => SessionHistory.decodeMessageRowSync(withParts)),
+      Effect.flatMap(([withParts = row]) =>
+        SessionHistory.decodeMessageRow(withParts).pipe(Effect.catch(() => Effect.succeed(undefined))),
+      ),
     ),
   )
   const editAssistant = (
@@ -681,7 +689,11 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
             .get()
             .pipe(Effect.orDie)
         : undefined
-    const message = full ? SessionHistory.decodeMessageRowSync(full) : undefined
+    // An undecodable legacy row fails typed as MessageDecodeError; there is nothing readable to
+    // carry into part rows, so the migration is skipped and the write below still proceeds.
+    const message: SessionMessage.Info | undefined = full
+      ? yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      : undefined
     if (full && message?.type === "assistant") {
       if (carry) {
         // An older build that wrote inline content while part rows existed leaves both shapes on one message.
@@ -738,7 +750,9 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .run()
       .pipe(Effect.orDie)
   }
-  const reads = assistantReads(db, event, (row) => Effect.sync(() => SessionHistory.decodeMessageRowSync(row)))
+  const reads = assistantReads(db, event, (row) =>
+    SessionHistory.decodeMessageRow(row).pipe(Effect.catch(() => Effect.succeed(undefined))),
+  )
   return {
     ...reads,
     appendAssistantPart(messageID, part) {
@@ -793,10 +807,13 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
           .pipe(Effect.orDie)
         if (!row) return
 
-        const current = SessionHistory.decodePartRowSync(row) as Extract<
-          SessionMessage.AssistantContent,
-          { readonly type: typeof match.type }
-        >
+        // An undecodable part row fails typed as MessageDecodeError; there is nothing readable
+        // to update, so the part update is skipped instead of defecting the projection.
+        const decoded: SessionMessage.AssistantContent | undefined = yield* SessionHistory.decodePartRow(row).pipe(
+          Effect.catch(() => Effect.succeed(undefined)),
+        )
+        if (!decoded) return
+        const current = decoded as Extract<SessionMessage.AssistantContent, { readonly type: typeof match.type }>
         const updated = produce(current, recipe)
         if (updated === current) return
         // `externalizePart` returns the same part when it moved nothing, so streaming updates skip the ref tables.

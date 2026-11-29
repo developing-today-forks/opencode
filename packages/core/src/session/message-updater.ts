@@ -36,7 +36,7 @@ export interface Adapter {
 
 type DraftAssistant = WritableDraft<SessionMessage.Assistant>
 
-const decodeAssistantContent = Schema.decodeUnknownSync(Schema.Array(SessionMessage.AssistantContent))
+const decodeAssistantContent = Schema.decodeUnknownEffect(Schema.Array(SessionMessage.AssistantContent))
 
 const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step.Ended | SessionEvent.Step.Failed) => {
   if (event.data.snapshot || event.data.files)
@@ -91,7 +91,15 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.archived": () => Effect.void,
       "session.unarchived": () => Effect.void,
       "session.message.content.updated": (event) =>
-        adapter.replaceAssistantParts(event.data.messageID, decodeAssistantContent(event.data.content)),
+        Effect.gen(function* () {
+          // Content outside every known shape cannot be projected; skip the event instead of
+          // throwing a defect out of the projection.
+          const parts: ReadonlyArray<SessionMessage.AssistantContent> | undefined = yield* decodeAssistantContent(
+            event.data.content,
+          ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          if (!parts) return
+          yield* adapter.replaceAssistantParts(event.data.messageID, parts)
+        }),
       "session.usage.recorded": () => Effect.void,
       "session.agent.selected": (event) =>
         Effect.gen(function* () {
