@@ -9,6 +9,7 @@ import { Session } from "@opencode/schema/session"
 import type { Tool } from "@opencode/schema/tool"
 import { Database } from "../database/database.js"
 import { SessionHistory } from "./history.js"
+import { tolerantRequiredTime } from "./info.js"
 import { SessionMessage } from "./message.js"
 import { SessionSearchIndex } from "./search-index.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
@@ -286,7 +287,7 @@ const searchSessions = Effect.fnUntraced(function* (
         if (!session.title) continue
         matches.push({
           type: "title",
-          time: formatTime(session.time_created),
+          time: formatTime(session.time_created, session.time_updated),
           snippet: makeSnippet(session.title, input.query),
         })
         continue
@@ -298,7 +299,7 @@ const searchSessions = Effect.fnUntraced(function* (
       matches.push({
         messageID: decoded.row.id,
         type: decoded.row.type,
-        time: formatTime(decoded.row.time_created),
+        time: formatTime(decoded.row.time_created, decoded.row.time_updated),
         snippet: makeSnippet(text, input.query),
       })
     }
@@ -443,7 +444,7 @@ function formatMessage(
   } = {
     messageID: row.id,
     type: row.type,
-    time: formatTime(row.time_created),
+    time: formatTime(row.time_created, row.time_updated),
   }
 
   if (message.type === "user" || message.type === "synthetic" || message.type === "system" || message.type === "skill") {
@@ -545,15 +546,15 @@ function toSummary(row: typeof SessionTable.$inferSelect): SessionSummary {
     sessionID: row.id,
     title: row.title || "(untitled)",
     directory: row.directory,
-    created: formatTime(row.time_created),
-    updated: formatTime(row.time_updated),
+    created: formatTime(row.time_created, row.time_updated),
+    updated: formatTime(row.time_updated, row.time_created),
   }
   if (row.parent_id !== null) summary.parentID = row.parent_id
   return summary
 }
 
-function formatTime(ms: number) {
-  return DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 16).replace("T", " ")
+function formatTime(ms: number, sibling?: number) {
+  return DateTime.formatIso(tolerantRequiredTime(ms, sibling)).slice(0, 16).replace("T", " ")
 }
 
 function sessionConditions(input: {
