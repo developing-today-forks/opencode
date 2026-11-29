@@ -64,7 +64,7 @@ import { Snapshot } from "./snapshot.js"
 import { Session } from "./session/session.js"
 import { ModelGovernance } from "./session/model-governance.js"
 import { GovernanceConfig } from "./session/governance-config.js"
-import { SessionDiff, TurnRangeError } from "./session/diff.js"
+import { MalformedLocationError, SessionDiff, TurnRangeError } from "./session/diff.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import type { EventLog } from "@opencode/schema/event-log"
@@ -138,7 +138,7 @@ export {
 type InboxItemRef = { readonly sessionID: SessionSchema.ID; readonly inboxID: SessionMessage.ID }
 
 export { DestinationNotFoundError, DestinationNotDirectoryError, DestinationUnavailableError }
-export { TurnRangeError }
+export { MalformedLocationError, TurnRangeError }
 
 export interface Interface {
   /** A cursor carries the filters of the request that produced it, so filters passed with a cursor are ignored. */
@@ -192,7 +192,12 @@ export interface Interface {
     readonly context?: number
   }) => Effect.Effect<
     readonly FileDiff.Info[],
-    NotFoundError | MessageNotFoundError | TurnRangeError | Snapshot.Error | FileSystem.DirectoryNotFoundError
+    | NotFoundError
+    | MessageNotFoundError
+    | TurnRangeError
+    | MalformedLocationError
+    | Snapshot.Error
+    | FileSystem.DirectoryNotFoundError
   >
   /**
    * Durable admitted session work not yet visible in projected history,
