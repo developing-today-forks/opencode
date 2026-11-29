@@ -309,6 +309,52 @@ describe("FileSystem", () => {
   )
 })
 
+describe("FileSystem.write parent revalidation (#2887)", () => {
+  it.live("rejects a write whose missing parents resolve through a dangling symlink to outside", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const outside = path.join(directory, "outside-target")
+        // Dangling symlink: the target does not exist yet, so the pre-write
+        // nearest-existing-ancestor check falls back to the location itself
+        // and passes. Creating the missing parents follows the link and
+        // creates the outside directory; only the post-creation
+        // re-canonicalization can see the escape before a file is written.
+        yield* Effect.promise(() => fs.symlink(outside, path.join(directory, "a"), "junction"))
+        const service = yield* FileSystem.Service
+        const exit = yield* service
+          .write({ path: "a/b/file.txt", data: new TextEncoder().encode("must not be written") })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) {
+          expect(Cause.squash(exit.cause)).toBeInstanceOf(FileSystem.NotFoundError)
+        }
+        const escaped = yield* Effect.promise(() =>
+          fs.stat(path.join(outside, "b", "file.txt")).then(
+            () => true,
+            () => false,
+          ),
+        )
+        expect(escaped).toBe(false)
+      }).pipe(provide(directory)),
+    ),
+  )
+
+  it.live("still writes through ordinary missing parents inside the location", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const service = yield* FileSystem.Service
+        const written = yield* service.write({
+          path: "x/y/file.txt",
+          data: new TextEncoder().encode("inside"),
+        })
+        expect(written.path).toBe(AbsolutePath.make(path.join(directory, "x", "y", "file.txt")))
+        const content = yield* Effect.promise(() => fs.readFile(path.join(directory, "x", "y", "file.txt"), "utf8"))
+        expect(content).toBe("inside")
+      }).pipe(provide(directory)),
+    ),
+  )
+})
+
 describe("FileSystem.write size cap (#2502)", () => {
   it.live("rejects a body over MAX_WRITE_BYTES and leaves no residue", () =>
     withTmp((directory) =>
