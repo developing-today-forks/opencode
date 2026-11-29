@@ -40,6 +40,15 @@ const representable = (millis: number | null) =>
 const required = (own: DateTime.Utc | undefined, sibling: DateTime.Utc | undefined) =>
   own ?? sibling ?? DateTime.makeUnsafe(0)
 
+/**
+ * A required stored timestamp as a DateTime that tolerates corrupt rows the way fromRow does: the value
+ * itself when a Date can hold it, else its sibling column's, else the epoch. Display readers (session
+ * search/list/read) format stored columns directly, so they share this instead of calling
+ * DateTime.makeUnsafe on raw columns and defecting the whole read on one poison row (opencode#2927).
+ */
+export const tolerantRequiredTime = (own: number, sibling?: number) =>
+  required(representable(own), sibling === undefined ? undefined : representable(sibling))
+
 export function fromRow(
   row: typeof SessionTable.$inferSelect,
   authoritative?: AuthoritativeUsage,
