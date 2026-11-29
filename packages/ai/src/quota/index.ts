@@ -433,6 +433,21 @@ export const fetchQuotaForProviderInstances = async (ctx: QuotaContext, provider
  */
 export const QUOTA_LEG_DEADLINE_MS = 60_000
 
+/**
+ * Overall deadline for a full `fetchAllQuota()` run (#2883). The
+ * per-leg deadline alone does not bound cumulative time: legs are
+ * awaited serially, so several stalled providers could each consume
+ * a full 60s leg deadline and together exceed the fleet quota
+ * gatherer's 240s subcommand cap, losing every pool read for that
+ * tick. A run therefore also carries a total budget: each leg gets
+ * at most the time remaining in the budget, and once the budget is
+ * exhausted every remaining provider lands immediately as a
+ * leg-timeout error row instead of starting a new leg. 120s is
+ * half the gatherer cap, leaving headroom for the gatherer's own
+ * work after the run returns.
+ */
+export const QUOTA_TOTAL_DEADLINE_MS = 120_000
+
 export const withQuotaLegDeadline = async <T>(
   providerId: string,
   work: Promise<T>,
@@ -458,15 +473,43 @@ export const withQuotaLegDeadline = async <T>(
 /** Fetch every configured provider (the default `opencode quota` run). */
 export const fetchAllQuota = async (
   ctx: QuotaContext,
-  { includeDisabled = false, deadlineMs }: { includeDisabled?: boolean; deadlineMs?: number } = {},
+  {
+    includeDisabled = false,
+    deadlineMs,
+    totalDeadlineMs = QUOTA_TOTAL_DEADLINE_MS,
+  }: { includeDisabled?: boolean; deadlineMs?: number; totalDeadlineMs?: number } = {},
 ): Promise<{ providerId: string; results: QuotaResult[] }[]> => {
   const { providerIds, probeFailures } = await listConfiguredQuotaProvidersDetailed(ctx, { includeDisabled })
   const out: { providerId: string; results: QuotaResult[] }[] = []
+  const startedAt = Date.now()
   for (const id of providerIds) {
+    const remainingMs = totalDeadlineMs - (Date.now() - startedAt)
+    if (remainingMs <= 0) {
+      // Total run budget exhausted (#2883): do not start another
+      // leg; this provider still gets its own leg-timeout row.
+      out.push({
+        providerId: id,
+        results: [
+          buildResult({
+            providerId: id,
+            providerName: id,
+            ok: false,
+            configured: true,
+            error: `quota provider "${id}" exceeded the ${totalDeadlineMs}ms total run deadline`,
+            failureClass: "leg-timeout",
+          }),
+        ],
+      })
+      continue
+    }
     try {
       out.push({
         providerId: id,
-        results: await withQuotaLegDeadline(id, fetchQuotaForProviderInstances(ctx, id), deadlineMs),
+        results: await withQuotaLegDeadline(
+          id,
+          fetchQuotaForProviderInstances(ctx, id),
+          Math.min(deadlineMs ?? QUOTA_LEG_DEADLINE_MS, remainingMs),
+        ),
       })
     } catch (err) {
       out.push({
