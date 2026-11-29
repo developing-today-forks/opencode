@@ -41,15 +41,15 @@ const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Pro
 
 const asserted: Permission.AssertInput[] = []
 let deniedShell: RegExp | undefined
-const assert = (input: Permission.AssertInput): ReturnType<Permission.Interface["assert"]> =>
-  Effect.suspend(() => {
-    asserted.push(input)
-    if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))
-      return Effect.fail(new Error(`denied shell resource: ${input.resources.join(" ")}`))
-    return Effect.void
-  })
-
-const permission = permissionLayer({ assert })
+const permission = permissionLayer({
+  assert: (input): ReturnType<Permission.Interface["assert"]> =>
+    Effect.suspend(() => {
+      asserted.push(input)
+      if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))
+        return Effect.fail(new Error(`denied shell resource: ${input.resources.join(" ")}`))
+      return Effect.void
+    }),
+})
 
 const ptyPluginSupervisor = makeLocationNode({
   name: "test/pty-plugins",
