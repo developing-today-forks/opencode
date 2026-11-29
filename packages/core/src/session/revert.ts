@@ -103,8 +103,12 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
     .pipe(Effect.orDie)
   const files = new Map<RelativePath, Snapshot.ID>()
   for (const row of rows) {
-    const message = SessionHistory.decodeMessageRowSync(row)
-    if (message.type !== "assistant" || !message.snapshot?.start) continue
+    // A row outside every known shape fails typed as MessageDecodeError; it carries no usable
+    // snapshot, so the scan skips it instead of aborting the whole revert plan with a defect.
+    const message: SessionMessage.Info | undefined = yield* SessionHistory.decodeMessageRow(row).pipe(
+      Effect.catch(() => Effect.succeed(undefined)),
+    )
+    if (!message || message.type !== "assistant" || !message.snapshot?.start) continue
     for (const file of message.snapshot.files ?? [])
       if (!files.has(file)) files.set(file, message.snapshot.start)
   }
