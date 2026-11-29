@@ -1,7 +1,7 @@
 export * as SessionDiff from "./diff.js"
 
 import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm"
-import { Context, Effect, Schema } from "effect"
+import { Context, Effect, Option, Schema } from "effect"
 import { Location } from "@opencode/schema/location"
 import { Database } from "../database/database.js"
 import { LocationServiceMap } from "../location-service-map.js"
@@ -18,7 +18,10 @@ export class TurnRangeError extends Schema.TaggedError<TurnRangeError>()("Sessio
   message: Schema.String,
 }) {}
 
-const decodeLocation = Schema.decodeUnknownSync(Schema.fromJsonString(Location.Ref))
+// Non-throwing on purpose: the recorded location comes from persisted history,
+// which can be damaged or predate the current shape. Callers turn a failed
+// decode into the typed TurnRangeError instead of dying with a ParseError defect.
+const decodeLocation = Schema.decodeUnknownOption(Schema.fromJsonString(Location.Ref))
 
 /**
  * Diff the files changed by the turn containing a user message. A turn runs from
@@ -133,7 +136,18 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
   const before = switches.findLast((row) => row.seq < first.seq)?.location
   const after = switches.find((row) => row.seq > first.seq)?.previous
-  const location = before ? decodeLocation(before) : after ? decodeLocation(after) : input.session.location
+  const recorded = before ?? after
+  const decoded = recorded === undefined ? Option.none() : decodeLocation(recorded)
+  // An unreadable recorded location is rejected like a range spanning a location
+  // change: falling back to the Session's current location could diff against the
+  // wrong repository's snapshots.
+  if (recorded !== undefined && Option.isNone(decoded))
+    return yield* new TurnRangeError({
+      sessionID,
+      field: "from",
+      message: `Recorded location for this turn is unreadable: ${recorded}`,
+    })
+  const location = Option.getOrUndefined(decoded) ?? input.session.location
   const recorded = steps.findLast((step) => step.end)?.end
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
