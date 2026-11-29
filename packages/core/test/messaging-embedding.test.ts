@@ -502,6 +502,58 @@ const service = Effect.fn("test.service")(function* () {
   return Context.get(context, MessagingEmbedding.Service)
 })
 
+describe("MessagingEmbedding concurrent install (#2878)", () => {
+  it.effect("gives each installer a unique staging directory", () =>
+    Effect.sync(() => {
+      const llamaDir = path.join("global-bin", "llama.cpp", "b11669")
+      const first = MessagingEmbedding.uniqueStagingDir(llamaDir)
+      const second = MessagingEmbedding.uniqueStagingDir(llamaDir)
+      expect(first).not.toBe(second)
+      expect(first.startsWith(`${llamaDir}.tmp-`)).toBe(true)
+      expect(second.startsWith(`${llamaDir}.tmp-`)).toBe(true)
+    }),
+  )
+
+  it.live("two overlapping installs both complete: one publishes, one reuses, no partial destination", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped()).path
+      const dest = path.join(dir, "llama.cpp", "b11669")
+      const trees = yield* Effect.promise(async () => {
+        const made: Array<string> = []
+        for (const marker of ["winner-a", "winner-b"]) {
+          const staging = path.join(dir, `staging-${marker}`)
+          await mkdir(path.join(staging, "bin"), { recursive: true })
+          await writeFile(path.join(staging, "bin", "llama-server"), marker)
+          await writeFile(path.join(staging, "bin", "libllama.dylib"), marker)
+          made.push(staging)
+        }
+        return made
+      })
+      const outcomes = yield* Effect.all(
+        trees.map((staging) => MessagingEmbedding.publishInstall(staging, dest)),
+        { concurrency: "unbounded" },
+      )
+      expect([...outcomes].sort()).toEqual(["installed", "reused"])
+      // The destination is exactly one complete tree, never an interleave of both.
+      const server = yield* Effect.promise(() => readFile(path.join(dest, "bin", "llama-server"), "utf8"))
+      expect(["winner-a", "winner-b"]).toContain(server)
+      const lib = yield* Effect.promise(() => readFile(path.join(dest, "bin", "libllama.dylib"), "utf8"))
+      expect(lib).toBe(server)
+      // No staging tree is left behind by either caller.
+      for (const staging of trees) {
+        expect(
+          yield* Effect.promise(() =>
+            stat(staging).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        ).toBe(false)
+      }
+    }),
+  )
+})
+
 describe("MessagingEmbedding.Service", () => {
   it.live("fails fast when nothing is usable", () =>
     Effect.gen(function* () {
