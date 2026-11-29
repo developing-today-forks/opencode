@@ -18,6 +18,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionMessageTable } from "@opencode/core/session/sql"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -116,6 +117,76 @@ describe("Session.revert files", () => {
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
+    { timeout: 15_000 },
+  )
+
+  it.live(
+    "stages a revert past an undecodable assistant row instead of defecting",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const directory = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(directory)
+          await Bun.write(path.join(directory, "file.txt"), "Content.\n")
+          await $`git init -q`.cwd(directory).quiet()
+          await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
+        })
+
+        const session = yield* Session.Service
+        const database = yield* Database.Service
+        const created = yield* session.create({ location: { directory: AbsolutePath.make(directory) } })
+
+        yield* Effect.gen(function* () {
+          const boundaryID = SessionMessage.ID.create()
+          yield* database.db
+            .insert(SessionMessageTable)
+            .values({
+              id: boundaryID,
+              session_id: created.id,
+              type: "user",
+              seq: 0,
+              time_created: 0,
+              data: { text: "boundary", time: { created: 0 } },
+            })
+            .run()
+            .pipe(Effect.orDie)
+          // One undecodable assistant row (mistyped content) between healthy rows (#2897).
+          yield* database.db
+            .insert(SessionMessageTable)
+            .values({
+              id: SessionMessage.ID.create(),
+              session_id: created.id,
+              type: "assistant",
+              seq: 1,
+              time_created: 0,
+              data: { content: 42, time: { created: 0 } },
+            })
+            .run()
+            .pipe(Effect.orDie)
+          yield* database.db
+            .insert(SessionMessageTable)
+            .values({
+              id: SessionMessage.ID.create(),
+              session_id: created.id,
+              type: "assistant",
+              seq: 2,
+              time_created: 0,
+              data: {
+                agent: "build",
+                model: { id: "test-model", providerID: "test-provider" },
+                content: [],
+                time: { created: 0, completed: 1 },
+              },
+            })
+            .run()
+            .pipe(Effect.orDie)
+
+          const reverted = yield* session.revert.stage({ sessionID: created.id, messageID: boundaryID })
+          expect(reverted.messageID).toBe(boundaryID)
+          expect(reverted.files).toEqual([])
+        }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
+      }),
     { timeout: 15_000 },
   )
 })
