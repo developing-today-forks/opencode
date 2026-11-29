@@ -31156,6 +31156,34 @@
                 "type": "null"
               }
             ]
+          },
+          "lastSuccess": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastFailure": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -31177,7 +31205,9 @@
           "cacheSavingsUsd",
           "sessions",
           "first",
-          "last"
+          "last",
+          "lastSuccess",
+          "lastFailure"
         ],
         "additionalProperties": false
       },

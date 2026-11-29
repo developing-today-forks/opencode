@@ -2024,6 +2024,51 @@ describe("read API over the ledger (#2497)", () => {
       expect(yield* ModelRouteLog.filteredDecisions(db, { since: 0, until: 5_000 })).toHaveLength(1)
     }),
   )
+
+  it.live("reports per-target lastSuccess and lastFailure over the window (#2795 reliability)", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const rows: ModelRouteLog.Attempt[] = [
+        attempt({ time_started: 1_000, time_ended: 1_500 }),
+        attempt({
+          time_started: 2_000,
+          time_ended: 2_500,
+          outcome: "failure",
+          output_started: false,
+          ...ModelRouteLog.failureFields({ _tag: "QuotaExceeded", message: "quota" }),
+        }),
+        attempt({ time_started: 3_000, time_ended: 3_500 }),
+        attempt({
+          time_started: 4_000,
+          time_ended: 4_500,
+          provider_id: "anthropic",
+          model_id: "claude-x",
+          outcome: "timeout",
+          output_started: false,
+        }),
+        // Outside the window: must not move either timestamp.
+        attempt({
+          time_started: 9_000,
+          time_ended: 9_500,
+          outcome: "failure",
+          output_started: false,
+          ...ModelRouteLog.failureFields({ _tag: "QuotaExceeded", message: "quota" }),
+        }),
+      ]
+      for (const row of rows) ModelRouteLog.record({ kind: "attempt", row })
+      yield* Effect.sleep("100 millis")
+
+      const totals = yield* ModelRouteLog.targetTotals(db, 0, 5_000)
+      expect(totals.find((row) => row.providerID === "openai")).toMatchObject({
+        lastSuccess: 3_000,
+        lastFailure: 2_000,
+      })
+      expect(totals.find((row) => row.providerID === "anthropic")).toMatchObject({
+        lastSuccess: null,
+        lastFailure: 4_000,
+      })
+    }),
+  )
 })
 
 describe("rollup read over the ledger (#2795)", () => {
