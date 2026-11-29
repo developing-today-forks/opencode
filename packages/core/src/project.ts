@@ -38,6 +38,14 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Project.
   projectID: ID,
 }) {}
 
+// Typed counterpart for a persisted row whose stored cells no longer decode:
+// readers that cannot degrade the poisoned column fail with this instead of
+// dying as an untyped defect on the throwing column decoders.
+export class StoredDecodeError extends Schema.TaggedError<StoredDecodeError>()("Project.StoredDecodeError", {
+  projectID: ID,
+  column: Schema.String,
+}) {}
+
 export interface Resolved {
   readonly previous?: ID
   readonly id: ID
@@ -90,7 +98,7 @@ export interface ActivateOptions {
 
 export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
-  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError>
+  readonly update: (input: UpdateInput) => Effect.Effect<Info, NotFoundError | StoredDecodeError>
   /** Records Project activity for recency ordering, at most once per minute per Project. */
   readonly activate: (projectID: ID, options?: ActivateOptions) => Effect.Effect<void>
   /** Resolves the owning Project, persisting it unless `persist` is false. */
@@ -163,6 +171,28 @@ const fromStoredRow = (row: StoredRow) =>
     return fromRow({ ...row, worktree, sandboxes })
   })
 
+// Like fromStoredRow, but for single-row readers that do not need the sandboxes
+// cell: an undecodable sandboxes cell degrades to an empty list (with a warning)
+// so the row stays readable and repairable, while an undecodable worktree still
+// yields undefined because no honest canonical can be fabricated for it.
+const fromStoredRowDegraded = (row: StoredRow) =>
+  Effect.gen(function* () {
+    const worktree = decodeStoredAbsolutePath(row.worktree)
+    if (worktree === undefined) {
+      yield* Effect.logWarning("project row skipped: stored worktree does not decode", {
+        projectID: row.id,
+      })
+      return undefined
+    }
+    const sandboxes = decodeStoredAbsoluteArray(row.sandboxes)
+    if (sandboxes === undefined) {
+      yield* Effect.logWarning("project row sandboxes degraded: stored sandboxes do not decode", {
+        projectID: row.id,
+      })
+    }
+    return fromRow({ ...row, worktree, sandboxes: sandboxes ?? [] })
+  })
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -175,21 +205,44 @@ const layer = Layer.effect(
     const scope = yield* Scope.Scope
 
     const announcing = new Set<string>()
+    // Raw stored-row reads: the worktree and sandboxes cells are read as raw
+    // strings (sql<string>) so their throwing column decoders cannot die a
+    // single-row or background read on one corrupt row; decoding happens per
+    // row through the tolerant helpers above.
+    const storedColumns = {
+      id: ProjectTable.id,
+      worktree: sql<string>`${ProjectTable.worktree}`,
+      vcs: ProjectTable.vcs,
+      name: ProjectTable.name,
+      icon_url: ProjectTable.icon_url,
+      icon_url_override: ProjectTable.icon_url_override,
+      icon_color: ProjectTable.icon_color,
+      time_created: ProjectTable.time_created,
+      time_updated: ProjectTable.time_updated,
+      time_active: ProjectTable.time_active,
+      time_archived: ProjectTable.time_archived,
+      sandboxes: sql<string>`${ProjectTable.sandboxes}`,
+      commands: ProjectTable.commands,
+    }
+    const readStored = (projectID: ID) =>
+      db.select(storedColumns).from(ProjectTable).where(eq(ProjectTable.id, projectID)).get().pipe(Effect.orDie)
+    const readInfo = (projectID: ID) =>
+      readStored(projectID).pipe(
+        Effect.flatMap((row) => (row ? fromStoredRowDegraded(row) : Effect.succeed(undefined))),
+      )
     const persist = Effect.fnUntraced(function* (project: Resolved) {
-      const previous = yield* db
-        .select({ canonical: ProjectTable.worktree })
-        .from(ProjectTable)
-        .where(eq(ProjectTable.id, project.id))
-        .get()
-        .pipe(Effect.orDie)
+      const previousRow = yield* readStored(project.id)
+      const previousInfo = previousRow ? yield* fromStoredRowDegraded(previousRow) : undefined
+      const previous = previousInfo ? { canonical: previousInfo.canonical } : undefined
       yield* upsertProject(db, project).pipe(Effect.orDie)
-      const unarchived = yield* db
+      const wasArchived = previousRow?.time_archived != null
+      yield* db
         .update(ProjectTable)
         .set({ time_archived: null, time_updated: sql`${ProjectTable.time_updated}` })
         .where(and(eq(ProjectTable.id, project.id), isNotNull(ProjectTable.time_archived)))
-        .returning()
-        .get()
+        .run()
         .pipe(Effect.orDie)
+      const unarchived = wasArchived ? yield* readInfo(project.id) : undefined
       // Clones share a project ID; only replace a canonical directory that is gone.
       const replaced =
         previous &&
@@ -199,12 +252,11 @@ const layer = Layer.effect(
               .update(ProjectTable)
               .set({ worktree: project.canonical })
               .where(eq(ProjectTable.id, project.id))
-              .returning()
-              .get()
-              .pipe(Effect.orDie)
+              .run()
+              .pipe(Effect.orDie, Effect.flatMap(() => readInfo(project.id)))
           : undefined
       const changed = replaced ?? unarchived
-      if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
+      if (changed) yield* bus.publish(ProjectSchema.Event.Updated, changed)
       yield* ProjectIcon.refresh(fs, db, project.id).pipe(
         Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
         Effect.ignoreCause,
@@ -231,15 +283,15 @@ const layer = Layer.effect(
         announcing.add(key)
         yield* Effect.gen(function* () {
           const stored = yield* db
-            .select({ directory: WorktreeTable.directory })
+            .select({ directory: sql<string>`${WorktreeTable.directory}` })
             .from(WorktreeTable)
             .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
             .get()
             .pipe(Effect.orDie)
           if (stored) return
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
-          const markerless = yield* db
-            .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
+          const markerlessRaw = yield* db
+            .select({ id: ProjectTable.id, directory: sql<string>`${ProjectTable.worktree}` })
             .from(ProjectTable)
             .where(
               and(
@@ -250,6 +302,23 @@ const layer = Layer.effect(
             )
             .all()
             .pipe(Effect.orDie)
+          const markerless = yield* Effect.forEach(markerlessRaw, (candidate) =>
+            Effect.gen(function* () {
+              const decoded = decodeStoredAbsolutePath(candidate.directory)
+              if (decoded === undefined) {
+                yield* Effect.logWarning(
+                  "project row skipped in resolve adoption: stored worktree does not decode",
+                  { projectID: candidate.id },
+                )
+                return undefined
+              }
+              return { id: candidate.id, directory: decoded }
+            }),
+          ).pipe(
+            Effect.map((rows) =>
+              rows.filter((row): row is { id: ID; directory: AbsolutePath } => row !== undefined),
+            ),
+          )
           const adopted = yield* Effect.filter(markerless, (candidate) =>
             Effect.gen(function* () {
               if (candidate.id === item.projectID) return false
@@ -289,21 +358,7 @@ const layer = Layer.effect(
       // throwing column decoders cannot die the whole list on one corrupt row;
       // fromStoredRow decodes them per row and skips the rows that fail.
       const rows = yield* db
-        .select({
-          id: ProjectTable.id,
-          worktree: sql<string>`${ProjectTable.worktree}`,
-          vcs: ProjectTable.vcs,
-          name: ProjectTable.name,
-          icon_url: ProjectTable.icon_url,
-          icon_url_override: ProjectTable.icon_url_override,
-          icon_color: ProjectTable.icon_color,
-          time_created: ProjectTable.time_created,
-          time_updated: ProjectTable.time_updated,
-          time_active: ProjectTable.time_active,
-          time_archived: ProjectTable.time_archived,
-          sandboxes: sql<string>`${ProjectTable.sandboxes}`,
-          commands: ProjectTable.commands,
-        })
+        .select(storedColumns)
         .from(ProjectTable)
         .where(input?.archived ? undefined : isNull(ProjectTable.time_archived))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
@@ -314,7 +369,10 @@ const layer = Layer.effect(
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {
-      const row = yield* db
+      // No .returning(): its column decoders would die on a poisoned stored
+      // sandboxes/worktree cell before the edit could repair or report it.
+      const existing = yield* readStored(input.projectID)
+      yield* db
         .update(ProjectTable)
         .set({
           worktree: input.canonical,
@@ -330,26 +388,29 @@ const layer = Layer.effect(
           time_updated: Date.now(),
         })
         .where(eq(ProjectTable.id, input.projectID))
-        .returning()
-        .get()
+        .run()
         .pipe(Effect.orDie)
-      if (!row) return yield* new NotFoundError({ projectID: input.projectID })
-      const project = fromRow(row)
+      if (!existing) return yield* new NotFoundError({ projectID: input.projectID })
+      const stored = yield* readStored(input.projectID)
+      const project = stored ? yield* fromStoredRowDegraded(stored) : undefined
+      // The edit landed, but a still-poisoned worktree (no canonical supplied
+      // to heal it) has no honest Info representation: fail typed, never Die.
+      if (!project) return yield* new StoredDecodeError({ projectID: input.projectID, column: "worktree" })
       yield* bus.publish(ProjectSchema.Event.Updated, project)
       return project
     })
 
     const activated = new Map<ID, number>()
     const persistActivate = Effect.fn("Project.activate")(function* (projectID: ID, timestamp: number) {
-      const row = yield* db
+      yield* db
         .update(ProjectTable)
         // Activity is not a metadata edit, so keep time_updated out of the implicit bump.
         .set({ time_active: timestamp, time_updated: sql`${ProjectTable.time_updated}` })
         .where(eq(ProjectTable.id, projectID))
-        .returning()
-        .get()
+        .run()
         .pipe(Effect.orDie)
-      if (row) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(row))
+      const info = yield* readInfo(projectID)
+      if (info) yield* bus.publish(ProjectSchema.Event.Updated, info)
     })
     const activate = (projectID: ID, options?: ActivateOptions): Effect.Effect<void> =>
       Effect.suspend(() => {
@@ -522,13 +583,57 @@ const layer = Layer.effect(
         lt(ProjectTable.time_updated, cutoff),
         lt(ProjectTable.time_active, cutoff),
       )
-      const projects = yield* db
-        .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
+      const projectRows = yield* db
+        .select({ id: ProjectTable.id, canonical: sql<string>`${ProjectTable.worktree}` })
         .from(ProjectTable)
         .where(and(idle, ne(ProjectTable.id, ID.global)))
         .all()
         .pipe(Effect.orDie)
-      const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)
+      // Poison rows are skipped with a warning (the list contract) instead of
+      // dying the whole pass; healthy idle projects still archive.
+      const projects = yield* Effect.forEach(projectRows, (row) =>
+        Effect.gen(function* () {
+          const canonical = decodeStoredAbsolutePath(row.canonical)
+          if (canonical === undefined) {
+            yield* Effect.logWarning("project row skipped in sweep: stored worktree does not decode", {
+              projectID: row.id,
+            })
+            return undefined
+          }
+          return { id: row.id, canonical }
+        }),
+      ).pipe(
+        Effect.map((rows) => rows.filter((row): row is { id: ID; canonical: AbsolutePath } => row !== undefined)),
+      )
+      const worktreeRows = yield* db
+        .select({
+          project_id: WorktreeTable.project_id,
+          directory: sql<string>`${WorktreeTable.directory}`,
+          strategy: WorktreeTable.strategy,
+        })
+        .from(WorktreeTable)
+        .all()
+        .pipe(Effect.orDie)
+      const worktrees = yield* Effect.forEach(worktreeRows, (row) =>
+        Effect.gen(function* () {
+          const directory = decodeStoredAbsolutePath(row.directory)
+          if (directory === undefined) {
+            yield* Effect.logWarning("worktree row skipped in sweep: stored directory does not decode", {
+              projectID: row.project_id,
+            })
+            return undefined
+          }
+          return { project_id: row.project_id, directory, strategy: row.strategy }
+        }),
+      ).pipe(
+        Effect.map(
+          (rows) =>
+            rows.filter(
+              (row): row is { project_id: ID; directory: AbsolutePath; strategy: Worktree.StrategyID | null } =>
+                row !== undefined,
+            ),
+        ),
+      )
       // Treat unreadable paths as present so transient filesystem errors never archive a Project.
       const exists = (directory: AbsolutePath) => fs.exists(directory).pipe(Effect.orElseSucceed(() => true))
       yield* Effect.forEach(
@@ -542,7 +647,7 @@ const layer = Layer.effect(
           // Linked worktrees carry a strategy; only another main checkout can become the canonical directory.
           const main = surviving.find((item) => !item.strategy)
           if (!main && surviving.length) return
-          const row = yield* db
+          yield* db
             .update(ProjectTable)
             .set(
               main
@@ -550,10 +655,13 @@ const layer = Layer.effect(
                 : { time_archived: Date.now(), time_updated: sql`${ProjectTable.time_updated}` },
             )
             .where(and(eq(ProjectTable.id, project.id), idle))
-            .returning()
-            .get()
+            .run()
             .pipe(Effect.orDie)
-          if (row) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(row))
+          const info = yield* readInfo(project.id)
+          // Publish only when this pass's write landed (the idle re-check in
+          // the update's where clause may have lost a race with a resolve).
+          if (info && (main ? info.canonical === main.directory : info.time.archived !== undefined))
+            yield* bus.publish(ProjectSchema.Event.Updated, info)
         }),
         { concurrency: 8, discard: true },
       )

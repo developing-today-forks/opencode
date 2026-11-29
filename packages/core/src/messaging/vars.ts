@@ -2,7 +2,7 @@ export * as MessagingVars from "./vars.js"
 
 import os from "os"
 import path from "path"
-import { and, eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { Context, Effect, Layer, Ref } from "effect"
 import type { ConfigMessaging } from "@opencode/schema/config/messaging"
 import type { Messaging } from "@opencode/schema/messaging"
@@ -10,6 +10,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Database } from "../database/database.js"
+import { decodeStoredAbsolutePath } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
 import { MessagingGraph } from "./graph.js"
 import { MessagingVarTable } from "./sql.js"
@@ -142,13 +143,19 @@ const layer = Layer.effect(
       const projectDir = memoize(
         session
           ? db
-              .select({ worktree: ProjectTable.worktree })
+              .select({ worktree: sql<string>`${ProjectTable.worktree}` })
               .from(ProjectTable)
               .where(eq(ProjectTable.id, session.project_id))
               .get()
               .pipe(
                 Effect.orDie,
-                Effect.map((project): string => project?.worktree ?? session.directory),
+                // A poison stored worktree degrades to the session directory
+                // (the fallback this read was written for) instead of dying
+                // during row materialization on the throwing column decoder.
+                Effect.map(
+                  (project): string =>
+                    (project ? decodeStoredAbsolutePath(project.worktree) : undefined) ?? session.directory,
+                ),
               )
           : Effect.succeed(undefined),
       )
