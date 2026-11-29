@@ -2136,3 +2136,65 @@ describe("rollup read over the ledger (#2795)", () => {
       }),
   )
 })
+
+describe("attempts cursor pagination (#2795)", () => {
+  it.live("pages partition the read exactly: stable across timestamp ties and past the 1000-row cap", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      // 1_005 rows over five timestamps, 201 rows each: every page boundary below falls
+      // inside a tie group, so only a total order (time_started desc, id desc) can page
+      // the read without repeating or skipping a row.
+      for (const timeStarted of [5_000, 4_000, 3_000, 2_000, 1_000]) {
+        yield* db
+          .insert(RouteAttemptTable)
+          .values(
+            Array.from({ length: 201 }, () => ({
+              time_started: timeStarted,
+              time_ended: timeStarted + 1,
+              route_id: "luna",
+              provider_id: "openai",
+              model_id: "gpt-6-luna",
+              outcome: "success",
+              output_started: true,
+            })),
+          )
+          .run()
+      }
+
+      // The oracle is the capped read itself: the walk's first page must equal its head.
+      const capped = yield* ModelRouteLog.filteredAttempts(db, { since: 0, limit: 1_000 })
+      expect(capped).toHaveLength(1_000)
+
+      const seen: { id: number; timeStarted: number }[] = []
+      let cursor: ModelRouteLog.AttemptCursor | undefined
+      let pages = 0
+      for (;;) {
+        const page = yield* ModelRouteLog.filteredAttemptsPage(db, { since: 0, limit: 400, cursor })
+        pages++
+        if (pages === 1) expect(page.rows.map((row) => row.id)).toEqual(capped.slice(0, 400).map((row) => row.id))
+        // Each page is internally in the read's stable order.
+        const keys = page.rows.map((row) => [row.timeStarted, row.id] as const)
+        expect(keys).toEqual([...keys].sort((a, b) => b[0] - a[0] || b[1] - a[1]))
+        seen.push(...page.rows)
+        if (!page.next) break
+        cursor = page.next
+        if (pages > 5) throw new Error("pagination did not terminate")
+      }
+      // 400 + 400 + 205 rows: the whole 1_005, each exactly once — no gaps, no duplicates.
+      expect(pages).toBe(3)
+      expect(seen).toHaveLength(1_005)
+      expect(new Set(seen.map((row) => row.id)).size).toBe(1_005)
+
+      // A cursor anchored on the very last row serves an empty page with no next.
+      const lastRow = seen.at(-1)
+      if (!lastRow) throw new Error("walk served no rows")
+      const tail = yield* ModelRouteLog.filteredAttemptsPage(db, {
+        since: 0,
+        limit: 400,
+        cursor: { timeStarted: lastRow.timeStarted, id: lastRow.id },
+      })
+      expect(tail.rows).toEqual([])
+      expect(tail.next).toBeUndefined()
+    }),
+  )
+})

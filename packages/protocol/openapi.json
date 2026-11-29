@@ -1382,6 +1382,16 @@
               }
             }
           },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
         },
         "description": "Import a projected session transcript at the requested location. Accepts transcripts exported by earlier releases. If parentID is supplied, the parent session must already exist; import parents before children.",
         "summary": "Import session",
@@ -1801,7 +1811,9 @@
                           "archivedAt": {
                             "anyOf": [
                               {
-                                "type": "number"
+                                "type": "integer",
+                                "minimum": -8640000000000000,
+                                "maximum": 8640000000000000
                               },
                               {
                                 "type": "null"
@@ -9924,6 +9936,19 @@
               "description": "Maximum rows to return (default 100, capped at 1000)."
             },
             "required": false
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Opaque pagination cursor returned as cursor.next in the previous response. Pass the same window and filters when following a cursor."
+            },
+            "required": false
           }
         ],
         "security": [],
@@ -9940,20 +9965,43 @@
                       "items": {
                         "$ref": "#/components/schemas/RouteAttempt.Attempt"
                       }
+                    },
+                    "cursor": {
+                      "type": "object",
+                      "properties": {
+                        "next": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": false
                     }
                   },
-                  "required": ["data"],
+                  "required": ["data", "cursor"],
                   "additionalProperties": false
                 }
               }
             }
           },
           "400": {
-            "description": "InvalidRequestError",
+            "description": "InvalidCursorError | InvalidRequestError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidCursorErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -9969,7 +10017,7 @@
             }
           }
         },
-        "description": "Recent route_attempt ledger rows in a time window, newest first, filtered by provider, model, session, or route (#2497). Read-only: this is the server-owned surface that replaces direct opencode.db reads by OpenChamber and the PM-stack aggregator. Rows never carry credentials, provider error bodies, or prompt/response content.",
+        "description": "Recent route_attempt ledger rows in a time window, newest first, filtered by provider, model, session, or route (#2497). One response serves at most 1000 rows; when more rows match, cursor.next in the response continues the same read in the same stable order with no gaps or duplicates (#2795). Read-only: this is the server-owned surface that replaces direct opencode.db reads by OpenChamber and the PM-stack aggregator. Rows never carry credentials, provider error bodies, or prompt/response content.",
         "summary": "List route attempts"
       }
     },
@@ -10047,6 +10095,126 @@
         },
         "description": "The aggregate view over the route_attempt ledger for a time window (#2497): per provider/model attempt, token, and latency totals; hedge counts and wins; error groups with up to 300 characters of the latest error message and last-seen time; and window coverage. Credentials and raw provider error bodies are not served.",
         "summary": "Route attempt aggregates"
+      }
+    },
+    "/api/route/attempts/rollup": {
+      "get": {
+        "tags": ["route"],
+        "operationId": "route.attempt.rollup",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Window start (ms epoch), inclusive. Defaults to 24 hours ago."
+            },
+            "required": false
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Window end (ms epoch), exclusive, so adjacent windows never count a row twice. Defaults to no end."
+            },
+            "required": false
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["none", "day", "hour", "hourOfDay", "dayOfWeek"]
+                }
+              ],
+              "description": "Time bucket: none (the whole window), day, hour, hourOfDay (0-23) or dayOfWeek (0-6, Sunday 0). Defaults to none."
+            },
+            "required": false
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Comma-separated dimensions to group by: provider, model, variant, credential. Credential is served as an opaque key, never the id."
+            },
+            "required": false
+          },
+          {
+            "name": "clock",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["local", "utc"]
+                }
+              ],
+              "description": "Clock the time buckets use: the server's local time zone or UTC. Defaults to utc."
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RouteAttempt.RollupRow"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Attempt and token totals over the route_attempt ledger in time buckets (day, hour, hour of day, day of week, or the whole window), grouped by any of provider, model, variant and credential (#2795). The PM-stack aggregator reads this instead of opening opencode.db. Credentials are served only as an opaque key; the id never leaves the server.",
+        "summary": "Route attempt rollup"
       }
     },
     "/api/route/decisions": {
@@ -11484,7 +11652,7 @@
             "in": "query",
             "schema": {
               "type": "string",
-              "description": "An absolute path or a path relative to the requested location. Missing parent directories are created."
+              "description": "An absolute path or a path relative to the requested location. The target must be inside the requested location or the server-advertised OpenCode temporary root; outside paths are rejected. Missing parent directories are created for allowed paths."
             },
             "required": true
           }
@@ -11532,11 +11700,18 @@
             }
           },
           "404": {
-            "description": "LocationNotFoundError",
+            "description": "FileNotFoundError | LocationNotFoundError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -11552,7 +11727,7 @@
             }
           }
         },
-        "description": "Write the raw request body to an absolute path or a path relative to the requested location, creating parent directories, and return the resolved absolute path. Bodies over 10 MiB are rejected with 413 before any directory or file is created. Unlike read, the target is not confined to the location. Experimental: may change without compatibility guarantees.",
+        "description": "Write the raw request body to a path inside the requested location or the server-advertised OpenCode temporary root, creating parent directories, and return the resolved absolute path. Other targets are rejected with 404; bodies over 10 MiB are rejected with 413 before any directory or file is created. Experimental: may change without compatibility guarantees.",
         "summary": "Write file",
         "requestBody": {
           "content": {
@@ -22842,6 +23017,11 @@
       "Config.ProviderEncoded": {
         "type": "object",
         "properties": {
+          "wallScope": {
+            "type": "string",
+            "enum": ["per-model", "provider", "account"],
+            "description": "Override gathered quota wall scope; when absent, infer scope from the reading."
+          },
           "canonical": {
             "$ref": "#/components/schemas/Provider.ID"
           },
@@ -30527,6 +30707,220 @@
         "required": ["providerID", "modelID", "hedges", "wins"],
         "additionalProperties": false
       },
+      "RouteAttempt.RollupRow": {
+        "type": "object",
+        "properties": {
+          "bucket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providerID": {
+            "type": "string"
+          },
+          "modelID": {
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credentialKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempts": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "successes": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensInput": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensOutput": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensReasoning": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensCacheRead": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensCacheWrite": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "tokensCombined": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "costUsd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "costRows": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "credentialRows": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "first": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bucket",
+          "attempts",
+          "successes",
+          "tokensInput",
+          "tokensOutput",
+          "tokensReasoning",
+          "tokensCacheRead",
+          "tokensCacheWrite",
+          "tokensCombined",
+          "costUsd",
+          "costRows",
+          "credentialRows",
+          "first",
+          "last"
+        ],
+        "additionalProperties": false
+      },
       "RouteAttempt.Stats": {
         "type": "object",
         "properties": {
@@ -36225,7 +36619,9 @@
               "time": {
                 "anyOf": [
                   {
-                    "type": "number"
+                    "type": "integer",
+                    "minimum": -8640000000000000,
+                    "maximum": 8640000000000000
                   },
                   {
                     "type": "null"
@@ -36533,6 +36929,9 @@
               "metadata": {
                 "$ref": "#/components/schemas/Session.Metadata"
               },
+              "fleetCtxID": {
+                "type": "string"
+              },
               "subagentPolicy": {
                 "$ref": "#/components/schemas/Session.SubagentPolicy"
               },
@@ -36644,6 +37043,9 @@
               "sessionID": {
                 "$ref": "#/components/schemas/Session.ID"
               },
+              "fleetCtxID": {
+                "type": "string"
+              },
               "error": {
                 "$ref": "#/components/schemas/Session.StructuredError"
               }
@@ -36695,6 +37097,9 @@
             "properties": {
               "sessionID": {
                 "$ref": "#/components/schemas/Session.ID"
+              },
+              "fleetCtxID": {
+                "type": "string"
               },
               "reason": {
                 "type": "string",
@@ -36748,6 +37153,9 @@
             "properties": {
               "sessionID": {
                 "$ref": "#/components/schemas/Session.ID"
+              },
+              "fleetCtxID": {
+                "type": "string"
               }
             },
             "required": ["sessionID"],
@@ -36797,6 +37205,9 @@
             "properties": {
               "sessionID": {
                 "$ref": "#/components/schemas/Session.ID"
+              },
+              "fleetCtxID": {
+                "type": "string"
               }
             },
             "required": ["sessionID"],
@@ -38741,6 +39152,9 @@
               "id": {
                 "type": "string"
               },
+              "fleetCtxID": {
+                "type": "string"
+              },
               "input": {
                 "type": "object"
               },
@@ -38803,6 +39217,9 @@
                 "$ref": "#/components/schemas/Session.Message.ID"
               },
               "id": {
+                "type": "string"
+              },
+              "fleetCtxID": {
                 "type": "string"
               },
               "error": {
@@ -38868,6 +39285,9 @@
               "id": {
                 "type": "string"
               },
+              "fleetCtxID": {
+                "type": "string"
+              },
               "delta": {
                 "type": "string"
               }
@@ -38924,6 +39344,9 @@
                 "$ref": "#/components/schemas/Session.Message.ID"
               },
               "id": {
+                "type": "string"
+              },
+              "fleetCtxID": {
                 "type": "string"
               },
               "text": {
@@ -38984,6 +39407,9 @@
               "id": {
                 "type": "string"
               },
+              "fleetCtxID": {
+                "type": "string"
+              },
               "name": {
                 "type": "string"
               }
@@ -39024,6 +39450,9 @@
                 "$ref": "#/components/schemas/Session.Message.ID"
               },
               "id": {
+                "type": "string"
+              },
+              "fleetCtxID": {
                 "type": "string"
               },
               "metadata": {
@@ -39082,6 +39511,9 @@
                 "$ref": "#/components/schemas/Session.Message.ID"
               },
               "id": {
+                "type": "string"
+              },
+              "fleetCtxID": {
                 "type": "string"
               },
               "content": {

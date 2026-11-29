@@ -2470,7 +2470,7 @@ export function make(options: ClientOptions) {
       },
       attempt: {
         list: (input?: RouteAttemptListInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: RouteAttemptListOutput }>(
+          request<RouteAttemptListOutput>(
             {
               method: "GET",
               path: `/api/route/attempts`,
@@ -2482,13 +2482,14 @@ export function make(options: ClientOptions) {
                 session: input?.["session"],
                 route: input?.["route"],
                 limit: input?.["limit"],
+                cursor: input?.["cursor"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
             },
             requestOptions,
-          ).then((value) => value.data),
+          ),
         stats: (input?: RouteAttemptStatsInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: RouteAttemptStatsOutput }>(
             {

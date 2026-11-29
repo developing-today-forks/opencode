@@ -358,7 +358,25 @@ it.live("serves populated route attempts, stats and decisions over HTTP in parit
 
     const listFiltered = yield* get("/api/route/attempts?since=0&provider=anthropic")
     expect(listFiltered.status).toBe(200)
-    expect(JSON.parse(listFiltered.text)).toEqual({ data: expectedFiltered.map((row) => wire({ ...row })) })
+    expect(JSON.parse(listFiltered.text)).toEqual({ data: expectedFiltered.map((row) => wire({ ...row })), cursor: {} })
+
+    // Cursor pagination walks the same read in the same order: pages of three and one
+    // cover the four seeded attempts exactly, and a malformed cursor is a 400.
+    const page1 = yield* get("/api/route/attempts?since=0&limit=3")
+    expect(page1.status).toBe(200)
+    const page1Body = JSON.parse(page1.text) as { data: Record<string, unknown>[]; cursor: { next?: string } }
+    expect(page1Body.data).toEqual(expectedAttempts.slice(0, 3).map((row) => wire({ ...row })))
+    expect(page1Body.cursor.next).toBeTypeOf("string")
+    const page2 = yield* get(
+      `/api/route/attempts?since=0&limit=3&cursor=${encodeURIComponent(page1Body.cursor.next ?? "")}`,
+    )
+    expect(page2.status).toBe(200)
+    const page2Body = JSON.parse(page2.text) as { data: Record<string, unknown>[]; cursor: { next?: string } }
+    expect(page2Body.data).toEqual(expectedAttempts.slice(3).map((row) => wire({ ...row })))
+    expect(page2Body.cursor.next).toBeUndefined()
+
+    const badCursor = yield* get("/api/route/attempts?since=0&cursor=not-a-cursor")
+    expect(badCursor.status).toBe(400)
 
     for (const index of Array.from({ length: 51 }, (_, index) => index)) {
       yield* db

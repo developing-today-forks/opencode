@@ -1539,11 +1539,9 @@ const EndpointRouteAttemptList = (raw: RawClient["server.route"]) => (input?: Ro
         session: input?.["session"],
         route: input?.["route"],
         limit: input?.["limit"],
+        cursor: input?.["cursor"],
       },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointRouteAttemptStats = (raw: RawClient["server.route"]) => (input?: RouteAttemptStatsInput) =>
