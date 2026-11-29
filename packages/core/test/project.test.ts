@@ -3,7 +3,7 @@ import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Stream } from "effect"
-import { sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
@@ -173,6 +173,49 @@ describe("Project.update", () => {
       })
     }),
   )
+
+  it.effect("proceeds on a sandboxes-poisoned row instead of defecting", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const id = Project.ID.make("update-poison-sandboxes")
+      yield* db
+        .insert(ProjectTable)
+        .values({ id, worktree: abs("/update-poison-sandboxes"), sandboxes: [], time_created: 1, time_updated: 1, time_active: 1 })
+        .run()
+      yield* db.run(sql`UPDATE project SET sandboxes = '{}' WHERE id = 'update-poison-sandboxes'`)
+
+      // Oracle: the metadata edit (which never writes sandboxes) succeeds;
+      // the returned Info degrades the undecodable cell to an empty list.
+      const updated = yield* project.update({ projectID: id, name: "Renamed" })
+      expect(updated.name).toBe("Renamed")
+      expect(updated.canonical).toBe(abs("/update-poison-sandboxes"))
+      expect(updated.sandboxes).toEqual([])
+    }),
+  )
+
+  it.effect("fails typed on a worktree-poisoned row and heals it when a canonical is supplied", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const id = Project.ID.make("update-poison-worktree")
+      yield* db
+        .insert(ProjectTable)
+        .values({ id, worktree: abs("/update-poison-worktree"), sandboxes: [], time_created: 1, time_updated: 1, time_active: 1 })
+        .run()
+      yield* db.run(sql`UPDATE project SET worktree = 'relative/path' WHERE id = 'update-poison-worktree'`)
+
+      // Oracle: no canonical to represent -> typed StoredDecodeError, never a Die.
+      const error = yield* project.update({ projectID: id, name: "Renamed" }).pipe(Effect.flip)
+      expect(error._tag).toBe("Project.StoredDecodeError")
+
+      // Supplying a canonical overwrites the poison cell, so the row repairs
+      // through the API and reads back cleanly.
+      const healed = yield* project.update({ projectID: id, canonical: abs("/healed") })
+      expect(healed.canonical).toBe(abs("/healed"))
+      expect((yield* project.list()).map((item) => item.id)).toEqual([id])
+    }),
+  )
 })
 
 describe("Project.activate", () => {
@@ -194,6 +237,28 @@ describe("Project.activate", () => {
       yield* db.update(ProjectTable).set({ time_active: 2, time_updated: 1 }).run()
       yield* project.activate(id)
       expect((yield* project.list())[0]?.time).toEqual({ created: 1, updated: 1, active: 2 })
+    }),
+  )
+
+  it.effect("records activity on a sandboxes-poisoned row instead of defecting", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const id = Project.ID.make("activate-poison")
+      yield* db
+        .insert(ProjectTable)
+        .values({ id, worktree: abs("/activate-poison"), sandboxes: [], time_created: 1, time_updated: 1, time_active: 1 })
+        .run()
+      yield* db.run(sql`UPDATE project SET sandboxes = '{}' WHERE id = 'activate-poison'`)
+
+      yield* project.activate(id)
+
+      const row = yield* db
+        .select({ time_active: ProjectTable.time_active })
+        .from(ProjectTable)
+        .where(eq(ProjectTable.id, id))
+        .get()
+      expect(row?.time_active).toBeGreaterThan(1)
     }),
   )
 })
@@ -330,6 +395,52 @@ describe("Project archiving", () => {
         Project.ID.make("active"),
         Project.ID.make("updated"),
       ])
+    }),
+  )
+
+  it.effect("skips poison rows in sweep instead of dying the whole pass", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      const old = Date.now() - 2 * 60 * 60 * 1000
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          {
+            id: Project.ID.make("sweep-healthy"),
+            worktree: abs("/opencode-missing-sweep-healthy"),
+            sandboxes: [],
+            time_updated: old,
+            time_active: old,
+          },
+          {
+            id: Project.ID.make("sweep-poison"),
+            worktree: abs("/opencode-missing-sweep-poison"),
+            sandboxes: [],
+            time_updated: old,
+            time_active: old,
+          },
+        ])
+        .run()
+      // Poison one project worktree cell and one worktree directory cell.
+      yield* db.run(sql`UPDATE project SET worktree = 'relative/path' WHERE id = 'sweep-poison'`)
+      yield* db.run(
+        sql`INSERT INTO worktree (project_id, directory, strategy, time_created) VALUES ('sweep-healthy', 'relative/path', NULL, 1)`,
+      )
+
+      // Oracle: the pass completes, the healthy idle project still archives,
+      // and the poison project is skipped (left unarchived), not fatal.
+      yield* project.sweep()
+
+      expect((yield* project.list({ archived: true })).map((item) => item.id)).toEqual([
+        Project.ID.make("sweep-healthy"),
+      ])
+      const poison = yield* db
+        .select({ time_archived: ProjectTable.time_archived })
+        .from(ProjectTable)
+        .where(eq(ProjectTable.id, Project.ID.make("sweep-poison")))
+        .get()
+      expect(poison?.time_archived).toBeNull()
     }),
   )
 
