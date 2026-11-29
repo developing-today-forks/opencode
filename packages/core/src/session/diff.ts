@@ -18,7 +18,14 @@ export class TurnRangeError extends Schema.TaggedError<TurnRangeError>()("Sessio
   message: Schema.String,
 }) {}
 
-const decodeLocation = Schema.decodeUnknownSync(Schema.fromJsonString(Location.Ref))
+export class LocationDecodeError extends Schema.TaggedError<LocationDecodeError>()("Session.LocationDecodeError", {
+  sessionID: SessionSchema.ID,
+  sequence: Schema.Number,
+  field: Schema.Literals(["location", "previous.location"]),
+  message: Schema.String,
+}) {}
+
+const decodeLocation = Schema.decodeUnknownEffect(Schema.fromJsonString(Location.Ref))
 
 /**
  * Diff the files changed by the turn containing a user message. A turn runs from
@@ -131,9 +138,33 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     .pipe(Effect.orDie)
   if (switches.some((row) => row.seq > first.seq && row.seq < final.seq))
     return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
-  const before = switches.findLast((row) => row.seq < first.seq)?.location
-  const after = switches.find((row) => row.seq > first.seq)?.previous
-  const location = before ? decodeLocation(before) : after ? decodeLocation(after) : input.session.location
+  const before = switches.findLast((row) => row.seq < first.seq)
+  const after = switches.find((row) => row.seq > first.seq)
+  const location = before
+    ? yield* decodeLocation(before.location).pipe(
+        Effect.mapError(
+          () =>
+            new LocationDecodeError({
+              sessionID,
+              sequence: before.seq,
+              field: "location",
+              message: `Invalid location in location-switched message at sequence ${before.seq}`,
+            }),
+        ),
+      )
+    : after
+      ? yield* decodeLocation(after.previous ?? "").pipe(
+          Effect.mapError(
+            () =>
+              new LocationDecodeError({
+                sessionID,
+                sequence: after.seq,
+                field: "previous.location",
+                message: `Invalid previous.location in location-switched message at sequence ${after.seq}`,
+              }),
+          ),
+        )
+      : input.session.location
   const recorded = steps.findLast((step) => step.end)?.end
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service

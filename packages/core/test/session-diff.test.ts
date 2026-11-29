@@ -1,5 +1,6 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
+import { and, desc, eq, sql } from "drizzle-orm"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
@@ -18,6 +19,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionMessageTable } from "@opencode/core/session/sql"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Money } from "@opencode/schema/money"
@@ -198,6 +200,55 @@ describe("Session.diff", () => {
           // Messages are scoped to their own Session.
           expect(yield* sessions.diff({ sessionID: forked.id, from: first }).pipe(Effect.flip)).toMatchObject({
             _tag: "Session.MessageNotFoundError",
+          })
+
+          yield* bus.publish(SessionEvent.Moved, {
+            sessionID: created.id,
+            location: created.location,
+            projectID: created.projectID,
+          })
+          const switched = yield* database.db
+            .select({ id: SessionMessageTable.id })
+            .from(SessionMessageTable)
+            .where(and(eq(SessionMessageTable.session_id, created.id), eq(SessionMessageTable.type, "location-switched")))
+            .orderBy(desc(SessionMessageTable.seq))
+            .limit(1)
+            .get()
+            .pipe(Effect.orDie)
+          if (!switched) throw new Error("Location switch message missing")
+
+          yield* database.db
+            .update(SessionMessageTable)
+            .set({
+              seq: -1,
+              data: sql`json_remove(${SessionMessageTable.data}, '$.location.directory')`,
+            })
+            .where(eq(SessionMessageTable.id, switched.id))
+            .run()
+            .pipe(Effect.orDie)
+          expect(yield* sessions.diff({ sessionID: created.id }).pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.LocationDecodeError",
+            sessionID: created.id,
+            sequence: -1,
+            field: "location",
+            message: expect.stringContaining("sequence -1"),
+          })
+
+          yield* database.db
+            .update(SessionMessageTable)
+            .set({
+              seq: 999_999,
+              data: sql`json_remove(${SessionMessageTable.data}, '$.previous.location.directory')`,
+            })
+            .where(eq(SessionMessageTable.id, switched.id))
+            .run()
+            .pipe(Effect.orDie)
+          expect(yield* sessions.diff({ sessionID: created.id }).pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.LocationDecodeError",
+            sessionID: created.id,
+            sequence: 999_999,
+            field: "previous.location",
+            message: expect.stringContaining("sequence 999999"),
           })
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),

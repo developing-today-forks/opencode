@@ -678,6 +678,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 "Session.TurnRangeError",
                 (error) => new InvalidRequestError({ message: error.message, field: error.field }),
               ),
+              Effect.catchTag(
+                "Session.LocationDecodeError",
+                (error) => new InvalidRequestError({ message: error.message, field: "location" }),
+              ),
               Effect.catchTag("Snapshot.Error", failedSnapshot("diff session turn", ctx.params.sessionID)),
               locationErrors,
             ),
