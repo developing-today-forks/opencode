@@ -3121,3 +3121,61 @@ describe("Session fromRow revert (opencode#2893)", () => {
     }),
   )
 })
+
+describe("Session event.created tolerance (opencode#2944)", () => {
+  const unrepresentable = 9_007_199_254_740_991
+
+  it.effect("admits and projects an inbox message stamped with an unrepresentable created", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const id = SessionMessage.ID.make("msg_unrepresentable_created")
+      yield* TestClock.setTime(unrepresentable)
+      const admitted = yield* inbox.admit({
+        id,
+        sessionID,
+        item: { type: "user", payload: { text: "bad clock" }, delivery: "steer" },
+      })
+      if (!admitted) return yield* Effect.die("Prompt admission failed")
+      expect(DateTime.toEpochMillis(admitted.time.created)).toBe(0)
+
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, id))
+        .get()
+        .pipe(Effect.orDie)
+      expect(row).toMatchObject({ session_id: sessionID, type: "user", time_created: 0 })
+    }),
+  )
+
+  it.effect("projects a replayed durable event whose created no Date can hold", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession({ agent: Agent.ID.make("plan"), model })
+      const bus = yield* Bus.Service
+      yield* TestClock.setTime(1_700_000_000_000)
+      yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: build })
+      yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model })
+      yield* bus.replay({
+        id: Event.ID.create(),
+        created: unrepresentable,
+        aggregateID: sessionID,
+        seq: 3,
+        type: Bus.versionedType(SessionEvent.AgentSelected.type, 1),
+        data: { sessionID, agent: build },
+      })
+      const rows = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, sessionID))
+        .orderBy(asc(SessionMessageTable.seq))
+        .pipe(Effect.orDie)
+      expect(rows.length).toBe(3)
+      expect(rows[0].time_created).toBe(1_700_000_000_000)
+      expect(rows[1].time_created).toBe(1_700_000_000_000)
+      expect(rows[2].time_created).toBe(0)
+    }),
+  )
+})
