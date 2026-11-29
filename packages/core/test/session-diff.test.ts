@@ -252,14 +252,15 @@ describe("Session.diff", () => {
             files: after ? yield* snapshot.files({ from: before, to: after }) : undefined,
           })
 
-          // A damaged or legacy location-switched row: its recorded location is a
-          // relative directory, which Location.Ref rejects. Production writers
-          // validate the shape, so this can only exist as persisted damage — insert
-          // it in exactly the persisted form the diff read path consumes.
+          // A damaged or legacy location-switched row: its recorded location has a
+          // non-string directory, which Location.Ref cannot decode. Production
+          // writers validate the shape, so this can only exist as persisted
+          // damage — insert it in exactly the persisted form the diff read path
+          // consumes.
           yield* database.db
             .run(
               sql`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
-                  VALUES (${SessionMessage.ID.create()}, ${created.id}, 'location-switched', -1, ${Date.now()}, ${Date.now()}, ${JSON.stringify({ location: { directory: "relative" } })})`,
+                  VALUES (${SessionMessage.ID.create()}, ${created.id}, 'location-switched', -1, ${Date.now()}, ${Date.now()}, ${JSON.stringify({ location: { directory: 42 } })})`,
             )
             .pipe(Effect.orDie)
 
