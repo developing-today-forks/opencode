@@ -310,6 +310,19 @@ const baseLayer = Layer.effect(
           const realTarget = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realTarget) && !FSUtil.contains(global.tmp, realTarget))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
+          // Create the missing parents first, then re-canonicalize and
+          // re-check before any file is written (#2887). The pre-check above
+          // resolves only the nearest path that exists at that moment, so a
+          // symlink planted (or a dangling symlink resolved) while the
+          // parents are created can redirect the eventual write outside
+          // both allowed roots; writeWithDirs would follow it unchecked.
+          // Binding the check to the parents actually created closes that
+          // check-to-use window for the parent chain: on re-check failure
+          // no file has been written yet.
+          yield* fs.ensureDir(path.dirname(target)).pipe(Effect.orDie)
+          const realAfterParents = yield* realPathOrExistingParent(target)
+          if (!FSUtil.contains(root, realAfterParents) && !FSUtil.contains(global.tmp, realAfterParents))
+            return yield* new NotFoundError({ path: RelativePath.make(input.path) })
         }
         yield* fs.writeWithDirs(target, input.data).pipe(Effect.orDie)
         return Write.make({ path: AbsolutePath.make(target) })
