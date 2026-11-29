@@ -38,6 +38,19 @@ type DraftAssistant = WritableDraft<SessionMessage.Assistant>
 
 const decodeAssistantContent = Schema.decodeUnknownEffect(Schema.Array(SessionMessage.AssistantContent))
 
+/** The largest epoch-millisecond magnitude a JavaScript Date can hold (ECMA-262 time value range). */
+const maxEpochMillis = 8_640_000_000_000_000
+
+/**
+ * An event timestamp as a DateTime, or undefined when the value can't be one. The event envelope and
+ * step/retry payloads accept any finite (or merely non-negative) number, so a corrupt/legacy row or a
+ * nanos-unit writer slip holds a value DateTime.makeUnsafe throws on, which would defect the whole live
+ * projection — and the publish carrying it (opencode#2926; session precedent in session/info.ts,
+ * #2820/#2870).
+ */
+const representable = (millis: number) =>
+  !Number.isInteger(millis) || Math.abs(millis) > maxEpochMillis ? undefined : DateTime.makeUnsafe(millis)
+
 const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step.Ended | SessionEvent.Step.Failed) => {
   if (event.data.snapshot || event.data.files)
     draft.snapshot = {
@@ -48,7 +61,9 @@ const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step
 }
 
 export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
-  const created = DateTime.makeUnsafe(event.created)
+  // A required timestamp: the event's own time when representable, else the epoch, so one poisoned
+  // event still projects (as oldest) instead of defecting the projection and its publish.
+  const created = representable(event.created) ?? DateTime.makeUnsafe(0)
 
   const updateOwnedAssistant = (messageID: SessionMessage.ID, recipe: (draft: DraftAssistant) => void) =>
     Effect.gen(function* () {
@@ -228,6 +243,8 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         }),
       "session.step.started": (event) =>
         Effect.gen(function* () {
+          // Falls back to the event's own (already degraded) time when `started` is unrepresentable.
+          const started = representable(event.data.started) ?? created
           const existing = yield* adapter.getAssistant(event.data.assistantMessageID)
           if (existing) {
             yield* adapter.updateAssistant(
@@ -239,7 +256,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
                 draft.finish = undefined
                 draft.rawFinish = undefined
                 draft.native = undefined
-                draft.time.created = DateTime.makeUnsafe(event.data.started)
+                draft.time.created = started
                 draft.time.firstToken = undefined
                 draft.time.streamed = undefined
                 draft.time.completed = undefined
@@ -264,7 +281,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
               agent: event.data.agent,
               model: event.data.model,
               metadata: event.metadata,
-              time: { created: DateTime.makeUnsafe(event.data.started) },
+              time: { created: started },
               content: [],
               snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
             }),
@@ -428,7 +445,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
         return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
           draft.retry = {
             attempt: event.data.attempt,
-            at: DateTime.makeUnsafe(event.data.at),
+            at: representable(event.data.at) ?? created,
             error: castDraft(event.data.error),
           }
         })
