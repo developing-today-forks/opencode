@@ -372,4 +372,64 @@ describe("SessionSearch", () => {
     }),
   )
 
+  it.effect("degrades unrepresentable session timestamps in list, search, and read instead of defecting (opencode#2927)", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "a", title: "Walrus ledger" })
+      yield* addMessages("a", [user("a1", "walrus body note")])
+      yield* buildIndex
+      yield* db
+        .update(SessionTable)
+        .set({ time_created: 1e300 })
+        .where(eq(SessionTable.id, ses("a")))
+        .run()
+        .pipe(Effect.orDie)
+
+      // List: created degrades to its sibling (updated), like Session.info/fromRow.
+      const listed = yield* search.search()
+      expect(listed.sessions?.[0]?.created).toBe("2026-11-20 12:00")
+      expect(listed.sessions?.[0]?.updated).toBe("2026-11-20 12:00")
+
+      // Search (title match + summary) and read survive the same poison row.
+      const found = yield* search.search({ query: "walrus" })
+      expect(found.results?.[0]?.created).toBe("2026-11-20 12:00")
+      expect(found.results?.[0]?.matches[0]?.time).toBe("2026-11-20 12:00")
+      const read = yield* search.read({ sessionID: ses("a") })
+      expect(read.session.created).toBe("2026-11-20 12:00")
+
+      // Both columns poisoned: both degrade to the epoch.
+      yield* db
+        .update(SessionTable)
+        .set({ time_created: 1e300, time_updated: -1e300 })
+        .where(eq(SessionTable.id, ses("a")))
+        .run()
+        .pipe(Effect.orDie)
+      const epochListed = yield* search.search()
+      expect(epochListed.sessions?.[0]?.created).toBe("1970-01-01 00:00")
+      expect(epochListed.sessions?.[0]?.updated).toBe("1970-01-01 00:00")
+    }),
+  )
+
+  it.effect("degrades unrepresentable message timestamps in search matches and read output (opencode#2927)", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "a", title: "General notes" })
+      yield* addMessages("a", [user("a1", "walrus body note")])
+      yield* buildIndex
+      yield* db
+        .update(SessionMessageTable)
+        .set({ time_created: 1e300 })
+        .where(eq(SessionMessageTable.id, msg("a1")))
+        .run()
+        .pipe(Effect.orDie)
+
+      const found = yield* search.search({ query: "walrus" })
+      const match = found.results?.[0]?.matches.find((m) => m.messageID === msg("a1"))
+      expect(match?.time).toBe("2026-11-20 12:00")
+
+      const read = yield* search.read({ sessionID: ses("a") })
+      expect(read.messages[0]?.time).toBe("2026-11-20 12:00")
+    }),
+  )
+
 })
