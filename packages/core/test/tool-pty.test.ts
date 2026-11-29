@@ -42,7 +42,7 @@ const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Pro
 
 const asserted: Permission.AssertInput[] = []
 let deniedShell: RegExp | undefined
-const assert: Permission.Interface["assert"] = (input): Effect.Effect<void, Error | NotFoundError> =>
+const assert: Permission.Interface["assert"] = (input): Effect.Effect<void, NotFoundError | Error> =>
   Effect.suspend(() => {
     asserted.push(input)
     if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))
