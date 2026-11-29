@@ -15,8 +15,9 @@ const teamMembers = new Set(
 )
 const teamAssociations = new Set(["OWNER", "MEMBER"])
 
-type Issue = {
+export type Issue = {
   number: number
+  state?: string
   updated_at: string
   author_association: string
   user: { login: string } | null

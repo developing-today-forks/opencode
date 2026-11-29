@@ -43,6 +43,7 @@ import {
   PromptConflictError,
   RouteTargetError,
   ShellConflictError,
+  ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
 } from "./session/error.js"
@@ -70,6 +71,9 @@ import { FSUtil } from "@opencode/util/fs-util"
 import type { EventLog } from "@opencode/schema/event-log"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Job } from "./job.js"
+import type { Command } from "./command.js"
+import type { Environment } from "./environment/index.js"
+import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionFleetContext } from "./session/fleet-context.js"
 import { SessionRouteTarget } from "./session/route-target.js"
@@ -106,6 +110,8 @@ type CreateBaseInput = {
   detached?: true
   /** Per-call governance override from the launching tool; see ModelGovernance. */
   subagentOverride?: SessionSchema.AgentOverride
+  /** Experimental: a working directory for bare paths and commands; a child inherits its parent's when omitted. */
+  cwd?: Environment.Place
 }
 type CreateInput = CreateBaseInput &
   ({ location: Location.Ref; parentID?: never } | { parentID: SessionSchema.ID; location?: never })
@@ -132,6 +138,7 @@ export {
   PromptConflictError,
   RouteTargetError,
   ShellConflictError,
+  ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
 }
@@ -254,6 +261,12 @@ export interface Interface {
   readonly setSubagentPolicy: (input: {
     sessionID: SessionSchema.ID
     subagentPolicy: SessionSchema.SubagentPolicy
+  /** Experimental: the Session's working directory, if one was set. */
+  readonly cwd: (sessionID: SessionSchema.ID) => Effect.Effect<Environment.Place | undefined, NotFoundError>
+  /** Experimental: set or clear the Session's working directory; undefined clears it. */
+  readonly setCwd: (input: {
+    sessionID: SessionSchema.ID
+    cwd: Environment.Place | undefined
   }) => Effect.Effect<void, NotFoundError>
   readonly move: SessionMove.Interface["move"]
   readonly prompt: (
@@ -262,10 +275,9 @@ export interface Interface {
     onAccepted?: Effect.Effect<void>,
   ) => ReturnType<Session.Handle["prompt"]>
   /** Generates text from current Session context without admitting input or mutating history. Its usage counts toward the Session's totals. */
-  readonly generate: (input: {
-    sessionID: SessionSchema.ID
-    prompt: string
-  }) => Effect.Effect<SessionGenerate.Result, NotFoundError | SessionGenerate.Error>
+  readonly generate: (
+    input: Omit<SessionGenerate.Input, "session"> & { sessionID: SessionSchema.ID },
+  ) => Effect.Effect<SessionGenerate.Result, NotFoundError | SessionGenerate.Error>
   readonly command: (
     input: Parameters<Session.Handle["command"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["command"]>
@@ -561,6 +573,10 @@ const layer = Layer.effect(
             environments,
           }).pipe(Effect.catch(() => Effect.void))
         }
+        const inherited =
+          input.cwd === undefined && input.parentID ? yield* SessionCwd.read(db, input.parentID) : undefined
+        const cwd = input.cwd ?? inherited
+        if (cwd) yield* SessionCwd.write(db, sessionID, cwd)
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
@@ -732,7 +748,8 @@ const layer = Layer.effect(
       prompt: (input, onAccepted) => sessions.forSession(input.sessionID).prompt(input, onAccepted),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* result.get(input.sessionID)
-        return yield* SessionGenerate.generate({ session, prompt: input.prompt }).pipe(
+        const { sessionID: _, ...rest } = input
+        return yield* SessionGenerate.generate({ ...rest, session }).pipe(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
           Effect.provideService(LLMClient.Service, llm),
@@ -768,6 +785,14 @@ const layer = Layer.effect(
       setMetadata: (input) => sessions.forSession(input.sessionID).setMetadata(input),
       setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
       setSubagentPolicy: (input) => sessions.forSession(input.sessionID).setSubagentPolicy(input),
+      cwd: Effect.fn("Session.cwd")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return yield* SessionCwd.read(db, sessionID)
+      }),
+      setCwd: Effect.fn("Session.setCwd")(function* (input) {
+        yield* result.get(input.sessionID)
+        yield* SessionCwd.write(db, input.sessionID, input.cwd)
+      }),
       move: moves.move,
       compact: (input) => sessions.forSession(input.sessionID).compact(input),
       wait: (sessionID) => sessions.forSession(sessionID).wait(),

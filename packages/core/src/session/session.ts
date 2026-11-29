@@ -22,6 +22,7 @@ import {
   NotFoundError,
   PromptConflictError,
   ShellConflictError,
+  ShellStartError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"

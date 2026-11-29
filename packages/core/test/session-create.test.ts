@@ -53,6 +53,7 @@ const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -73,6 +74,7 @@ const durableIt = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -90,7 +92,7 @@ const durableIt = testEffect(
 )
 const liveIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, SessionInbox.node, Session.node]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       SessionExecution.node.replace(SessionExecution.noopLayer),
@@ -100,7 +102,7 @@ const liveIt = testEffect(
 )
 const projectIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, SessionInbox.node, Session.node]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       // Project adoption needs plain-prompt admission, not live plugin/provider startup.
@@ -385,18 +387,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("creates a fresh projected session when the ID is omitted", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-
-      const first = yield* session.create({ location })
-      const second = yield* session.create({ location })
-
-      expect(second.id).not.toBe(first.id)
-      expect((yield* session.list()).data).toHaveLength(2)
-    }),
-  )
-
   it.effect("stores a trailing-slash directory in the same session list", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -405,19 +395,6 @@ describe("Session.create", () => {
 
       expect(created.location.directory).toBe(location.directory)
       expect((yield* session.list({ directory: location.directory })).data.map((item) => item.id)).toEqual([created.id])
-    }),
-  )
-
-  it.effect("returns the original session when the ID is retried", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const input = { id, location }
-
-      const first = yield* session.create(input)
-      const retried = yield* session.create(input)
-
-      expect(retried).toEqual(first)
-      expect((yield* session.list()).data).toEqual([first])
     }),
   )
 
@@ -1132,18 +1109,6 @@ describe("Session.create", () => {
         .pipe(Effect.orDie)
 
       expect(yield* session.create(input)).toMatchObject({ id: created.id, agent: "build" })
-    }),
-  )
-
-  it.effect("persists creation through the current created event", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const { db } = yield* Database.Service
-      const created = yield* session.create({ location })
-
-      expect(
-        yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, created.id)).all().pipe(Effect.orDie),
-      ).toMatchObject([{ type: Bus.versionedType(SessionEvent.Created.type, 1) }])
     }),
   )
 

@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { testRender } from "@opentui/solid"
 import { afterAll, expect, test } from "bun:test"
-import { onMount, Show } from "solid-js"
+import { createSignal, onMount, Show } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import type { TuiKeybind } from "../../../src/config/keybind"
 import { ClientProvider } from "../../../src/context/client"
@@ -40,6 +40,7 @@ async function renderComposer(
     sessions,
     running: ["child-a", "child-b"],
   },
+  open: () => boolean = () => true,
 ) {
   const events = createEventStream()
   const interrupted: string[] = []
@@ -47,6 +48,7 @@ async function renderComposer(
   const viewed: string[] = []
   const ready = Promise.withResolvers<void>()
   let closed = 0
+  let listReads = 0
   let dispatch!: ReturnType<typeof Keymap.use>["dispatch"]
   let route!: ReturnType<typeof useRoute>
   const calls = createFetch((url, request) => {
@@ -82,6 +84,11 @@ async function renderComposer(
 
   function Content() {
     const data = useData()
+    const list = data.session.list
+    data.session.list = () => {
+      listReads++
+      return list()
+    }
     route = useRoute()
     dispatch = Keymap.use().dispatch
     onMount(() => {
@@ -95,7 +102,7 @@ async function renderComposer(
         {/* Mirrors the app, which keys the session route by sessionID and remounts it on navigation. */}
         <Show when={route.data.type === "session" ? route.data.sessionID : undefined} keyed>
           {(sessionID) => (
-            <Composer sessionID={sessionID} open={true} defaultTab={defaultTab} onClose={() => closed++} />
+            <Composer sessionID={sessionID} open={open()} defaultTab={defaultTab} onClose={() => closed++} />
           )}
         </Show>
       </>
@@ -152,6 +159,7 @@ async function renderComposer(
     route: () => route.data,
     dispatch: (command: string) => dispatch(command),
     closed: () => closed,
+    listReads: () => listReads,
   }
 }
 
@@ -234,6 +242,23 @@ test("the subagent filter keeps nested matches under their own parent", async ()
     expect(row("└─ Build: Reviewer")).toBe(row("Build: Planner") + 1)
     expect(row("Build: Archivist")).toBeGreaterThan(-1)
     expect(row("Worker")).toBe(-1)
+test("a closed composer does not list subagents", async () => {
+  const [open, setOpen] = createSignal(false)
+  const composer = await renderComposer("subagents", {}, false, undefined, open)
+  try {
+    expect(composer.listReads()).toBe(0)
+
+    setOpen(true)
+    await composer.app.renderOnce()
+    expect(composer.app.captureCharFrame()).toContain("First")
+    expect(composer.listReads()).toBeGreaterThan(0)
+
+    setOpen(false)
+    await composer.app.renderOnce()
+    expect(composer.app.captureCharFrame()).not.toContain("First")
+    setOpen(true)
+    await composer.app.renderOnce()
+    expect(composer.app.captureCharFrame()).toContain("First")
   } finally {
     composer.app.renderer.destroy()
   }

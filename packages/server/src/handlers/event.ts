@@ -10,16 +10,20 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
     const feed = yield* EventFeed.Service
     return handlers.handleRaw("event.subscribe", (ctx) =>
       Effect.gen(function* () {
-        const connected = {
-          id: Event.ID.create(),
-          type: "server.connected",
-          data: {},
-        } as const
-        // The connected frame has no SSE id, so it never moves the client's cursor.
         const output = Stream.unwrap(
           feed
-            .subscribe(ctx.headers["last-event-id"], ctx.query.types)
-            .pipe(Effect.map((live) => Stream.make(EventFeed.frame(connected)).pipe(Stream.concat(live)))),
+            .subscribe(ctx.query.types)
+            .pipe(
+              Effect.map((subscription) =>
+                Stream.make(
+                  EventFeed.frame({
+                    id: Event.ID.create(),
+                    type: "server.connected",
+                    data: { stream: subscription.id },
+                  }),
+                ).pipe(Stream.concat(subscription.events)),
+              ),
+            ),
         )
         const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
         return HttpServerResponse.stream(

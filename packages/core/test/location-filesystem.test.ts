@@ -4,6 +4,7 @@ import { describe, expect } from "bun:test"
 import { Cause, Effect, Exit, Layer, Option, PlatformError, Stream } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
@@ -98,8 +99,7 @@ describe("FileSystem", () => {
     withTmp((directory) =>
       Effect.gen(function* () {
         // The directory exists only inside the workspace, so boot must not
-        // require it to exist on the host. Operations still access the host
-        // filesystem per call (#44568); only boot canonicalization is skipped.
+        // require it to exist on the host.
         const missing = path.join(directory, "workspace-only")
         const workspace = yield* FileSystem.Service.pipe(
           provide(missing, Workspace.ID.make("wrk_filesystem")),

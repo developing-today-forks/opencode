@@ -8,14 +8,27 @@ import { SessionSystemPrompt } from "../session/system-prompt.js"
 import DELEGATION_PROMPT from "../session/runner/prompt/delegation.txt"
 
 import PROMPT_GPT from "./system-prompt/gpt.txt"
+import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "./system-prompt/gpt-astra.txt"
-import PROMPT_KIMI from "./system-prompt/kimi.txt"
 import PROMPT_META from "./system-prompt/meta.txt"
 import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
+import PROMPT_KIMI from "./system-prompt/kimi.txt"
+
+const GPT_6_2 = [
+  "gpt-6.2",
+  "gpt-6-2",
+  "gpt-62",
+  "gpt-latest",
+  "gpt-sol-latest",
+  "gpt-astra-latest",
+  "gpt-terra-latest",
+]
 
 export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
   const id = model.id.toLowerCase()
+  // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
+  if (GPT_6_2.some((prefix) => id.includes(prefix))) return PROMPT_GPT_6_2
   if (!id.includes("gpt")) return undefined
   return id.includes("astra") ? PROMPT_ASTRA : PROMPT_GPT
 })
@@ -36,10 +49,11 @@ export const KimiPlugin = make("opencode.prompt.kimi", (model) =>
 export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
   model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
 )
-export const MetaPlugin = make("opencode.prompt.meta", (model) => {
-  if (!model.id.toLowerCase().includes("muse")) return undefined
-  return PROMPT_META.replaceAll("{{MODEL_NAME}}", model.name)
-})
+export const MetaPlugin = make(
+  "opencode.prompt.meta",
+  (model) => (model.id.toLowerCase().includes("muse") ? PROMPT_META : undefined),
+  "append",
+)
 
 // DeepSeek has no family prompt file of its own (#1888): it serves under the
 // generic Kimi template, which carries the shared delegation stance, instead of

@@ -9,6 +9,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { KV } from "./kv.js"
 import { ModelRouteLimits } from "./model-route-limits.js"
+import { WebSearchMcp } from "./plugin/websearch/mcp.js"
 import { State } from "./state.js"
 
 export const ID = WebSearch.ID
@@ -211,10 +212,10 @@ const layer = Layer.effect(
             if (result._tag === "Success") return new Response({ providerID: provider.id, results: result.success })
             const cause = result.failure
             const error = new RequestError({ providerID: provider.id, cause })
-            if (choice !== "random" || !HttpClientError.isHttpClientError(cause) || cause.response?.status !== 429)
-              return yield* error
             const now = yield* Clock.currentTimeMillis
-            cooldown = { until: now + cooldownMillis(cause.response.headers["retry-after"], now), error }
+            const until = choice === "random" ? failoverUntil(cause, now) : undefined
+            if (until === undefined) return yield* error
+            cooldown = { until, error }
             cooldowns.set(provider.id, cooldown)
           }
           provider = randomProvider(yield* Clock.currentTimeMillis, affinity, attempted)
@@ -236,6 +237,18 @@ const layer = Layer.effect(
 // Retry-After, in either branch, cannot sideline a provider from rotation
 // for the process lifetime.
 const COOLDOWN_MAX = 15 * 60_000
+
+const QUOTA_COOLDOWN = 15 * 60_000
+
+// Rate limits, used-up quotas and provider-reported errors all move a random search to another provider. The session
+// then keeps the new provider; auth failures (401/403) stay visible instead.
+function failoverUntil(cause: unknown, now: number) {
+  if (Schema.is(WebSearchMcp.ToolError)(cause)) return now + QUOTA_COOLDOWN
+  if (!HttpClientError.isHttpClientError(cause)) return
+  const status = cause.response?.status
+  if (status === 429) return now + cooldownMillis(cause.response?.headers["retry-after"], now)
+  if (status === 402 || status === 432) return now + QUOTA_COOLDOWN
+}
 
 export function cooldownMillis(value: string | undefined, now: number) {
   if (!value?.trim()) return 60_000

@@ -1,6 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
-import { Clock, Deferred, Effect, Option, Schema } from "effect"
-import { HttpClient, HttpClientRequest } from "effect/http"
+import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
@@ -67,10 +67,10 @@ export const PoePlugin = define({
                 response
                   .writeHead(400, { "Content-Type": "text/html" })
                   .end(OauthCallbackPage.error(error, { provider: "Poe" }))
-                Effect.runSync(Deferred.fail(callback, new Error(error)))
+                Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
                 return
               }
-              if (!Effect.runSync(Deferred.succeed(callback, { code: url.searchParams.get("code") ?? "", response })))
+              if (!Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response })))
                 response.writeHead(409).end("OAuth callback already received")
             })
             yield* Effect.addFinalizer(() =>

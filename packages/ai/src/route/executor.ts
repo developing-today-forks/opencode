@@ -184,6 +184,11 @@ export const responseRateLimit = (headers: Record<string, string>) =>
 const MAX_BODY_CHARS = 2000
 const MAX_ERROR_BODY_BYTES = 64 * 1024
 
+const requestTarget = (url: string) => {
+  const parsed = URL.parse(url)
+  return parsed ? `${parsed.origin}${parsed.pathname}` : url.split(/[?#]/)[0]
+}
+
 // Without a recognized message, show the raw body so the provider's explanation is never dropped.
 export const providerMessage = (status: number, body: string | void) => {
   const fallback = `Provider request failed with HTTP ${status}`
@@ -213,7 +218,11 @@ const statusError = (response: HttpClientResponse.HttpClientResponse) =>
       Effect.result,
     )
     return yield* httpFailure({
-      message: providerMessage(response.status, result._tag === "Success" ? result.success : undefined),
+      message: providerMessage(
+        response.request,
+        response.status,
+        result._tag === "Success" ? result.success : undefined,
+      ),
       url: response.request.url,
       status: response.status,
       responseHeaders: headerDetails(response.headers),
