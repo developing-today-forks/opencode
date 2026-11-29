@@ -24,6 +24,7 @@ import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionStore } from "@opencode/core/session/store"
 import { Permission } from "@opencode/core/permission"
+import { NotFoundError } from "@opencode/core/session/error"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { PtyTool } from "@opencode/core/tool/plugin/pty"
@@ -42,7 +43,7 @@ const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Pro
 const asserted: Permission.AssertInput[] = []
 let deniedShell: RegExp | undefined
 const permission = permissionLayer({
-  assert: (input) =>
+  assert: (input): Effect.Effect<void, Error | NotFoundError> =>
     Effect.suspend(() => {
       asserted.push(input)
       if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))

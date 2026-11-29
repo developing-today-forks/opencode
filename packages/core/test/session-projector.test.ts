@@ -3117,7 +3117,7 @@ describe("Session fromRow revert (opencode#2893)", () => {
         sql`update session_v2 set revert = ${JSON.stringify({ messageID: "msg_revert_test" })} where id = ${sessionID}`,
       )
       const revert = fromRow(yield* storedRow).revert
-      expect(revert?.messageID).toBe("msg_revert_test")
+      expect(revert?.messageID).toBe(SessionMessage.ID.make("msg_revert_test"))
     }),
   )
 })
