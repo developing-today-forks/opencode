@@ -5,9 +5,13 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Pty } from "@opencode/schema/pty"
 import type { Tool } from "@opencode/schema/tool"
 import { Effect, Schema } from "effect"
+import { Agent } from "../../agent.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
+import { Session } from "../../session.js"
+import { ShellPermissions } from "../../shell/permissions.js"
+import { ShellSelect } from "../../shell/select.js"
 import { PersistentPty } from "../../persistent-pty.js"
 import { PositiveInt } from "../../schema.js"
 
@@ -64,6 +68,16 @@ const toolResult = (output: Output) => ({
 const DEFAULT_COLS = 120
 const DEFAULT_ROWS = 40
 
+// Render one argv token the way a shell would read it back, so the permission scanner sees the same
+// command line the spawned program receives.
+const quoteArg = (token: string) => {
+  if (/^[A-Za-z0-9_\-./:=+]+$/.test(token)) return token
+  return `'${token.replaceAll("'", `'\\''`)}'`
+}
+
+// Cap on the not-yet-submitted input line buffered per terminal for the write check.
+const MAX_PENDING_LINE = 16_384
+
 const parseID = (id: string): Effect.Effect<Pty.ID, Error> =>
   Schema.is(Pty.ID)(id) ? Effect.succeed(id) : Effect.fail(new Error(`Invalid terminal ID: ${id}`))
 
@@ -80,6 +94,38 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const environment = yield* Environment.Service
     const permission = yield* Permission.Service
+    const sessions = yield* Session.Service
+    const agents = yield* Agent.Service
+
+    // The not-yet-submitted remainder of the current input line, per terminal. Written bytes are
+    // checked line by line (below), so the tail after the last newline has to be carried over —
+    // otherwise a denied command could be typed in two writes and submitted by a third.
+    const pending = new Map<string, string>()
+
+    // Run a command line through the same shell permission scan the shell tool uses and assert
+    // every resulting request. `program` is the shell whose grammar the line is written in.
+    const assertShellPolicy = Effect.fn("PtyTool.assertShellPolicy")(function* (
+      command: string,
+      program: string,
+      target: FileAccess.Target,
+      context: Tool.Context,
+    ) {
+      const requests = yield* ShellPermissions.requests(access, {
+        command,
+        program,
+        target,
+        rules: Effect.gen(function* () {
+          const session = yield* sessions.get(context.sessionID)
+          const agent = yield* agents.resolve(context.agent)
+          return Permission.merge(agent?.permissions ?? [], session.permissions ?? [])
+        }),
+      })
+      yield* Effect.forEach(
+        requests,
+        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
+        { discard: true },
+      )
+    })
 
     const owned = Effect.fn("PtyTool.owned")(function* (id: Pty.ID, sessionID: Tool.Context["sessionID"]) {
       const info = yield* pty.get(id)
@@ -100,6 +146,14 @@ export const Plugin = {
         agent: context.agent,
         source,
       })
+      // The coarse check above judges only the program name, so `bash -c "rm -rf …"` used to pass
+      // on an allowed `bash` while the shell tool would have denied the same command. Scan the
+      // effective command line (program + args) through shell policy too. A default-shell spawn
+      // carries no command line to smuggle; its input is gated by the write check instead.
+      if (input.command !== undefined) {
+        const commandLine = [input.command, ...(input.args ?? [])].map(quoteArg).join(" ")
+        yield* assertShellPolicy(commandLine, input.command, target, context)
+      }
       const workdir = yield* Environment.typeFollowing(environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () =>
           Effect.fail(new Error(`Working directory does not exist: ${target.absolute}`)),
@@ -138,6 +192,30 @@ export const Plugin = {
 
     const write = Effect.fn("PtyTool.write")(function* (id: Pty.ID, data: string, context: Tool.Context) {
       const info = yield* owned(id, context.sessionID)
+      yield* permission.assert({
+        action: name,
+        resources: [info.command],
+        ...Permission.invocation(context),
+      })
+      // Bytes written to a shell terminal are shell input: without a check, one approved terminal
+      // would nullify every shell deny/ask rule for the session. Check each submitted line
+      // (everything up to a newline) through shell policy before any byte is delivered. Input to
+      // a non-shell program (an editor, a REPL, `cat`) is not shell input and stays under the
+      // coarse check above. The scan is lexical: line editing (backspaces, history recall) is
+      // not replayed, which can only make the checked line differ from the executed one when the
+      // user themselves edited it at the prompt.
+      if (ShellSelect.login(info.command) || ShellSelect.ps(info.command)) {
+        const buffered = (pending.get(info.id) ?? "") + data
+        const lines = buffered.split(/\r\n|\r|\n/)
+        const tail = lines.pop() ?? ""
+        const complete = tail.length > MAX_PENDING_LINE ? [...lines, tail] : lines
+        pending.set(info.id, tail.length > MAX_PENDING_LINE ? "" : tail)
+        const target = yield* access.resolve({ path: info.cwd, kind: "directory" })
+        for (const line of complete) {
+          if (line.trim().length === 0) continue
+          yield* assertShellPolicy(line, info.command, target, context)
+        }
+      }
       yield* pty.write(info.id, data)
       return toolResult({ output: `Sent ${data.length} characters to ${info.id}.`, ptyID: info.id })
     })
@@ -155,6 +233,7 @@ export const Plugin = {
 
     const kill = Effect.fn("PtyTool.kill")(function* (id: Pty.ID, context: Tool.Context) {
       const info = yield* owned(id, context.sessionID)
+      pending.delete(info.id)
       yield* pty.remove(info.id)
       return toolResult({ output: `Stopped ${info.id}.`, ptyID: info.id })
     })
