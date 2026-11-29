@@ -11,6 +11,7 @@ import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionEvent } from "./event.js"
+import { tolerantRequiredTime } from "./info.js"
 import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
 import { SessionInbox } from "./inbox.js"
@@ -1084,7 +1085,7 @@ const layer = Layer.effectDiscard(
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
         })
-        const time = { created: DateTime.makeUnsafe(event.created) }
+        const time = { created: tolerantRequiredTime(event.created) }
         if (input.type === "user")
           yield* insertMessage(db, event, {
             id: input.id,

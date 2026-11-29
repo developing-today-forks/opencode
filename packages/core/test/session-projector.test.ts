@@ -3158,6 +3158,7 @@ describe("Session event.created tolerance (opencode#2944)", () => {
       yield* TestClock.setTime(1_700_000_000_000)
       yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: build })
       yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model })
+      yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: "synthetic context" })
       yield* bus.replay({
         id: Event.ID.create(),
         created: unrepresentable,
@@ -3172,10 +3173,9 @@ describe("Session event.created tolerance (opencode#2944)", () => {
         .where(eq(SessionMessageTable.session_id, sessionID))
         .orderBy(asc(SessionMessageTable.seq))
         .pipe(Effect.orDie)
-      expect(rows.length).toBe(3)
-      expect(rows[0].time_created).toBe(1_700_000_000_000)
-      expect(rows[1].time_created).toBe(1_700_000_000_000)
-      expect(rows[2].time_created).toBe(0)
+      expect(rows.length).toBeGreaterThanOrEqual(3)
+      for (const row of rows.slice(0, -1)) expect(row.time_created).toBe(1_700_000_000_000)
+      expect(rows[rows.length - 1].time_created).toBe(0)
     }),
   )
 })

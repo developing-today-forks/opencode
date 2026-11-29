@@ -27,6 +27,7 @@ import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { SessionEvent } from "./event.js"
+import { tolerantRequiredTime } from "./info.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
@@ -239,7 +240,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           Info.make({
             id: request.id,
             sessionID: request.sessionID,
-            time: { created: DateTime.makeUnsafe(event.created) },
+            time: { created: tolerantRequiredTime(event.created) },
             ...request.item,
           }),
         ),
