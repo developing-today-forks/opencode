@@ -21,7 +21,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable } from "@opencode/core/session/sql"
 import { Snapshot } from "@opencode/core/snapshot"
-import { eq } from "drizzle-orm"
+import { and, eq } from "drizzle-orm"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -236,7 +236,11 @@ describe("Session.diff", () => {
 
           // Hand-built history: one recorded step, plus stored location-switch
           // rows written directly, the way a damaged or legacy row would persist.
-          const insert = (type: "user" | "assistant" | "location-switched", seq: number, data: unknown) =>
+          const insert = (
+            type: "user" | "assistant" | "location-switched",
+            seq: number,
+            data: (typeof SessionMessageTable.$inferInsert)["data"],
+          ) =>
             database.db
               .insert(SessionMessageTable)
               .values({
@@ -300,6 +304,28 @@ describe("Session.diff", () => {
             previous: { location: { directory: "relative" } },
             time: { created: 0 },
           })
+          expect(yield* turn().pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: 30,
+          })
+
+          // A stored location that fails the schema outright (a damaged
+          // payload no typed writer could produce) lands on the same error.
+          yield* database.db
+            .update(SessionMessageTable)
+            .set({
+              data: JSON.parse(
+                JSON.stringify({
+                  location: { directory },
+                  previous: { location: { directory: 42 } },
+                  time: { created: 0 },
+                }),
+              ),
+            })
+            .where(and(eq(SessionMessageTable.session_id, created.id), eq(SessionMessageTable.seq, 30)))
+            .run()
+            .pipe(Effect.orDie)
           expect(yield* turn().pipe(Effect.flip)).toMatchObject({
             _tag: "Session.MalformedLocationError",
             sessionID: created.id,
