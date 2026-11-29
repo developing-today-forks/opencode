@@ -1,5 +1,6 @@
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
+import { sql } from "drizzle-orm"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
@@ -202,6 +203,76 @@ describe("Session.diff", () => {
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
+    { timeout: 30_000 },
+  )
+
+  it.live(
+    "turn diff fails typed, not with a defect, when the recorded location is malformed",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const directory = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(directory)
+          await Bun.write(path.join(directory, "first.txt"), "first\n")
+          await $`git init -q`.cwd(directory).quiet()
+          await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
+        })
+        const sessions = yield* Session.Service
+        const database = yield* Database.Service
+        const bus = yield* Bus.Service
+        const created = yield* sessions.create({ location: { directory: AbsolutePath.make(directory) } })
+
+        yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          const snapshot = yield* Snapshot.Service
+          yield* sessions.prompt({ sessionID: created.id, text: "Edit the first file", resume: false })
+          yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+          const before = yield* snapshot.capture()
+          if (!before) throw new Error("Start snapshot missing")
+          const assistantMessageID = SessionMessage.ID.create()
+          yield* bus.publish(SessionEvent.Step.Started, {
+            sessionID: created.id,
+            assistantMessageID,
+            agent: Agent.defaultID,
+            model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+            snapshot: before,
+            started: 0,
+          })
+          yield* Effect.promise(() => Bun.write(path.join(directory, "first.txt"), "first edited\n"))
+          const after = yield* snapshot.capture()
+          yield* bus.publish(SessionEvent.Step.Ended, {
+            sessionID: created.id,
+            assistantMessageID,
+            finish: "stop",
+            cost: Money.USD.zero,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            snapshot: after,
+            files: after ? yield* snapshot.files({ from: before, to: after }) : undefined,
+          })
+
+          // A damaged or legacy location-switched row: its recorded location is a
+          // relative directory, which Location.Ref rejects. Production writers
+          // validate the shape, so this can only exist as persisted damage — insert
+          // it in exactly the persisted form the diff read path consumes.
+          yield* database.db
+            .run(
+              sql`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
+                  VALUES (${SessionMessage.ID.create()}, ${created.id}, 'location-switched', -1, ${Date.now()}, ${Date.now()}, ${JSON.stringify({ location: { directory: "relative" } })})`,
+            )
+            .pipe(Effect.orDie)
+
+          // Oracle: SessionDiff.turn's declared error channel. A range spanning a
+          // location change already fails as the typed TurnRangeError rather than
+          // diffing wrongly; an unreadable recorded location must fail the same
+          // typed way, never as an untyped defect that kills the read.
+          expect(yield* sessions.diff({ sessionID: created.id, context: 0 }).pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.TurnRangeError",
+            field: "from",
+          })
+        }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
+      }),
     { timeout: 30_000 },
   )
 })
