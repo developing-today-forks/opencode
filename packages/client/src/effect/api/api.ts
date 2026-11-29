@@ -2297,6 +2297,8 @@ export type RouteAttemptStatsOutput = {
     readonly sessions: number
     readonly first: number | null
     readonly last: number | null
+    readonly lastSuccess: number | null
+    readonly lastFailure: number | null
   }>
   readonly hedges: ReadonlyArray<{
     readonly providerID: string

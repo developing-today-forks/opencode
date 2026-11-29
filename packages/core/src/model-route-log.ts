@@ -1021,6 +1021,8 @@ export interface TargetTotal {
   readonly sessions: number
   readonly first: number | null
   readonly last: number | null
+  readonly lastSuccess: number | null
+  readonly lastFailure: number | null
 }
 
 /** Per provider/model attempt + token totals over a window (#2497): the aggregate shape both
@@ -1049,6 +1051,15 @@ export const targetTotals = (db: Database.Interface["db"], since: number, until?
       sessions: sql<number>`count(distinct ${RouteAttemptTable.session_id})`,
       first: sql<number | null>`min(${RouteAttemptTable.time_started})`,
       last: sql<number | null>`max(${RouteAttemptTable.time_ended})`,
+      // The reliability pair OpenChamber's pool-rotation reader computes from the
+      // ledger today (#2795 gap 2): newest success / newest failure-or-timeout start
+      // per target in the window, in the consumer's exact outcome semantics.
+      lastSuccess: sql<
+        number | null
+      >`max(case when ${RouteAttemptTable.outcome} = 'success' then ${RouteAttemptTable.time_started} end)`,
+      lastFailure: sql<
+        number | null
+      >`max(case when ${RouteAttemptTable.outcome} in ('failure','timeout') then ${RouteAttemptTable.time_started} end)`,
     })
     .from(RouteAttemptTable)
     .where(
