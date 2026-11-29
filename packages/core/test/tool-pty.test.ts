@@ -39,12 +39,31 @@ import { toolIdentity, executeTool, registerToolPlugin, type ToolExecution } fro
 const sessionID = Session.ID.make("ses_pty_tool_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
 
-const permission = permissionLayer({ assert: () => Effect.void })
+const asserted: Permission.AssertInput[] = []
+let deniedShell: RegExp | undefined
+const permission = permissionLayer({
+  assert: (input) =>
+    Effect.suspend(() => {
+      asserted.push(input)
+      if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))
+        return Effect.fail(new Error(`denied shell resource: ${input.resources.join(" ")}`))
+      return Effect.void
+    }),
+})
 
 const ptyPluginSupervisor = makeLocationNode({
   name: "test/pty-plugins",
   layer: Layer.effectDiscard(registerToolPlugin(PtyTool.Plugin)),
-  deps: [Config.node, Environment.node, FileAccess.node, Permission.node, PersistentPty.node, Tool.node],
+  deps: [
+    Agent.node,
+    Config.node,
+    Environment.node,
+    FileAccess.node,
+    Permission.node,
+    PersistentPty.node,
+    Session.node,
+    Tool.node,
+  ],
 })
 
 const nodes = LayerNode.group([
@@ -176,6 +195,98 @@ describe("PtyTool", () => {
 
           const after = yield* executeTool(registry, call({ action: "list" }, "call-list-after"))
           expect(textOf(after)).toBe("No terminals in this session.")
+        }),
+      ),
+    ))
+
+  test("spawn scans the effective command line against shell policy", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          asserted.length = 0
+          deniedShell = /rm -rf/
+          const denied = yield* executeTool(
+            registry,
+            call({ action: "spawn", command: "bash", args: ["-c", "rm -rf /tmp/pty-proof"] }),
+          )
+          expect(denied.status).toBe("error")
+          expect(asserted.some((item) => item.action === "shell" && item.resources.join(" ").includes("rm -rf"))).toBe(
+            true,
+          )
+          const listed = yield* executeTool(registry, call({ action: "list" }, "call-list-denied"))
+          expect(textOf(listed)).toBe("No terminals in this session.")
+
+          deniedShell = undefined
+          const allowed = yield* executeTool(
+            registry,
+            call({ action: "spawn", command: "bash", args: ["-c", "echo pty-ok"] }, "call-spawn-ok"),
+          )
+          expect(allowed.status).toBe("completed")
+          const id = ptyIDFrom(textOf(allowed))
+          yield* executeTool(registry, call({ action: "kill", id }, "call-kill-ok"))
+        }),
+      ),
+    ))
+
+  test("write scans submitted lines against shell policy, including lines split across writes", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          deniedShell = undefined
+          const spawned = yield* executeTool(registry, call({ action: "spawn", command: "bash", title: "shell test" }))
+          expect(spawned.status).toBe("completed")
+          const id = ptyIDFrom(textOf(spawned))
+
+          deniedShell = /rm -rf/
+          const benign = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "echo pty-write-ok\n" }, "call-write-ok"),
+          )
+          expect(benign.status).toBe("completed")
+          const screen = yield* waitForText(registry, id, "pty-write-ok")
+          expect(screen).toContain("pty-write-ok")
+
+          const denied = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "rm -rf /tmp/pty-proof\n" }, "call-write-denied"),
+          )
+          expect(denied.status).toBe("error")
+
+          const partial = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "rm -rf /tmp/pty-pro" }, "call-write-partial"),
+          )
+          expect(partial.status).toBe("completed")
+          const completedLine = yield* executeTool(registry, call({ action: "write", id, input: "of\n" }, "call-write-rest"))
+          expect(completedLine.status).toBe("error")
+
+          deniedShell = undefined
+          const killed = yield* executeTool(registry, call({ action: "kill", id }, "call-kill-write"))
+          expect(killed.status).toBe("completed")
+        }),
+      ),
+    ))
+
+  test("write to a non-shell terminal is not shell-scanned", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          deniedShell = /rm -rf/
+          const spawned = yield* executeTool(registry, call({ action: "spawn", command: "cat", title: "cat write test" }))
+          expect(spawned.status).toBe("completed")
+          const id = ptyIDFrom(textOf(spawned))
+
+          const written = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "rm -rf /tmp/pty-proof\n" }, "call-write-cat"),
+          )
+          expect(written.status).toBe("completed")
+          const screen = yield* waitForText(registry, id, "rm -rf")
+          expect(screen).toContain("rm -rf")
+
+          deniedShell = undefined
+          const killed = yield* executeTool(registry, call({ action: "kill", id }, "call-kill-cat"))
+          expect(killed.status).toBe("completed")
         }),
       ),
     ))
