@@ -21,11 +21,11 @@
     "mcpx-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795406926,
-        "narHash": "sha256-Uapt0hiLFsiOdxxSZ+GI5lIveP7PA4QrTq3LjuFjLpY=",
+        "lastModified": 1796019897,
+        "narHash": "sha256-GgyTqsh2YCUzFFLJ0+pyEE6xC3dPDCgJey3X0rHTqKY=",
         "owner": "developing-today",
         "repo": "code",
-        "rev": "2dc8cb829c9da29ecd3b3ea07fcf58cad2605a55",
+        "rev": "9dd0c95fff0b9c67519526312feed8989848b643",
         "type": "github"
       },
       "original": {
