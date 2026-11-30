@@ -129,8 +129,8 @@ it.live("serves session activity aggregates over HTTP in parity with the core qu
     expect(body).toEqual({
       data: {
         tools: [
+          { name: "shell", count: 3 },
           { name: "read", count: 2 },
-          { name: "shell", count: 2 },
           { name: "skill", count: 2 },
         ],
         skills: [
