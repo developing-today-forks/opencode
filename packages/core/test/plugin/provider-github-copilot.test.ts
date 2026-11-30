@@ -1,6 +1,32 @@
+import { App } from "@opencode/core/app"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/core/session"
+import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit } from "effect"
-import { decodeOAuthDevice, decodeOAuthToken } from "@opencode/core/plugin/provider/github-copilot"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
+import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
+import { Plugin } from "@opencode/core/plugin"
+import { PluginHost } from "@opencode/core/plugin/host"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import {
+  copilotBaseURL,
+  copilotEntitlementError,
+  decodeOAuthDevice,
+  decodeOAuthToken,
+  GithubCopilotPlugin,
+  utilityTitle,
+} from "@opencode/core/plugin/provider/github-copilot"
+import { Message, SystemPart } from "@opencode/ai/effect"
+import { Provider } from "@opencode/core/provider"
+import { Integration } from "@opencode/core/integration"
+import { Credential } from "@opencode/core/credential"
+import { advance, drain } from "../lib/clock"
+import type { SessionRequestKind } from "@opencode/plugin/effect/session"
+import { testEffect } from "../lib/effect"
+import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
