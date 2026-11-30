@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import { parseMistralBudget } from "../src/quota/providers/mistral.js"
+import { noResponseFailureClass, parseMistralBudget } from "../src/quota/providers/mistral.js"
 import { parseSubscriptionQuota } from "../src/quota/providers/meta.js"
 import { resolveTursoLimits, tursoWindows, TURSO_LIMITS } from "../src/quota/providers/turso.js"
 import { parseGroqResetSeconds, provider as groqProvider } from "../src/quota/providers/groq.js"
@@ -173,6 +173,31 @@ describe("mistral console budget mapping", () => {
     const { api } = parseMistralBudget({ usage_percentage: -20, initial_budget: 50 })
     expect(api?.usedPercent).toBe(0)
     expect(api?.usedAmount).toBe(0)
+  })
+})
+
+describe("mistral no-response CDP classification (code#10630)", () => {
+  // The 2026-11-16 mechanism: the console page bounced to a login
+  // landing, the in-page fetch died on the auth redirect and reported
+  // status 0 with no URL — the page URL is the only signal left, and
+  // the class must be session-expired, not cdp-unavailable.
+  const dead = (url: string) => ({ status: 0, url, text: "" })
+
+  test("a status-0 read on a login-landing page is session-expired", () => {
+    expect(noResponseFailureClass(dead(""), "https://v2.auth.mistral.ai/login")).toBe("session-expired")
+    expect(noResponseFailureClass(undefined, "https://admin.mistral.ai/login")).toBe("session-expired")
+  })
+
+  test("a status-0 result whose own final URL is a login landing is session-expired", () => {
+    expect(noResponseFailureClass(dead("https://admin.mistral.ai/auth/sign-in"), "https://admin.mistral.ai/")).toBe(
+      "session-expired",
+    )
+  })
+
+  test("a status-0 read on a plain console page stays cdp-unavailable (control)", () => {
+    expect(noResponseFailureClass(dead(""), "https://admin.mistral.ai/")).toBe("cdp-unavailable")
+    expect(noResponseFailureClass(undefined, "https://admin.mistral.ai/api/quota")).toBe("cdp-unavailable")
+    expect(noResponseFailureClass(dead(""), "")).toBe("cdp-unavailable")
   })
 })
 
