@@ -98,8 +98,7 @@ describe("FileSystem", () => {
     withTmp((directory) =>
       Effect.gen(function* () {
         // The directory exists only inside the workspace, so boot must not
-        // require it to exist on the host. Operations still access the host
-        // filesystem per call (#44568); only boot canonicalization is skipped.
+        // require it to exist on the host.
         const missing = path.join(directory, "workspace-only")
         const workspace = yield* FileSystem.Service.pipe(
           provide(missing, Workspace.ID.make("wrk_filesystem")),

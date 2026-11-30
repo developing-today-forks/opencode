@@ -140,7 +140,7 @@ pub fn session_list(input: &SessionListInput) -> Call<SessionListOutput> {
 
 /// `POST /api/session` (`create`)
 pub fn session_create(input: &SessionCreateInput) -> Call<SessionCreateOutput> {
-    let mut call = Call::new("POST", "/api/session".to_owned(), Reply::Data, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/session".to_owned(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.object();
     if let Some(value) = &input.directory {
         call.query("directory", value);
@@ -283,7 +283,7 @@ pub fn session_move(input: &SessionMoveInput) -> Call<()> {
 
 /// `POST /api/session/:sessionID/prompt` (`prompt`)
 pub fn session_prompt(input: &SessionPromptInput) -> Call<SessionPromptOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409, 502]);
     call.path = format!("/api/session/{}/prompt", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -312,10 +312,13 @@ pub fn session_prompt(input: &SessionPromptInput) -> Call<SessionPromptOutput> {
 }
 
 /// `POST /api/session/:sessionID/command` (`command`)
-pub fn session_command(input: &SessionCommandInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 500]);
+pub fn session_command(input: &SessionCommandInput) -> Call<SessionCommandOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/session/{}/command", call.param(&input.session_id));
     call.object();
+    if let Some(value) = &input.id {
+        call.field("id", value);
+    }
     call.field("name", &input.name);
     call.field("text", &input.text);
     if let Some(value) = &input.files {
@@ -358,14 +361,17 @@ pub fn session_synthetic(input: &SessionSyntheticInput) -> Call<SessionSynthetic
 }
 
 /// `POST /api/session/:sessionID/shell` (`shell`)
-pub fn session_shell(input: &SessionShellInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+pub fn session_shell(input: &SessionShellInput) -> Call<SessionShellOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/session/{}/shell", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
         call.field("id", value);
     }
     call.field("command", &input.command);
+    if let Some(value) = &input.delivery {
+        call.field("delivery", value);
+    }
     call
 }
 
@@ -604,7 +610,7 @@ pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Ca
 
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 502]);
     call.path = format!("/api/experimental/session/{}/skill", call.param(&input.session_id));
     call.object();
     call.field("id", &input.id);
@@ -1216,6 +1222,15 @@ pub fn credential_remove(input: &CredentialRemoveInput) -> Call<()> {
     call
 }
 
+/// `GET /api/experimental/credential/provider/:providerID/quota` (`providerQuota`)
+pub fn experimental_credential_provider_quota(
+    input: &ExperimentalCredentialProviderQuotaInput,
+) -> Call<ExperimentalCredentialProviderQuotaOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/credential/provider/{}/quota", call.param(&input.provider_id));
+    call
+}
+
 /// `GET /api/route/overrides` (`override.list`)
 pub fn route_override_list() -> Call<RouteOverrideListOutput> {
     Call::new("GET", "/api/route/overrides".to_owned(), Reply::Data, 200, &[400, 401])
@@ -1258,7 +1273,7 @@ pub fn route_override_remove(input: &RouteOverrideRemoveInput) -> Call<()> {
 
 /// `GET /api/route/attempts` (`attempt.list`)
 pub fn route_attempt_list(input: &RouteAttemptListInput) -> Call<RouteAttemptListOutput> {
-    let mut call = Call::new("GET", "/api/route/attempts".to_owned(), Reply::Data, 200, &[400, 401]);
+    let mut call = Call::new("GET", "/api/route/attempts".to_owned(), Reply::Json, 200, &[400, 401]);
     if let Some(value) = &input.since {
         call.query("since", value);
     }
@@ -1280,6 +1295,9 @@ pub fn route_attempt_list(input: &RouteAttemptListInput) -> Call<RouteAttemptLis
     if let Some(value) = &input.limit {
         call.query("limit", value);
     }
+    if let Some(value) = &input.cursor {
+        call.query("cursor", value);
+    }
     call
 }
 
@@ -1291,6 +1309,27 @@ pub fn route_attempt_stats(input: &RouteAttemptStatsInput) -> Call<RouteAttemptS
     }
     if let Some(value) = &input.until {
         call.query("until", value);
+    }
+    call
+}
+
+/// `GET /api/route/attempts/rollup` (`attempt.rollup`)
+pub fn route_attempt_rollup(input: &RouteAttemptRollupInput) -> Call<RouteAttemptRollupOutput> {
+    let mut call = Call::new("GET", "/api/route/attempts/rollup".to_owned(), Reply::Data, 200, &[400, 401]);
+    if let Some(value) = &input.since {
+        call.query("since", value);
+    }
+    if let Some(value) = &input.until {
+        call.query("until", value);
+    }
+    if let Some(value) = &input.bucket {
+        call.query("bucket", value);
+    }
+    if let Some(value) = &input.group {
+        call.query("group", value);
+    }
+    if let Some(value) = &input.clock {
+        call.query("clock", value);
     }
     call
 }
@@ -1392,7 +1431,7 @@ pub fn permission_saved_remove(input: &PermissionSavedRemoveInput) -> Call<()> {
 
 /// `POST /api/session/:sessionID/permission` (`create`)
 pub fn permission_create(input: &PermissionCreateInput) -> Call<PermissionCreateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/session/{}/permission", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -1444,7 +1483,7 @@ pub fn permission_reply(input: &PermissionReplyInput) -> Call<()> {
 
 /// `GET /api/fs/read/*` (`read`)
 pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
-    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 503]);
     call.path = format!("/api/fs/read/{}", path_wildcard(&input.path));
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1454,19 +1493,25 @@ pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
 
 /// `GET /api/fs/list` (`list`)
 pub fn file_list(input: &FileListInput) -> Call<FileListOutput> {
-    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
     if let Some(value) = &input.path {
         call.query("path", value);
     }
+    if let Some(value) = &input.limit {
+        call.query("limit", value);
+    }
+    if let Some(value) = &input.offset {
+        call.query("offset", value);
+    }
     call
 }
 
 /// `GET /api/fs/find` (`find`)
 pub fn file_find(input: &FileFindInput) -> Call<FileFindOutput> {
-    let mut call = Call::new("GET", "/api/fs/find".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("GET", "/api/fs/find".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1531,6 +1576,16 @@ pub fn skill_list(input: &SkillListInput) -> Call<SkillListOutput> {
     call
 }
 
+/// `GET /api/experimental/skill/:skillID/file/*` (`file`)
+pub fn experimental_skill_file(input: &ExperimentalSkillFileInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 502]);
+    call.path = format!("/api/experimental/skill/{}/file/{}", call.param(&input.skill_id), path_wildcard(&input.path));
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
 /// `POST /api/rpc/:rpcID/:method` (`call`)
 pub fn rpc_call(input: &RpcCallInput) -> Call<RpcCallOutput> {
     let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 404, 500]);
@@ -1568,7 +1623,7 @@ pub fn pty_list(input: &PtyListInput) -> Call<PtyListOutput> {
 
 /// `POST /api/pty` (`create`)
 pub fn pty_create(input: &PtyCreateInput) -> Call<PtyCreateOutput> {
-    let mut call = Call::new("POST", "/api/pty".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", "/api/pty".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1762,6 +1817,11 @@ pub fn experimental_blob_get(input: &ExperimentalBlobGetInput) -> Call<bytes::By
     let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404]);
     call.path = format!("/api/experimental/blob/{}", call.param(&input.id));
     call
+}
+
+/// `GET /api/experimental/browser/tunnel` (`browser.tunnel`)
+pub fn experimental_browser_tunnel() -> Call<ExperimentalBrowserTunnelOutput> {
+    Call::new("GET", "/api/experimental/browser/tunnel".to_owned(), Reply::Json, 200, &[400, 401, 403])
 }
 
 /// `POST /api/experimental/automation` (`automation.create`)
@@ -1961,7 +2021,7 @@ pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<Experimen
 
 /// `POST /api/experimental/job/:id/cancel` (`job.cancel`)
 pub fn experimental_job_cancel(input: &ExperimentalJobCancelInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
     call.path = format!("/api/experimental/job/{}/cancel", call.param(&input.id));
     call
 }
@@ -1989,6 +2049,154 @@ pub fn experimental_machine_remove(input: &ExperimentalMachineRemoveInput) -> Ca
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/machine/{}", call.param(&input.name));
     call
+}
+
+/// `GET /api/experimental/push` (`push.get`)
+pub fn experimental_push_get() -> Call<ExperimentalPushGetOutput> {
+    Call::new("GET", "/api/experimental/push".to_owned(), Reply::Data, 200, &[400, 401])
+}
+
+/// `PUT /api/experimental/push/device/:deviceID` (`push.device.register`)
+pub fn experimental_push_device_register(
+    input: &ExperimentalPushDeviceRegisterInput,
+) -> Call<ExperimentalPushDeviceRegisterOutput> {
+    let mut call = Call::new("PUT", String::new(), Reply::Data, 200, &[400, 401]);
+    call.path = format!("/api/experimental/push/device/{}", call.param(&input.device_id));
+    call.object();
+    call.field("callbackURL", &input.callback_url);
+    call.field("expiresAt", &input.expires_at);
+    call.field("publicKey", &input.public_key);
+    call.field("platform", &input.platform);
+    call.field("name", &input.name);
+    if let Some(value) = &input.settings {
+        call.field("settings", value);
+    }
+    call
+}
+
+/// `DELETE /api/experimental/push/device/:deviceID` (`push.device.remove`)
+pub fn experimental_push_device_remove(input: &ExperimentalPushDeviceRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401]);
+    call.path = format!("/api/experimental/push/device/{}", call.param(&input.device_id));
+    call
+}
+
+/// `PATCH /api/experimental/push/device/:deviceID` (`push.device.update`)
+pub fn experimental_push_device_update(
+    input: &ExperimentalPushDeviceUpdateInput,
+) -> Call<ExperimentalPushDeviceUpdateOutput> {
+    let mut call = Call::new("PATCH", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/push/device/{}", call.param(&input.device_id));
+    call.object();
+    if let Some(value) = &input.paused {
+        call.field("paused", value);
+    }
+    if let Some(value) = &input.settings {
+        call.field("settings", value);
+    }
+    call
+}
+
+/// `PUT /api/experimental/push/device/:deviceID/session/:sessionID` (`push.device.session.set`)
+pub fn experimental_push_device_session_set(
+    input: &ExperimentalPushDeviceSessionSetInput,
+) -> Call<ExperimentalPushDeviceSessionSetOutput> {
+    let mut call = Call::new("PUT", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    call.path = format!(
+        "/api/experimental/push/device/{}/session/{}",
+        call.param(&input.device_id),
+        call.param(&input.session_id)
+    );
+    call.object();
+    call.field("level", &input.level);
+    if let Some(value) = &input.until {
+        call.field("until", value);
+    }
+    call
+}
+
+/// `DELETE /api/experimental/push/device/:deviceID/session/:sessionID` (`push.device.session.remove`)
+pub fn experimental_push_device_session_remove(input: &ExperimentalPushDeviceSessionRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    call.path = format!(
+        "/api/experimental/push/device/{}/session/{}",
+        call.param(&input.device_id),
+        call.param(&input.session_id)
+    );
+    call
+}
+
+/// `PUT /api/experimental/push/session/:sessionID` (`push.session.set`)
+pub fn experimental_push_session_set(
+    input: &ExperimentalPushSessionSetInput,
+) -> Call<ExperimentalPushSessionSetOutput> {
+    let mut call = Call::new("PUT", String::new(), Reply::Data, 200, &[400, 401]);
+    call.path = format!("/api/experimental/push/session/{}", call.param(&input.session_id));
+    call.object();
+    call.field("level", &input.level);
+    if let Some(value) = &input.until {
+        call.field("until", value);
+    }
+    call
+}
+
+/// `DELETE /api/experimental/push/session/:sessionID` (`push.session.remove`)
+pub fn experimental_push_session_remove(input: &ExperimentalPushSessionRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401]);
+    call.path = format!("/api/experimental/push/session/{}", call.param(&input.session_id));
+    call
+}
+
+/// `PUT /api/experimental/push/settings` (`push.settings.set`)
+pub fn experimental_push_settings_set(
+    input: &ExperimentalPushSettingsSetInput,
+) -> Call<ExperimentalPushSettingsSetOutput> {
+    let mut call = Call::new("PUT", "/api/experimental/push/settings".to_owned(), Reply::Data, 200, &[400, 401]);
+    call.object();
+    call.field("paused", &input.paused);
+    if let Some(value) = &input.until {
+        call.field("until", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/space/write` (`space.write`)
+pub fn experimental_space_write(input: &ExperimentalSpaceWriteInput) -> Call<ExperimentalSpaceWriteOutput> {
+    let mut call = Call::new("POST", "/api/experimental/space/write".to_owned(), Reply::Json, 200, &[400, 401]);
+    call.object();
+    call.field("changes", &input.changes);
+    call
+}
+
+/// `POST /api/experimental/space/sync` (`space.sync`)
+pub fn experimental_space_sync(input: &ExperimentalSpaceSyncInput) -> Call<ExperimentalSpaceSyncOutput> {
+    let mut call = Call::new("POST", "/api/experimental/space/sync".to_owned(), Reply::Json, 200, &[400, 401]);
+    call.object();
+    call.field("spaces", &input.spaces);
+    call
+}
+
+/// `POST /api/experimental/space/subscribe` (`space.subscribe`)
+pub fn experimental_space_subscribe(input: &ExperimentalSpaceSubscribeInput) -> Call<()> {
+    let mut call = Call::new("POST", "/api/experimental/space/subscribe".to_owned(), Reply::Empty, 204, &[400, 401]);
+    call.object();
+    call.field("stream", &input.stream);
+    call.field("spaces", &input.spaces);
+    call
+}
+
+/// `POST /api/experimental/space/unsubscribe` (`space.unsubscribe`)
+pub fn experimental_space_unsubscribe(input: &ExperimentalSpaceUnsubscribeInput) -> Call<()> {
+    let mut call = Call::new("POST", "/api/experimental/space/unsubscribe".to_owned(), Reply::Empty, 204, &[400, 401]);
+    call.object();
+    call.field("stream", &input.stream);
+    call.field("spaces", &input.spaces);
+    call
+}
+
+/// `POST /api/experimental/space/reset` (`space.reset`)
+pub fn experimental_space_reset() -> Call<()> {
+    Call::new("POST", "/api/experimental/space/reset".to_owned(), Reply::Empty, 204, &[400, 401])
 }
 
 /// `GET /api/shell` (`list`)
@@ -2668,6 +2876,15 @@ pub fn experimental_usage_limits(input: &ExperimentalUsageLimitsInput) -> Call<E
     call
 }
 
+/// `GET /api/experimental/flag` (`get`)
+pub fn experimental_flag_get(input: &ExperimentalFlagGetInput) -> Call<ExperimentalFlagGetOutput> {
+    let mut call = Call::new("GET", "/api/experimental/flag".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
 /// `GET /api/config` (`get`)
 pub fn config_get(input: &ConfigGetInput) -> Call<ConfigGetOutput> {
     let mut call = Call::new("GET", "/api/config".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -2686,7 +2903,12 @@ pub fn config_shells() -> Call<ConfigShellsOutput> {
 pub fn experimental_config_update(input: &ExperimentalConfigUpdateInput) -> Call<()> {
     let mut call = Call::new("PATCH", "/api/experimental/config".to_owned(), Reply::Empty, 204, &[400, 401, 404]);
     call.object();
-    call.field("shell", &input.shell);
+    if let Some(value) = &input.shell {
+        call.field("shell", value);
+    }
+    if let Some(value) = &input.providers {
+        call.field("providers", value);
+    }
     call
 }
 
@@ -2832,6 +3054,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "session.command" => Some((|| {
             Ok(session_command(&SessionCommandInput {
                 session_id: field(input, "sessionID")?,
+                id: field(input, "id")?,
                 name: field(input, "name")?,
                 text: field(input, "text")?,
                 files: field(input, "files")?,
@@ -2858,6 +3081,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 id: field(input, "id")?,
                 command: field(input, "command")?,
+                delivery: field(input, "delivery")?,
             })
             .cast())
         })()),
@@ -3334,6 +3558,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "credential.remove" => Some((|| {
             Ok(credential_remove(&CredentialRemoveInput { credential_id: field(input, "credentialID")? }).cast())
         })()),
+        "experimental.credential.providerQuota" => Some((|| {
+            Ok(experimental_credential_provider_quota(&ExperimentalCredentialProviderQuotaInput {
+                provider_id: field(input, "providerID")?,
+            })
+            .cast())
+        })()),
         "route.override.list" => Some((|| Ok(route_override_list().cast()))()),
         "route.override.add" => Some((|| {
             Ok(route_override_add(&RouteOverrideAddInput {
@@ -3365,6 +3595,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session: field(input, "session")?,
                 route: field(input, "route")?,
                 limit: field(input, "limit")?,
+                cursor: field(input, "cursor")?,
             })
             .cast())
         })()),
@@ -3372,6 +3603,16 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(route_attempt_stats(&RouteAttemptStatsInput {
                 since: field(input, "since")?,
                 until: field(input, "until")?,
+            })
+            .cast())
+        })()),
+        "route.attempt.rollup" => Some((|| {
+            Ok(route_attempt_rollup(&RouteAttemptRollupInput {
+                since: field(input, "since")?,
+                until: field(input, "until")?,
+                bucket: field(input, "bucket")?,
+                group: field(input, "group")?,
+                clock: field(input, "clock")?,
             })
             .cast())
         })()),
@@ -3451,7 +3692,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(file_read(&FileReadInput { location: field(input, "location")?, path: field(input, "path")? }).cast())
         })()),
         "file.list" => Some((|| {
-            Ok(file_list(&FileListInput { location: field(input, "location")?, path: field(input, "path")? }).cast())
+            Ok(file_list(&FileListInput {
+                location: field(input, "location")?,
+                path: field(input, "path")?,
+                limit: field(input, "limit")?,
+                offset: field(input, "offset")?,
+            })
+            .cast())
         })()),
         "file.find" => Some((|| {
             Ok(file_find(&FileFindInput {
@@ -3481,6 +3728,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Some((|| Ok(command_list(&CommandListInput { location: field(input, "location")? }).cast()))())
         }
         "skill.list" => Some((|| Ok(skill_list(&SkillListInput { location: field(input, "location")? }).cast()))()),
+        "experimental.skill.file" => Some((|| {
+            Ok(experimental_skill_file(&ExperimentalSkillFileInput {
+                skill_id: field(input, "skillID")?,
+                location: field(input, "location")?,
+                path: field(input, "path")?,
+            })
+            .cast())
+        })()),
         "rpc.call" => Some((|| {
             Ok(rpc_call(&RpcCallInput {
                 rpc_id: field(input, "rpcID")?,
@@ -3598,6 +3853,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.blob.get" => {
             Some((|| Ok(experimental_blob_get(&ExperimentalBlobGetInput { id: field(input, "id")? }).cast()))())
         }
+        "experimental.browser.tunnel" => Some((|| Ok(experimental_browser_tunnel().cast()))()),
         "experimental.automation.create" => Some((|| {
             Ok(experimental_automation_create(&ExperimentalAutomationCreateInput {
                 session_id: field(input, "sessionID")?,
@@ -3722,6 +3978,91 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.machine.remove" => Some((|| {
             Ok(experimental_machine_remove(&ExperimentalMachineRemoveInput { name: field(input, "name")? }).cast())
         })()),
+        "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
+        "experimental.push.device.register" => Some((|| {
+            Ok(experimental_push_device_register(&ExperimentalPushDeviceRegisterInput {
+                device_id: field(input, "deviceID")?,
+                callback_url: field(input, "callbackURL")?,
+                expires_at: field(input, "expiresAt")?,
+                public_key: field(input, "publicKey")?,
+                platform: field(input, "platform")?,
+                name: field(input, "name")?,
+                settings: field(input, "settings")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.device.remove" => Some((|| {
+            Ok(experimental_push_device_remove(&ExperimentalPushDeviceRemoveInput {
+                device_id: field(input, "deviceID")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.device.update" => Some((|| {
+            Ok(experimental_push_device_update(&ExperimentalPushDeviceUpdateInput {
+                device_id: field(input, "deviceID")?,
+                paused: field(input, "paused")?,
+                settings: field(input, "settings")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.device.session.set" => Some((|| {
+            Ok(experimental_push_device_session_set(&ExperimentalPushDeviceSessionSetInput {
+                device_id: field(input, "deviceID")?,
+                session_id: field(input, "sessionID")?,
+                level: field(input, "level")?,
+                until: field(input, "until")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.device.session.remove" => Some((|| {
+            Ok(experimental_push_device_session_remove(&ExperimentalPushDeviceSessionRemoveInput {
+                device_id: field(input, "deviceID")?,
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.session.set" => Some((|| {
+            Ok(experimental_push_session_set(&ExperimentalPushSessionSetInput {
+                session_id: field(input, "sessionID")?,
+                level: field(input, "level")?,
+                until: field(input, "until")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.session.remove" => Some((|| {
+            Ok(experimental_push_session_remove(&ExperimentalPushSessionRemoveInput {
+                session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.push.settings.set" => Some((|| {
+            Ok(experimental_push_settings_set(&ExperimentalPushSettingsSetInput {
+                paused: field(input, "paused")?,
+                until: field(input, "until")?,
+            })
+            .cast())
+        })()),
+        "experimental.space.write" => Some((|| {
+            Ok(experimental_space_write(&ExperimentalSpaceWriteInput { changes: field(input, "changes")? }).cast())
+        })()),
+        "experimental.space.sync" => Some((|| {
+            Ok(experimental_space_sync(&ExperimentalSpaceSyncInput { spaces: field(input, "spaces")? }).cast())
+        })()),
+        "experimental.space.subscribe" => Some((|| {
+            Ok(experimental_space_subscribe(&ExperimentalSpaceSubscribeInput {
+                stream: field(input, "stream")?,
+                spaces: field(input, "spaces")?,
+            })
+            .cast())
+        })()),
+        "experimental.space.unsubscribe" => Some((|| {
+            Ok(experimental_space_unsubscribe(&ExperimentalSpaceUnsubscribeInput {
+                stream: field(input, "stream")?,
+                spaces: field(input, "spaces")?,
+            })
+            .cast())
+        })()),
+        "experimental.space.reset" => Some((|| Ok(experimental_space_reset().cast()))()),
         "shell.list" => Some((|| Ok(shell_list(&ShellListInput { location: field(input, "location")? }).cast()))()),
         "shell.create" => Some((|| {
             Ok(shell_create(&ShellCreateInput {
@@ -4017,10 +4358,17 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.usage.limits" => Some((|| {
             Ok(experimental_usage_limits(&ExperimentalUsageLimitsInput { location: field(input, "location")? }).cast())
         })()),
+        "experimental.flag.get" => Some((|| {
+            Ok(experimental_flag_get(&ExperimentalFlagGetInput { location: field(input, "location")? }).cast())
+        })()),
         "config.get" => Some((|| Ok(config_get(&ConfigGetInput { location: field(input, "location")? }).cast()))()),
         "config.shells" => Some((|| Ok(config_shells().cast()))()),
         "experimental.config.update" => Some((|| {
-            Ok(experimental_config_update(&ExperimentalConfigUpdateInput { shell: field(input, "shell")? }).cast())
+            Ok(experimental_config_update(&ExperimentalConfigUpdateInput {
+                shell: field(input, "shell")?,
+                providers: field(input, "providers")?,
+            })
+            .cast())
         })()),
         _ => None,
     }

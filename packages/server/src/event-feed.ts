@@ -3,7 +3,7 @@ export * as EventFeed from "./event-feed"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/event"
-import { Cause, Context, Effect, Layer, Queue, Schema, Scope, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
 
 export const SubscriberCapacity = 4_096
 /** Frames kept for Last-Event-ID replay. Zero keeps none, so every reconnect resyncs. */
@@ -25,16 +25,21 @@ export class EncodingError extends Schema.TaggedError<EncodingError>()("EventFee
 export type Error = SubscriberOverflowError | EncodingError
 
 export interface Interface {
-  /**
-   * Subscribes to live frames. A `lastEventID` from this process's current instance is answered with
-   * the frames after it; a foreign or evicted id is answered with one `server.resync` frame. Either
-   * way the frames that follow are live, with no gap or duplicate between replay and live. With `types`, only
-   * events of those types are sent, replayed or live; `server.resync` always is.
-   */
+  /** Opens a stream of encoded events, with the random ID that addresses it, e.g. to subscribe it to more events. */
   readonly subscribe: (
-    lastEventID?: string,
     types?: ReadonlyArray<string>,
-  ) => Effect.Effect<Stream.Stream<string, Error>, never, Scope.Scope>
+  ) => Effect.Effect<{ readonly id: string; readonly events: Stream.Stream<string, Error> }, never, Scope.Scope>
+}
+
+/**
+ * Adds events from outside the bus. `open` runs once for each stream, with its ID and a `send` that reaches that
+ * stream, whatever its `types`, until the stream closes along with the scope `open` gets.
+ */
+export interface Extension {
+  readonly open: (
+    stream: string,
+    send: (event: OpenCodeEvent) => Effect.Effect<void>,
+  ) => Effect.Effect<void, never, Scope.Scope>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/server/EventFeed") {}
@@ -53,9 +58,8 @@ export const make = Effect.fn("EventFeed.make")(function* (
   observe: (subscriber: Bus.Subscriber) => Effect.Effect<Bus.Unsubscribe>,
   options?: {
     readonly capacity?: number
-    readonly encode?: (event: OpenCodeEvent, id: string) => string
-    readonly replayFrames?: number
-    readonly replayBytes?: number
+    readonly encode?: (event: OpenCodeEvent) => string
+    readonly extensions?: ReadonlyArray<Extension>
   },
 ) {
   const capacity = options?.capacity ?? SubscriberCapacity
@@ -114,15 +118,11 @@ export const make = Effect.fn("EventFeed.make")(function* (
       for (const subscriber of current) Queue.failCauseUnsafe(subscriber, Cause.fail(error))
     })
 
-  // A lost event consumes its sequence and drops the retained window (#2271): a cursor from
-  // before the failure can no longer be honoured, so a reconnect from one resyncs instead of
-  // replaying across the gap as if nothing was lost. Runs whether or not anyone was subscribed.
-  const invalidate = (lost: number) =>
-    Effect.sync(() => {
-      sequence = lost
-      retained.splice(0)
-      retainedBytes = 0
-    })
+  const offer = (subscriber: Queue.Queue<string, Error>, encoded: string) => {
+    if (Queue.offerUnsafe(subscriber, encoded)) return
+    subscribers.delete(subscriber)
+    Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
+  }
 
   const publish = Effect.fnUntraced(function* (event: Event.Payload) {
     if (!isOpenCodeEvent(event)) return
@@ -146,9 +146,20 @@ export const make = Effect.fn("EventFeed.make")(function* (
     retain({ seq, type: event.type, frame: encoded })
     for (const [subscriber, types] of subscribers) {
       if (types && !types.has(event.type)) continue
-      if (Queue.offerUnsafe(subscriber, encoded)) continue
-      subscribers.delete(subscriber)
-      Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
+      encoded ??= yield* Effect.try({
+        try: () => render(event),
+        catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logError("Failed to encode public event", {
+            eventID: error.eventID,
+            eventType: error.eventType,
+            cause: error.cause,
+          }).pipe(Effect.andThen(fail(error)), Effect.as(undefined)),
+        ),
+      )
+      if (encoded === undefined) return
+      offer(subscriber, encoded)
     }
   })
 
@@ -156,31 +167,57 @@ export const make = Effect.fn("EventFeed.make")(function* (
   yield* Effect.addFinalizer(() => unsubscribe)
 
   return Service.of({
-    subscribe: (lastEventID, types) =>
-      Effect.acquireRelease(
-        // Replay is taken and the subscriber registered in one synchronous step, so a publish either lands in
-        // the replay or goes live, never both and never neither. A resuming subscriber gets room for a full replay
-        // on top of its live lag capacity; a live-only subscriber keeps exactly the live capacity.
-        Queue.dropping<string, Error>(lastEventID ? capacity + replayFrames + 1 : capacity).pipe(
-          Effect.tap((queue) =>
-            Effect.sync(() => {
-              const selected = types?.length ? new Set(types) : undefined
-              const replay = lastEventID ? (replayAfter(lastEventID, selected) ?? [resync()]) : []
-              for (const item of replay) Queue.offerUnsafe(queue, item)
-              subscribers.set(queue, selected)
-            }),
+    subscribe: (types) =>
+      Effect.gen(function* () {
+        const queue = yield* Effect.acquireRelease(
+          Queue.dropping<string, Error>(capacity).pipe(
+            Effect.tap((queue) =>
+              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
+            ),
           ),
-        ),
-        (queue) =>
-          Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
-      ).pipe(Effect.map(Stream.fromQueue)),
+          (queue) =>
+            Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
+        )
+        const id = crypto.randomUUID()
+        // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
+        // that extension's events for this stream.
+        const send = (event: OpenCodeEvent) =>
+          Effect.suspend(() => {
+            if (!subscribers.has(queue)) return Effect.void
+            return Effect.try(() => render(event)).pipe(
+              Effect.flatMap((encoded) => Effect.sync(() => offer(queue, encoded))),
+              Effect.catchCause((cause) =>
+                Effect.logError("Failed to encode extension event", { type: event.type, cause }),
+              ),
+            )
+          })
+        const scope = yield* Scope.Scope
+        yield* Effect.forEach(
+          options?.extensions ?? [],
+          (extension) =>
+            Effect.gen(function* () {
+              const child = yield* Scope.fork(scope)
+              yield* extension.open(id, send).pipe(
+                Scope.provide(child),
+                Effect.catchCause((cause) =>
+                  Effect.logError("Event stream extension failed", { cause }).pipe(
+                    Effect.andThen(Scope.close(child, Exit.void)),
+                  ),
+                ),
+              )
+            }),
+          { discard: true },
+        )
+        return { id, events: Stream.fromQueue(queue) }
+      }),
   })
 })
 
-export const layer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const bus = yield* Bus.Service
-    return yield* make(bus.listen)
-  }),
-)
+export const layer = <R>(...extensions: ReadonlyArray<Effect.Effect<Extension, never, R>>) =>
+  Layer.effect(
+    Service,
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      return yield* make(bus.listen, { extensions: yield* Effect.all(extensions) })
+    }),
+  )

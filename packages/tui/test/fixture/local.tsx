@@ -27,6 +27,7 @@ export async function renderLocal(
     preferences?: Partial<ModelPreference>
     sessionJson?: string
     args?: Args
+    config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
     /** Runs once, synchronously, when the probe first mounts: before the
      * session pin store has finished loading. */
@@ -68,7 +69,7 @@ export async function renderLocal(
     () => (
       <TestTuiContexts paths={{ state: temporary.path }}>
         <ArgsProvider {...input.args}>
-          <ConfigProvider config={createTuiResolvedConfig()}>
+          <ConfigProvider config={createTuiResolvedConfig(input.config)}>
             <Keymap.Provider>
               <ThemeProvider mode="dark" source={{ discover: async () => ({}) }}>
                 <ToastProvider>

@@ -490,9 +490,9 @@ function callOptions(
   modelID: ID,
   optionKey: string,
 ): LanguageModelV3CallOptions {
-  const flattened = ProviderShared.flattenToolRequest(request)
+  const flat = ProviderShared.flattenRequest(request)
   return {
-    prompt: prompt(flattened.request),
+    prompt: prompt(flat),
     maxOutputTokens: request.maxTokens,
     temperature: request.temperature,
     stopSequences: request.stop === undefined ? undefined : [...request.stop],
@@ -501,8 +501,8 @@ function callOptions(
     presencePenalty: request.presencePenalty,
     frequencyPenalty: request.frequencyPenalty,
     seed: request.seed,
-    tools: flattened.tools.map(tool),
-    toolChoice: toolChoice(request.toolChoice),
+    tools: ProviderShared.flattenTools(flat.tools).map(tool),
+    toolChoice: toolChoice(flat.toolChoice),
     headers: request.headers,
     providerOptions: callProviderOptions(request, packageName, modelID, optionKey),
   }

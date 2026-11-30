@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { DateTime, Effect, Layer, Schedule, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { Automation } from "@opencode/core/automation"
 import { AISDK } from "@opencode/core/aisdk"
 import { Bus } from "@opencode/core/bus"
 import { Command } from "@opencode/core/command"
@@ -121,6 +122,7 @@ const it = testEffect(
       MessagingVars.node,
       MessagingEmbedding.node,
       Messaging.node,
+      Automation.node,
     ]),
     [
       Location.node.replace(tempLocationLayer),

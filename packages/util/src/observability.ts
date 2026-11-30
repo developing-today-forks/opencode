@@ -1,9 +1,6 @@
 export * as Observability from "./observability.js"
 
-// Deep import: keep the @effect/platform-node barrel (undici, ioredis, node:sqlite) out of
-// runtime-restricted module graphs, matching app-node-platform.ts.
-// ast-grep-ignore: no-star-import
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
+import { filesystem } from "./effect/app-node-platform.js"
 import { LayerNode } from "./effect/layer-node.js"
 import { Effect, Layer, Logger, References, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -32,7 +29,7 @@ export function layer(
     channel: options.channel ?? "local",
   }
   const local = Logger.layer(Logging.loggers(app.channel === "local", app.channel), { mergeWithExisting: false }).pipe(
-    Layer.provide(NodeFileSystem.layer),
+    Layer.provide(LayerNode.compile(filesystem)),
     Layer.orDie,
     Layer.merge(Layer.succeed(References.MinimumLogLevel, Logging.minimumLogLevel())),
   )
@@ -42,7 +39,7 @@ export function layer(
         [...Logging.loggers(app.channel === "local", app.channel), ...Otlp.loggers(options, app)],
         { mergeWithExisting: false },
       ).pipe(
-        Layer.provide(NodeFileSystem.layer),
+        Layer.provide(LayerNode.compile(filesystem)),
         Layer.provide(OtlpSerialization.layerJson),
         Layer.provide(FetchHttpClient.layer),
         Layer.provide(OtlpExporter.layerFlusher),

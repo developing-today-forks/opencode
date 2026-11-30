@@ -2,6 +2,7 @@ import { DateTime, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { AbsolutePath, RelativePath } from "../schema.js"
+import { SessionCwdStore } from "./cwd-store.js"
 import { SessionSchema } from "./schema.js"
 import type { SessionTable } from "./sql.js"
 import { PersistedRevert } from "@opencode/schema/session-revert"
@@ -129,7 +130,7 @@ export function fromRow(
       workspaceID: row.workspace_id ?? undefined,
     },
     subpath: row.path ? RelativePath.make(row.path) : undefined,
-    metadata: row.metadata ?? undefined,
+    metadata: SessionCwdStore.readStored(row.metadata).metadata,
     subagentPolicy: row.subagent_policy ?? undefined,
     permissions: row.permission ?? undefined,
     detached: row.detached ? true : undefined,

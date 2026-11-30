@@ -3,6 +3,7 @@ import { App } from "@opencode/core/app"
 import { Artifact } from "@opencode/core/artifact"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AISDK } from "@opencode/core/aisdk"
+import { Automation } from "@opencode/core/automation"
 import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
@@ -35,6 +36,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { SharedCache } from "@opencode/core/shared-cache"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -133,6 +135,7 @@ export const makePluginTestLayer = (
       Agent.node,
       Artifact.node,
       AISDK.node,
+      Automation.node,
       BlobStore.node,
       Provider.node,
       Model.node,
@@ -145,6 +148,7 @@ export const makePluginTestLayer = (
       Mcp.node,
       Messaging.node,
       MessagingEmbedding.node,
+      SessionInbox.node,
       Session.node,
       SessionStore.node,
       SharedCache.node,
