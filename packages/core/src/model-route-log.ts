@@ -1166,6 +1166,132 @@ export const filteredDecisions = (
     .limit(Math.min(Math.max(filter.limit ?? 100, 1), ATTEMPT_API_LIMIT))
     .all()
 
+export interface MessageAttributionSelection {
+  readonly mode: string
+  readonly reason: string
+}
+
+export interface MessageAttributionFailover {
+  readonly providerID: string
+  readonly modelID: string
+  readonly variant: string | null
+  readonly errorTag: string | null
+  readonly errorMessage: string | null
+}
+
+/** Per-assistant-message model attribution for one session (#2961): which target answered each
+ * message, which selection picked it, and whether it got there only after an earlier attempt in
+ * the same message failed over. This is the server-owned form of the join OpenChamber's
+ * message-model-attribution reader computes over route_attempt + route_decision today, with the
+ * same semantics: the answering attempt is the message's last success, or its last attempt when
+ * none succeeded; the selection is the route's latest decision at or before that attempt
+ * started; a failover is the latest earlier failure/timeout against a different target (a
+ * hedged-out attempt is not a failover). Messages with no attempt rows are absent. */
+export interface MessageAttribution {
+  readonly messageID: string
+  readonly providerID: string
+  readonly modelID: string
+  readonly variant: string | null
+  readonly routeID: string | null
+  readonly selection: MessageAttributionSelection | null
+  readonly failover: MessageAttributionFailover | null
+}
+
+const FAILOVER_OUTCOMES: ReadonlySet<string> = new Set(["failure", "timeout"])
+
+export const sessionAttribution = (db: Database.Interface["db"], sessionID: string) =>
+  Effect.gen(function* () {
+    const attempts = yield* db
+      .select({
+        timeStarted: RouteAttemptTable.time_started,
+        messageID: RouteAttemptTable.assistant_message_id,
+        routeID: RouteAttemptTable.route_id,
+        providerID: RouteAttemptTable.provider_id,
+        modelID: RouteAttemptTable.model_id,
+        variant: RouteAttemptTable.variant,
+        outcome: RouteAttemptTable.outcome,
+        errorTag: RouteAttemptTable.error_tag,
+        errorMessage: RouteAttemptTable.error_message,
+      })
+      .from(RouteAttemptTable)
+      .where(and(eq(RouteAttemptTable.session_id, sessionID), isNotNull(RouteAttemptTable.assistant_message_id)))
+      .orderBy(asc(RouteAttemptTable.time_started), asc(RouteAttemptTable.id))
+      .all()
+    const decisions = yield* db
+      .select({
+        time: RouteDecisionTable.time,
+        routeID: RouteDecisionTable.route_id,
+        selection: RouteDecisionTable.selection,
+        reason: RouteDecisionTable.reason,
+      })
+      .from(RouteDecisionTable)
+      .where(eq(RouteDecisionTable.session_id, sessionID))
+      .orderBy(asc(RouteDecisionTable.time), asc(RouteDecisionTable.id))
+      .all()
+
+    const decisionsByRoute = new Map<string, typeof decisions>()
+    for (const decision of decisions) {
+      const group = decisionsByRoute.get(decision.routeID)
+      if (group) group.push(decision)
+      else decisionsByRoute.set(decision.routeID, [decision])
+    }
+    const byMessage = new Map<string, typeof attempts>()
+    for (const row of attempts) {
+      if (!row.messageID) continue
+      const group = byMessage.get(row.messageID)
+      if (group) group.push(row)
+      else byMessage.set(row.messageID, [row])
+    }
+
+    const messages: MessageAttribution[] = []
+    for (const [messageID, rows] of byMessage) {
+      const successIndex = rows.map((row) => row.outcome).lastIndexOf("success")
+      const current = successIndex >= 0 ? rows[successIndex] : rows[rows.length - 1]
+      const boundary = successIndex >= 0 ? successIndex : rows.length - 1
+      const priorFailure = rows
+        .slice(0, boundary)
+        .filter(
+          (row) =>
+            FAILOVER_OUTCOMES.has(row.outcome) &&
+            !(
+              row.providerID === current.providerID &&
+              row.modelID === current.modelID &&
+              (row.variant ?? null) === (current.variant ?? null)
+            ),
+        )
+        .at(-1)
+      const routeID = current.routeID || null
+      let selection: MessageAttributionSelection | null = null
+      if (routeID) {
+        const candidates = decisionsByRoute.get(routeID)
+        if (candidates) {
+          for (const decision of candidates) {
+            if (decision.time > current.timeStarted) break
+            selection = { mode: decision.selection, reason: decision.reason }
+          }
+        }
+      }
+      messages.push({
+        messageID,
+        providerID: current.providerID,
+        modelID: current.modelID,
+        variant: current.variant ?? null,
+        routeID,
+        selection,
+        failover: priorFailure
+          ? {
+              providerID: priorFailure.providerID,
+              modelID: priorFailure.modelID,
+              variant: priorFailure.variant ?? null,
+              errorTag: priorFailure.errorTag ?? null,
+              errorMessage: priorFailure.errorMessage ?? null,
+            }
+          : null,
+      })
+    }
+    return messages
+  })
+
 /** Most rows a per-pool read takes. The newest rows are the ones a review needs, so older ones are dropped. */
 const ROW_LIMIT = 20_000
 

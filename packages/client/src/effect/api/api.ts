@@ -3091,6 +3091,26 @@ export type ExperimentalMachineRemoveOperation<E = never> = (
   input: ExperimentalMachineRemoveInput,
 ) => Effect.Effect<ExperimentalMachineRemoveOutput, E>
 
+export type ExperimentalRouteAttributionInput = { readonly session: string }
+export type ExperimentalRouteAttributionOutput = ReadonlyArray<{
+  readonly messageID: string
+  readonly providerID: string
+  readonly modelID: string
+  readonly variant: string | null
+  readonly routeID: string | null
+  readonly selection: { readonly mode: string; readonly reason: string } | null
+  readonly failover: {
+    readonly providerID: string
+    readonly modelID: string
+    readonly variant: string | null
+    readonly errorTag: string | null
+    readonly errorMessage: string | null
+  } | null
+}>
+export type ExperimentalRouteAttributionOperation<E = never> = (
+  input: ExperimentalRouteAttributionInput,
+) => Effect.Effect<ExperimentalRouteAttributionOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -3126,6 +3146,7 @@ export interface ExperimentalApi<E = never> {
     readonly add: ExperimentalMachineAddOperation<E>
     readonly remove: ExperimentalMachineRemoveOperation<E>
   }
+  readonly route: { readonly attribution: ExperimentalRouteAttributionOperation<E> }
 }
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

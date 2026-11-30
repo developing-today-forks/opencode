@@ -318,6 +318,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
+  ExperimentalRouteAttributionInput,
+  ExperimentalRouteAttributionOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2099,6 +2101,15 @@ const EndpointExperimentalMachineRemove =
       raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalRouteAttribution =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalRouteAttributionInput) =>
+    preserveEffect<ExperimentalRouteAttributionOutput>()(
+      raw["route.attribution"]({ query: { session: input["session"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2134,6 +2145,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
   },
+  route: { attribution: EndpointExperimentalRouteAttribution(raw) },
 })
 
 const EndpointShellList = (raw: RawClient["server.shell"]) => (input?: ShellListInput) =>

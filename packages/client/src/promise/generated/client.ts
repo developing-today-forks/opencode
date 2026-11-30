@@ -322,6 +322,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
+  ExperimentalRouteAttributionInput,
+  ExperimentalRouteAttributionOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1967,6 +1969,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+      },
+      route: {
+        attribution: (input: ExperimentalRouteAttributionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalRouteAttributionOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/route/attribution`,
+              query: { session: input["session"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
       },
       migration: {
         v1: {
