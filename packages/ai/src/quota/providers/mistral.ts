@@ -1,5 +1,5 @@
 import type { QuotaContext, QuotaProvider, QuotaResult, QuotaWindow, JsonValue } from "../types.js"
-import { cdpPageFetch, isSessionExpiredStatus } from "../cdp.js"
+import { cdpPageFetch, isLoginLandingUrl, isSessionExpiredStatus } from "../cdp.js"
 import {
   asNonEmptyString,
   asObject,
@@ -133,6 +133,18 @@ type ConsoleRead =
   | { kind: "ok"; windows: Record<string, QuotaWindow> }
   | { kind: "error"; failureClass: string; message: string }
 
+/**
+ * The failure class for a CDP read that produced no usable response
+ * (missing result or status 0): session-expired when either the result's
+ * own final URL or the page the read ran in is a login landing, and
+ * cdp-unavailable otherwise. Exported for tests.
+ */
+export const noResponseFailureClass = (
+  result: { status: number; url: string; text: string } | undefined,
+  pageUrl: string,
+): string =>
+  (result && isSessionExpiredStatus(result)) || isLoginLandingUrl(pageUrl) ? "session-expired" : "cdp-unavailable"
+
 const readConsoleBudget = async (ctx: QuotaContext): Promise<ConsoleRead> => {
   const cookie = consoleCookieOf(ctx)
   if (cookie) {
@@ -160,6 +172,14 @@ const readConsoleBudget = async (ctx: QuotaContext): Promise<ConsoleRead> => {
     const outcome = await cdpPageFetch(ctx, ADMIN_ORIGIN, [BUDGET_PATH])
     const result = outcome.results[BUDGET_PATH]
     if (!result || result.status === 0) {
+      // A read that produced no response still classifies as
+      // session-expired when the browser page itself bounced to a login
+      // landing (the 2026-11-16 mechanism: the in-page fetch dies on the
+      // cross-origin auth redirect and reports status 0 with no URL, so
+      // the page URL is the only signal left).
+      if (noResponseFailureClass(result, outcome.pageUrl) === "session-expired") {
+        return { kind: "error", failureClass: "session-expired", message: "Mistral console session expired — sign in to admin.mistral.ai again" }
+      }
       return { kind: "error", failureClass: "cdp-unavailable", message: "Mistral console read produced no response in the browser" }
     }
     if (isSessionExpiredStatus(result)) {
