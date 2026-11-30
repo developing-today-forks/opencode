@@ -213,7 +213,10 @@ const statusError = (response: HttpClientResponse.HttpClientResponse) =>
       Effect.result,
     )
     return yield* httpFailure({
-      message: providerMessage(response.status, result._tag === "Success" ? result.success : undefined),
+      message: providerMessage(
+        response.status,
+        result._tag === "Success" ? result.success : undefined,
+      ),
       url: response.request.url,
       status: response.status,
       responseHeaders: headerDetails(response.headers),

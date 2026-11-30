@@ -1,16 +1,19 @@
 export * as FileSystem from "./filesystem.js"
 
+import { Entry, FileSystem, FindInput, Write } from "@opencode/schema/filesystem"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { Environment } from "./environment/index.js"
+import { UnavailableError } from "./filesystem/error.js"
+import { FileSystemSearch } from "./filesystem/search.js"
 import { Location } from "./location.js"
 import { AbsolutePath, PositiveInt, RelativePath } from "./schema.js"
-import { FileSystemSearch } from "./filesystem/search.js"
 import { pageLimit, pageOffset } from "./util/number.js"
-import { Entry, FileSystem, FindInput, Write } from "@opencode/schema/filesystem"
 export { Entry, Match, Submatch } from "@opencode/schema/filesystem"
+export { UnavailableError } from "./filesystem/error.js"
 
 export interface ReadInput {
   readonly path: RelativePath
@@ -125,32 +128,65 @@ export interface File {
 }
 
 export interface Interface {
-  readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError>
+  readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError | UnavailableError>
   /** Fails with `NotFoundError` when the path is missing or is not a directory. */
-  readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError>
-  readonly find: (input: FindInput) => Effect.Effect<Entry[]>
+  readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
+  readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
   /** Writes inside the location or advertised OpenCode temp root; rejects every other target. */
-  readonly write: (input: WriteInput) => Effect.Effect<Write, WriteTooLargeError | NotFoundError>
+  readonly write: (input: WriteInput) => Effect.Effect<Write, WriteTooLargeError | NotFoundError | UnavailableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem") {}
 
+const UNAVAILABLE_MESSAGE = "Filesystem is not available in this environment (no execution plane)"
+
+const mapMissing = <A>(
+  effect: Effect.Effect<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>,
+  target: RelativePath,
+): Effect.Effect<A, NotFoundError> =>
+  effect.pipe(
+    Effect.catchTags({
+      "Environment.NotFound": () => Effect.fail(new NotFoundError({ path: target })),
+      "Environment.WrongKind": () => Effect.fail(new NotFoundError({ path: target })),
+      "Environment.Failed": Effect.die,
+    }),
+  )
+
+const toStreamError = (target: string, cause: Environment.NotFound | Environment.WrongKind | Environment.Failed) =>
+  PlatformError.systemError({
+    _tag:
+      cause._tag === "Environment.NotFound"
+        ? "NotFound"
+        : cause._tag === "Environment.WrongKind"
+          ? "BadResource"
+          : "Unknown",
+    module: "FileSystem",
+    method: "stream",
+    pathOrDescriptor: target,
+    cause,
+  })
+
 const baseLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const environment = yield* Environment.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
     const global = yield* Global.Service
     const search = yield* FileSystemSearch.Service
-    // Workspace-placed directories exist only inside the workspace, so a host
-    // realpath probe at boot consults the wrong filesystem and would block
-    // construction on servers without a matching local directory. Treat the
-    // configured directory as canonical; local placements keep symlink
-    // canonicalization. This skip is boot-only: resolve/read/list below still
-    // access the host filesystem per operation (tracked in #44568).
-    const root = location.workspaceID
-      ? location.directory
-      : yield* fs.realPath(location.directory).pipe(
+    const envPath = environment.path
+    // A location with no execution plane cannot serve files; every other environment reports real
+    // I/O failures through Environment.Failed, which stays a defect instead of a retryable 503.
+    const unavailable = !environment.available
+
+    // Directories outside the server host do not live on the host filesystem,
+    // so a host realpath probe at boot would consult the wrong filesystem and
+    // block construction when no matching local directory exists. Host
+    // placements keep boot realpath canonicalization and symlink containment;
+    // remote reads enforce lexical containment while isolation lives at the
+    // remote sandbox or worker boundary.
+    const root = environment.local
+      ? yield* fs.realPath(location.directory).pipe(
           // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
           Effect.tap((real) => fs.access(real, { readable: true })),
           Effect.catch((cause): Effect.Effect<never, DirectoryNotFoundError | DirectoryAccessDeniedError> => {
@@ -161,21 +197,8 @@ const baseLayer = Layer.effect(
             return Effect.die(cause)
           }),
         )
-    const resolve = Effect.fnUntraced(function* (input: RelativePath) {
-      if (input.includes("\u0000")) return yield* Effect.fail(new NotFoundError({ path: input }))
-      const absolute = path.resolve(location.directory, input)
-      if (!FSUtil.contains(location.directory, absolute)) return yield* Effect.fail(new NotFoundError({ path: input }))
-      const real = yield* fs.realPath(absolute).pipe(
-        Effect.catchReason(
-          "PlatformError",
-          "NotFound",
-          () => Effect.fail(new NotFoundError({ path: input })),
-          (_, error) => Effect.die(error),
-        ),
-      )
-      if (!FSUtil.contains(root, real)) return yield* Effect.fail(new NotFoundError({ path: input }))
-      return { absolute, real, directory: location.directory }
-    })
+      : location.directory
+
     const realPathOrExistingParent = (candidate: string): Effect.Effect<string> =>
       fs.realPath(candidate).pipe(
         Effect.catchReason(
@@ -189,110 +212,55 @@ const baseLayer = Layer.effect(
         ),
       )
     return Service.of({
-      find: search.find,
+      find: (input) =>
+        unavailable ? Effect.fail(new UnavailableError({ message: UNAVAILABLE_MESSAGE })) : search.find(input),
       read: Effect.fn("FileSystem.read")(function* (input) {
-        const target = yield* resolve(input.path)
-        const info = yield* fs.stat(target.real).pipe(
-          Effect.catchReason(
-            "PlatformError",
-            "NotFound",
-            () => Effect.fail(new NotFoundError({ path: input.path })),
-            (_, error) => Effect.die(error),
-          ),
-        )
-        if (info.type !== "File") return yield* Effect.fail(new NotFoundError({ path: input.path }))
+        if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
+        if (input.path.includes("\u0000")) return yield* new NotFoundError({ path: input.path })
+        const absolute = envPath.resolve(location.directory, input.path)
+        if (!FSUtil.contains(location.directory, absolute, envPath))
+          return yield* new NotFoundError({ path: input.path })
+        const realpath = environment.local ? environment.files.realpath : undefined
+        const target = realpath ? yield* mapMissing(realpath(absolute), input.path) : absolute
+        if (realpath && !FSUtil.contains(root, target, envPath)) return yield* new NotFoundError({ path: input.path })
+        // Zero-byte ranged read checks existence, file kind, size, and mtime without transferring file bytes
+        // until the caller actually consumes stream().
+        const probe = yield* mapMissing(environment.files.read(target, { offset: 0, length: 0 }), input.path)
         return {
-          mime: FSUtil.mimeType(target.real),
-          size: Number(info.size),
-          mtime: info.mtime,
-          // The stream is lazy: it runs at response time, after this check.
-          // Opening by name then would serve whatever the path names at that
-          // moment, so a symlink swapped in after read() returns escapes the
-          // confinement resolve() just enforced. Bind the stream to the
-          // checked object instead: re-canonicalize when the stream opens,
-          // open the file, and compare the handle's identity with the object
-          // checked above, refusing before any bytes are served. The same
-          // binding BrowserFiles.read applies to uploads (#2647). fs.watch's
-          // confinement check calls read() and discards the result, so it
-          // shares the check and never opens a handle.
+          mime: FSUtil.mimeType(target),
+          size: probe.info.size,
+          mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
           stream: (options) =>
-            Stream.unwrap(
-              Effect.gen(function* () {
-                const refuse = (description: string) =>
-                  Effect.fail(
-                    PlatformError.systemError({
-                      _tag: "PermissionDenied",
-                      module: "FileSystem",
-                      method: "stream",
-                      pathOrDescriptor: target.real,
-                      description,
-                    }),
-                  )
-                const real = yield* fs.realPath(target.absolute)
-                if (real !== target.real || !FSUtil.contains(root, real))
-                  return yield* refuse("The path resolves somewhere other than the file read checked.")
-                const handle = yield* fs.open(real)
-                const opened = yield* handle.stat
-                if (
-                  opened.type !== "File" ||
-                  opened.dev !== info.dev ||
-                  Option.getOrNull(opened.ino) !== Option.getOrNull(info.ino)
-                )
-                  return yield* refuse("The file was replaced after read checked it.")
-                const offset = options?.offset ?? 0
-                if (offset > 0) yield* handle.seek(BigInt(offset), "start")
-                return Stream.unfold(options?.bytesToRead ?? Number.POSITIVE_INFINITY, (remaining) =>
-                  remaining <= 0
-                    ? Effect.succeed(undefined)
-                    : handle.readAlloc(Math.min(64 * 1024, remaining)).pipe(
-                        Effect.map(
-                          Option.match({
-                            onNone: () => undefined,
-                            onSome: (bytes) => [bytes, remaining - bytes.length] as const,
-                          }),
-                        ),
-                      ),
-                )
-              }),
+            Environment.stream(environment.files, target, options).pipe(
+              Stream.mapError((cause) => toStreamError(target, cause)),
             ),
-        }
+        } satisfies File
       }),
       list: Effect.fn("FileSystem.list")(function* (input = {}) {
+        if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         // Navigation can leave the cwd without activating another Location.
-        const directory = path.resolve(location.directory, input.path ?? ".")
-        const missing = new NotFoundError({ path: RelativePath.make(input.path ?? ".") })
-        const info = yield* fs.stat(directory).pipe(
-          Effect.catchReason(
-            "PlatformError",
-            "NotFound",
-            () => Effect.fail(missing),
-            (_, error) => Effect.die(error),
-          ),
-        )
-        if (info.type !== "Directory") return yield* missing
-        return yield* fs.readDirectoryEntries(directory).pipe(
-          Effect.orDie,
-          Effect.map((items) => {
-            const limit = pageLimit(input.limit, { default: DEFAULT_LIST_LIMIT, max: MAX_LIST_LIMIT })
-            const offset = pageOffset(input.offset)
-            return items
-              .filter((item) => item.type === "File" || item.type === "Directory")
-              .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "Directory" ? -1 : 1))
-              .slice(offset, offset + limit)
-              .map((item) => {
-                const type = item.type === "Directory" ? ("directory" as const) : ("file" as const)
-                const absolute = path.join(directory, item.name)
-                const relative = path.relative(location.directory, absolute) || "."
-                return Entry.make({
-                  path: RelativePath.make(relative + (type === "directory" ? path.sep : "")),
-                  type,
-                })
-              })
-          }),
-        )
+        const directory = envPath.resolve(location.directory, input.path ?? ".")
+        const items = yield* mapMissing(environment.files.list(directory), RelativePath.make(input.path ?? "."))
+        const entries = items
+          .flatMap((item) => {
+            if (item.type !== "file" && item.type !== "directory") return []
+            const absolute = envPath.join(directory, item.name)
+            const relative = envPath.relative(location.directory, absolute) || "."
+            return [
+              Entry.make({
+                path: RelativePath.make(relative + (item.type === "directory" ? envPath.sep : "")),
+                type: item.type,
+              }),
+            ]
+          })
+          .sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "directory" ? -1 : 1))
+        const limit = pageLimit(input.limit, { default: DEFAULT_LIST_LIMIT, max: MAX_LIST_LIMIT })
+        const offset = pageOffset(input.offset)
+        return entries.slice(offset, offset + limit)
       }),
-      // Unlike read, write reaches outside the location so clients can stage files in the
-      // server tmp directory, which the model is already told to prefer and permitted to access.
+      // Write is confined to the location or the advertised OpenCode temp root, so clients can
+      // stage files in the environment's temp directory (e.g. /tmp) for tools to reference
+      // without gaining arbitrary writes.
       write: Effect.fn("FileSystem.write")(function* (input) {
         if (input.data.byteLength > MAX_WRITE_BYTES)
           return yield* new WriteTooLargeError({
@@ -300,13 +268,14 @@ const baseLayer = Layer.effect(
             size: input.data.byteLength,
             max: MAX_WRITE_BYTES,
           })
-        const target = path.resolve(location.directory, input.path)
-        if (!FSUtil.contains(location.directory, target) && !FSUtil.contains(global.tmp, target))
+        if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
+        const target = envPath.resolve(location.directory, input.path)
+        if (!FSUtil.contains(location.directory, target, envPath) && !FSUtil.contains(global.tmp, target, envPath))
           return yield* new NotFoundError({ path: RelativePath.make(input.path) })
         // Check the nearest existing path before creating parents. This rejects
         // an in-root lexical path whose existing symlink component redirects
         // the eventual write outside both allowed roots.
-        if (!location.workspaceID) {
+        if (!location.workspaceID && environment.local) {
           const realTarget = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realTarget) && !FSUtil.contains(global.tmp, realTarget))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
@@ -315,16 +284,16 @@ const baseLayer = Layer.effect(
           // resolves only the nearest path that exists at that moment, so a
           // symlink planted (or a dangling symlink resolved) while the
           // parents are created can redirect the eventual write outside
-          // both allowed roots; writeWithDirs would follow it unchecked.
-          // Binding the check to the parents actually created closes that
-          // check-to-use window for the parent chain: on re-check failure
-          // no file has been written yet.
+          // both allowed roots; the environment write would follow it
+          // unchecked. Binding the check to the parents actually created
+          // closes that check-to-use window for the parent chain: on
+          // re-check failure no file has been written yet.
           yield* fs.ensureDir(path.dirname(target)).pipe(Effect.orDie)
           const realAfterParents = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realAfterParents) && !FSUtil.contains(global.tmp, realAfterParents))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
         }
-        yield* fs.writeWithDirs(target, input.data).pipe(Effect.orDie)
+        yield* environment.files.write(target, input.data).pipe(Effect.orDie)
         return Write.make({ path: AbsolutePath.make(target) })
       }),
     })
@@ -334,5 +303,5 @@ const baseLayer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer: baseLayer,
-  deps: [FSUtil.node, Location.node, FileSystemSearch.node, Global.node],
+  deps: [Environment.node, FSUtil.node, Location.node, FileSystemSearch.node, Global.node],
 })

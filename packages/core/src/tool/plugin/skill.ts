@@ -46,20 +46,22 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const skill = yield* skills.get(input.id)
+              const skill = yield* skills
+                .resolve(input.id)
+                .pipe(Effect.mapError((error) => unableToLoad(input.id, error)))
               if (!skill) return yield* unableToLoad(input.id)
               return yield* Effect.gen(function* () {
                 yield* permission.assert({
                   action: name,
-                  resources: [skill.id],
-                  save: [skill.id],
+                  ...(yield* skills.approval(skill.id)),
                   ...Permission.invocation(context),
                 })
                 const files = yield* skills.files(skill.id)
                 // Skills whose frontmatter sets `vars` render the invoking session's variables.
+                const instructions = yield* skills.instructions(skill.id)
                 const rendered = skill.vars
-                  ? { ...skill, content: yield* vars.expand(skill.content, context.sessionID) }
-                  : skill
+                  ? { ...skill, content: yield* vars.expand(instructions, context.sessionID) }
+                  : { ...skill, content: instructions }
                 const { directory, output: content } = yield* Skill.prepare(fs, rendered, files)
                 return {
                   output: { directory, content },

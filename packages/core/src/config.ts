@@ -4,7 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
-import { Context, Effect, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
+import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
 import { ephemeral } from "@opencode/schema/event"
 import { App } from "./app.js"
@@ -69,6 +69,7 @@ export function changedSections(previous: readonly Entry[], next: readonly Entry
 function documents(entries: readonly Entry[]) {
   return entries.filter((entry): entry is Document => entry.type === "document")
 }
+export type IntegrationResult = ConfigIntegration.IntegrationResult
 
 export interface Interface {
   /** Returns location config documents and discovery sources from lowest to highest priority. */
@@ -96,7 +97,7 @@ export interface Interface {
   readonly integration?: (
     integrationID: ConfigIntegration.Document["integrationID"],
     document: ConfigIntegration.Document | undefined,
-  ) => Effect.Effect<void>
+  ) => Effect.Effect<IntegrationResult>
 }
 
 export const Options = Schema.Struct({
@@ -153,7 +154,13 @@ export const testLayer = (
             const next = new Map(current)
             next.delete(integrationID)
             return document ? next.set(integrationID, document) : next
-          }),
+          }).pipe(
+            Effect.andThen(Ref.get(integrations)),
+            Effect.map((documents): IntegrationResult => {
+              const document = documents.get(integrationID)
+              return document ? { _tag: "Applied", document } : { _tag: "Cleared" }
+            }),
+          ),
       })
       return Context.empty().pipe(Context.add(Service, service), Context.add(Test, service))
     }),
@@ -243,13 +250,15 @@ export const layer = (options?: Options) =>
         // Logging out drops the saved remote config, so the source supplies nothing until a fresh fetch succeeds.
         if (!variables) return yield* wellknown.clearCached(entry.origin).pipe(Effect.as([]))
         // A failed refresh keeps the last resolved config so remote providers and allowlists do not disappear.
-        const configs = yield* wellknown.resolve(entry, variables).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("failed to load wellknown config", { source: entry.origin, error }).pipe(
-              Effect.andThen(wellknown.cached(entry.origin)),
+        const configs = yield* wellknown
+          .resolve(entry, variables)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("failed to load wellknown config", { source: entry.origin, error }).pipe(
+                Effect.andThen(wellknown.cached(entry.origin)),
+              ),
             ),
-          ),
-        )
+          )
         return yield* Effect.forEach(configs, (config) =>
           ConfigVariable.substitute({
             type: "virtual",
@@ -404,11 +413,7 @@ export const layer = (options?: Options) =>
         const lockdown = ManagedPolicy.statements(managedPolicies)
         const integrated = yield* Effect.forEach(integrations.values(), (document) =>
           supplies(lockdown, document.integrationID, document.connection).pipe(
-            Effect.map((allowed) =>
-              allowed
-                ? document
-                : new ConfigIntegration.Document({ ...document, info: new Info({ policies: document.info.policies }) }),
-            ),
+            Effect.map((allowed) => ConfigIntegration.result(document, allowed)),
           ),
         )
         const wellknownDocuments = yield* Effect.forEach(yield* loadWellknown(references).pipe(Effect.orDie), (entry) =>
@@ -428,7 +433,7 @@ export const layer = (options?: Options) =>
         )
         const below = [
           ...managedPolicies,
-          ...integrated,
+          ...integrated.map((result) => result.document),
           ...wellknownDocuments.flat(),
           ...globalSupplementary,
           ...explicit,
@@ -444,6 +449,7 @@ export const layer = (options?: Options) =>
           : undefined
         const effective = overlay ? { ...sources, project: [...sources.project, overlay] } : sources
         return {
+          integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
           configs: [
             ...below,
             ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
@@ -455,7 +461,7 @@ export const layer = (options?: Options) =>
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources } = yield* load(initial)
+      let { configs, isInput, sources, integrationResults } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -489,7 +495,7 @@ export const layer = (options?: Options) =>
         }
       })
 
-      const reload = Effect.fn("Config.reload")(
+      const reloadUnlocked = Effect.fn("Config.reload")(
         function* () {
           const next = yield* load(yield* ConfigDiscovery.discover(options))
           isInput = next.isInput
@@ -508,6 +514,10 @@ export const layer = (options?: Options) =>
             sections: unattributed ? [...sections, UNATTRIBUTED_SECTION] : sections,
           })
         },
+      )
+
+      const reload = Effect.fn("Config.reload.locked")(
+        () => reloadUnlocked(),
         (effect) => reloadLock.withPermit(effect),
       )
 
@@ -532,9 +542,34 @@ export const layer = (options?: Options) =>
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
+      const wellknownPolling = yield* FiberHandle.make<void, never>()
+      const wellknownLoop = Effect.gen(function* () {
+        while (wellknown.snapshot().length > 0) {
+          yield* Effect.sleep("10 minutes")
+          if (!wellknown.snapshot().length) return
+          yield* Effect.gen(function* () {
+            const changed = yield* wellknown
+              .refresh()
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("failed to refresh wellknown manifests", { error }).pipe(Effect.as(false)),
+                ),
+              )
+            if (!changed) yield* reload()
+          }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to refresh wellknown config", { cause })))
+        }
+      })
+      const syncWellknownPoll = Effect.suspend(() =>
+        wellknown.snapshot().length > 0
+          ? FiberHandle.run(wellknownPolling, wellknownLoop, { onlyIfMissing: true })
+          : FiberHandle.clear(wellknownPolling),
+      )
       yield* bus.subscribe(WellKnown.Event.Updated).pipe(
         Stream.runForEach(() =>
-          reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause }))),
+          reload().pipe(
+            Effect.catchCause((cause) => Effect.logError("failed to reload wellknown sources", { cause })),
+            Effect.andThen(syncWellknownPoll),
+          ),
         ),
         Effect.forkScoped({ startImmediately: true }),
       )
@@ -623,15 +658,32 @@ export const layer = (options?: Options) =>
           }),
         changes: () => Stream.fromPubSub(updates),
         update,
-        integration: Effect.fn("Config.integration")(function* (integrationID, document) {
-          if (isDeepStrictEqual(integrations.get(integrationID), document)) return
-          integrations.delete(integrationID)
-          if (document) integrations.set(integrationID, document)
-          yield* reload().pipe(
-            Effect.provide(context),
-            Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause })),
-          )
-        }),
+        integration: Effect.fn("Config.integration")(
+          function* (integrationID, document) {
+            if (!isDeepStrictEqual(integrations.get(integrationID), document)) {
+              const previous = integrations.get(integrationID)
+              integrations.delete(integrationID)
+              if (document) integrations.set(integrationID, document)
+              const failed = yield* reloadUnlocked().pipe(
+                Effect.provide(context),
+                Effect.as(false),
+                Effect.catchCause((cause) =>
+                  Effect.logError("failed to reload integration config", { integrationID, cause }).pipe(
+                    Effect.as(true),
+                  ),
+                ),
+              )
+              if (failed) {
+                integrations.delete(integrationID)
+                if (previous) integrations.set(integrationID, previous)
+                // Fail closed with a stripped policies-only document so a failed reload never registers denied providers.
+                return document ? ConfigIntegration.result(document, false) : { _tag: "Cleared" as const }
+              }
+            }
+            return integrationResults.get(integrationID) ?? { _tag: "Cleared" as const }
+          },
+          (effect) => reloadLock.withPermit(effect),
+        ),
       })
     }),
   )

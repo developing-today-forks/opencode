@@ -71,9 +71,14 @@ export interface CreateInput extends Schema.Schema.Type<typeof CreateInput> {}
 // Paging bounds live in the service (@opencode/core Shell, #2486): a page `limit` is
 // clamped to MAX_OUTPUT_PAGE_BYTES (1 MiB) so one request cannot allocate the whole
 // capture, and the capture itself is capped at MAX_OUTPUT_BYTES (10 MiB) per command.
+// Descriptions sit on the inner schema because the query string codec drops annotations on `optional` itself.
 export const OutputInput = Schema.Struct({
-  cursor: optional(NonNegativeInt),
-  limit: optional(NonNegativeInt),
+  cursor: optional(
+    NonNegativeInt.annotateKey({
+      description: "Byte offset to read from, such as the cursor of the previous page. Defaults to 0.",
+    }),
+  ),
+  limit: optional(NonNegativeInt.annotateKey({ description: "Maximum number of bytes to return. Defaults to 65536." })),
 })
 export interface OutputInput extends Schema.Schema.Type<typeof OutputInput> {}
 

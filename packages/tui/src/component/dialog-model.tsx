@@ -15,7 +15,7 @@ import { isWildcardSearch, matchesWildcardSearch } from "./model-search"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 
-export function DialogModel(props: { providerID?: string }) {
+export function DialogModel(props: { integrationID?: string }) {
   const local = useLocal()
   const dialog = useDialog()
   const newDesigns = useNewDesigns()
@@ -38,14 +38,16 @@ export function DialogModel(props: { providerID?: string }) {
 
   function connect() {
     dialog.replace(() => (
-      <DialogIntegration onConnected={(providerID) => dialog.replace(() => <DialogModel providerID={providerID} />)} />
+      <DialogIntegration
+        onConnected={(integrationID) => dialog.replace(() => <DialogModel integrationID={integrationID} />)}
+      />
     ))
   }
 
   return (
     <Show
-      when={newDesigns() && !connected() && !props.providerID}
-      fallback={<DialogConnectedModels providerID={props.providerID} onSelect={select} onConnect={connect} />}
+      when={newDesigns() && !connected() && !props.integrationID}
+      fallback={<DialogConnectedModels integrationID={props.integrationID} onSelect={select} onConnect={connect} />}
     >
       <DialogFreeModels onSelect={select} onConnect={connect} />
     </Show>
@@ -53,7 +55,8 @@ export function DialogModel(props: { providerID?: string }) {
 }
 
 function DialogConnectedModels(props: {
-  providerID?: string
+  // Lists only the models of this integration's providers, such as OpenCode's workspace and OpenCode Go.
+  integrationID?: string
   onSelect: (providerID: string, modelID: string) => void
   onConnect: () => void
 }) {
@@ -75,7 +78,7 @@ function DialogConnectedModels(props: {
   }
   // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
   const freeGroup = (model: ModelInfo) =>
-    newDesigns() && !props.providerID && model.providerID === "opencode" && isFreeModel(model)
+    newDesigns() && !props.integrationID && model.providerID === "opencode" && isFreeModel(model)
 
   const connected = useConnected()
   const providers = createMemo(
@@ -83,11 +86,79 @@ function DialogConnectedModels(props: {
   )
   const models = createMemo(() => data.location.model.list(location.ref) ?? [])
 
-  const showExtra = createMemo(() => connected() && !props.providerID)
+  const showExtra = createMemo(() => connected() && !props.integrationID)
+
+  // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
+  // rebuilding one per model on every key.
+  const modelOptions = createMemo(() =>
+    sortModelOptions(
+      models()
+        .filter((model) => model.status !== "deprecated")
+        .filter(
+          (model) =>
+            !props.integrationID ||
+            model.providerID === props.integrationID ||
+            providers().get(model.providerID)?.integrationID === props.integrationID,
+        )
+        // A model's faster and slower speeds are chosen with the speed selector.
+        .filter((model) => !local.model.isSpeed({ providerID: model.providerID, modelID: model.id }))
+        .map((model) => {
+          const provider = providers().get(model.providerID)
+          const value = { providerID: model.providerID, modelID: model.id }
+          const favorite = isFavorite(value)
+          return {
+            value,
+            providerID: model.providerID,
+            providerName: provider?.name ?? model.providerID,
+            title: model.name,
+            releaseDate: model.time.released,
+            description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
+            category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
+            footer: trailing(model, favorite),
+            // Search results name the provider inline. The trailing slot keeps the favorite marker instead of
+            // falling back to the provider name.
+            searchDescription: newDesigns() ? (provider?.name ?? model.providerID) : undefined,
+            searchFooter: newDesigns() ? (trailing(model, favorite) ?? "") : undefined,
+            free: isFreeModel(model),
+            onSelect() {
+              props.onSelect(model.providerID, model.id)
+            },
+          }
+        }),
+      connected(),
+    ),
+  )
 
   const options = createMemo(() => {
     const needle = query().trim()
-    const showSections = showExtra() && needle.length === 0
+    if (needle)
+      return prioritizeFavorites(
+        sortModelOptions(
+          fuzzysort
+            .go(needle, modelOptions(), { keys: ["title", "category"] })
+            .map((item) => item.obj)
+            // Hidden models (#230) surface in search only on an exact full-name
+            // match or a matching wildcard pattern.
+            .filter((option) => {
+              const model = models().find(
+                (item) => item.providerID === option.value.providerID && item.id === option.value.modelID,
+              )
+              if (!model?.hidden) return true
+              const search = needle.toLowerCase()
+              const values = [
+                model.name,
+                String(model.id),
+                `${model.providerID}/${model.id}`,
+                `${option.providerName}/${model.name}`,
+              ]
+              return values.map((value) => value.toLowerCase()).includes(search) || matchesWildcardSearch(needle, values)
+            }),
+          false,
+        ),
+        favoritePriority,
+      )
+
+    const showSections = showExtra()
     const favorites = connected() ? (newDesigns() ? favoritesAtOpen : local.model.favorite()) : []
     const recents = local.model.recent()
 
@@ -122,101 +193,42 @@ function DialogConnectedModels(props: {
       "Recent",
     )
 
-    const modelOptions = sortModelOptions(
-      models()
-        .filter((model) => model.status !== "deprecated")
-        .filter((model) => (props.providerID ? model.providerID === props.providerID : true))
-        // Hidden models (#230) are absent from the picker unless the search is
-        // the model's exact full name or a matching wildcard pattern;
-        // favorites/recents above are explicit user choices and keep working.
-        .filter((model) => {
-          if (!model.hidden) return true
-          const search = needle.toLowerCase()
-          if (!search) return false
-          const provider = providers().get(model.providerID)
-          const values = [
-            model.name,
-            String(model.id),
-            `${model.providerID}/${model.id}`,
-            `${provider?.name ?? model.providerID}/${model.name}`,
-          ]
-          return values.map((value) => value.toLowerCase()).includes(search) || matchesWildcardSearch(needle, values)
-        })
-        .map((model) => {
-          const provider = providers().get(model.providerID)
-          const value = { providerID: model.providerID, modelID: model.id }
-          const favorite = isFavorite(value)
-          return {
-            value,
-            providerID: model.providerID,
-            providerName: provider?.name ?? model.providerID,
-            // The full reference is a fuzzy key too (#230): an exact-name search
-            // for a hidden model (`provider/model`) must survive this stage,
-            // not just the hidden filter above.
-            reference: `${model.providerID}/${model.id}`,
-            qualifiedName: `${provider?.name ?? model.providerID}/${model.name}`,
-            title: model.name,
-            releaseDate: model.time.released,
-            description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
-            category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
-            footer: trailing(model, favorite),
-            free: isFreeModel(model),
-            onSelect() {
-              props.onSelect(model.providerID, model.id)
-            },
-          }
-        })
-        .filter((option) => {
-          if (!showSections) return true
-          if (
-            favorites.some(
-              (item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID,
-            )
-          )
-            return false
-          if (
-            recents.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID)
-          )
-            return false
-          return true
-        }),
-      connected(),
-    )
+    const listed = modelOptions()
+      // Hidden models (#230) stay out of the sections; favorites/recents above are
+      // explicit user choices and keep working, and an exact-name or wildcard
+      // search still finds a hidden model in the search results.
+      .filter(
+        (option) =>
+          !models().find((item) => item.providerID === option.value.providerID && item.id === option.value.modelID)
+            ?.hidden,
+      )
+      .filter((option) => {
+        if (!showSections) return true
+        if (
+          favorites.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID)
+        )
+          return false
+        if (recents.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID))
+          return false
+        return true
+      })
 
-    if (needle) {
-      // Wildcard searches (#230) match with the shared glob rule instead of
-      // fuzzysort, so app and TUI pickers return the same results.
-      const matched = isWildcardSearch(needle)
-        ? modelOptions.filter((option) =>
-            matchesWildcardSearch(needle, [option.title, option.reference, option.qualifiedName]),
-          )
-        : fuzzysort
-            .go(needle, modelOptions, { keys: ["title", "category", "reference", "qualifiedName"] })
-            .map((item) => item.obj)
-      const results = prioritizeFavorites(sortModelOptions(matched, false), favoritePriority)
-      // Search results name the provider inline. Without a category, the trailing slot keeps the favorite marker
-      // instead of falling back to the provider name.
-      if (!newDesigns()) return results
-      return results.map((option) => ({ ...option, description: option.providerName, category: undefined }))
-    }
-
-    if (!connected()) return prioritizeFavorites(modelOptions, favoritePriority)
+    if (!connected()) return prioritizeFavorites(listed, favoritePriority)
 
     return [
       ...favoriteOptions,
       ...recentOptions,
-      ...modelOptions.filter((option) => option.category !== "Free"),
-      ...modelOptions.filter((option) => option.category === "Free"),
+      ...listed.filter((option) => option.category !== "Free"),
+      ...listed.filter((option) => option.category === "Free"),
     ]
   })
 
-  const provider = createMemo(() => (props.providerID ? providers().get(props.providerID) : undefined))
-
-  const title = createMemo(() => {
-    const value = provider()
-    if (!value) return "Select model"
-    return value.name
-  })
+  const title = createMemo(
+    () =>
+      (props.integrationID &&
+        data.location.integration.list(location.ref)?.find((item) => item.id === props.integrationID)?.name) ||
+      "Select model",
+  )
 
   return (
     <DialogSelect<ReturnType<typeof options>[number]["value"]>
@@ -248,7 +260,7 @@ function DialogConnectedModels(props: {
       flat={true}
       skipFilter={true}
       title={title()}
-      current={local.model.current()}
+      current={local.model.standard()}
     />
   )
 }
