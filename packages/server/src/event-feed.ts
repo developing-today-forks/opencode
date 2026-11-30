@@ -146,19 +146,6 @@ export const make = Effect.fn("EventFeed.make")(function* (
     retain({ seq, type: event.type, frame: encoded })
     for (const [subscriber, types] of subscribers) {
       if (types && !types.has(event.type)) continue
-      encoded ??= yield* Effect.try({
-        try: () => render(event),
-        catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.logError("Failed to encode public event", {
-            eventID: error.eventID,
-            eventType: error.eventType,
-            cause: error.cause,
-          }).pipe(Effect.andThen(fail(error)), Effect.as(undefined)),
-        ),
-      )
-      if (encoded === undefined) return
       offer(subscriber, encoded)
     }
   })
