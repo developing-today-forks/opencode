@@ -26,6 +26,7 @@ import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makeMediaGet } from "./media"
 import { makeRouteAttribution } from "./route-attribution"
+import { makeSessionActivity } from "./session-activity"
 import { makePush } from "./push"
 import { makePtyOutbox, runPtySocket, withPtySocketTracked, type Outbound } from "./pty-socket"
 import { makeSpace } from "./space"
@@ -44,6 +45,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machine = yield* makeMachine
     const machineLink = yield* makeMachineLink
     const routeAttribution = yield* makeRouteAttribution
+    const sessionActivity = yield* makeSessionActivity
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -51,6 +53,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
       .handleRaw("blob.get", (ctx) => blobGet(ctx.params.id, ctx.request))
       .handle("route.attribution", (ctx) => routeAttribution(ctx.query))
+      .handle("session.activity", (ctx) => sessionActivity(ctx.query))
       .handleRaw("browser.tunnel", (ctx) => browserTunnel(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id))
