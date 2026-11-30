@@ -40,6 +40,18 @@ export * as ModelRouteGranularity from "./model-route-granularity.js"
  * network-forgiven failures (a local outage, not a door verdict). Successes
  * always feed it: they are the only source of counterexamples.
  *
+ * Forgiveness can land after the fact (#2962): a network failure is observed
+ * when it happens, because the forgiveness sweep only learns the failures
+ * were a local outage once enough unrelated providers have failed together
+ * — by then the earlier failures already fed the learner. The sweep
+ * therefore retracts every observation it forgives (see retract below), so
+ * a forgiven failure's evidence is removed from the open window it landed
+ * in and can never count toward a promotion. Retraction is exact for open
+ * windows, which is where forgiven failures always sit: the sweep judges
+ * failures inside the network window (30 s by default), far inside the
+ * learner's 15-minute window gap, so a forgiven failure's window has not
+ * closed — and earned no concordant count — yet.
+ *
  * Credentials stay separate (point 5): the learner's keys name no credential,
  * and its widening applies to the target's own traffic scope only — a
  * credential's traffic bench is never widened by another credential's
@@ -66,14 +78,26 @@ export interface AttemptObservation {
 
 /** The route_attempt row shape, as recorded by ModelRouteLog: the bulk entry
  * point consumes history in exactly the columns the table already keeps
- * (provider, model, variant, outcome, start time — no new instrumentation). */
+ * (provider, model, variant, outcome, start time — no new instrumentation).
+ * Rows recorded with a failure class carry it in `failure_class`; the bulk
+ * feed excludes the classes that never feed the learner (below), which the
+ * outcome string alone cannot tell apart from door evidence (#2962). Rows
+ * without the field keep the historical outcome-only behaviour. */
 export interface AttemptRow {
   readonly provider_id: string
   readonly model_id: string
   readonly variant?: string | null
   readonly outcome: string
   readonly time_started: number
+  readonly failure_class?: string | null
 }
+
+/** Failure classes that never feed the learner, by the module's own rule
+ * above: quota and plan-wall failures (model-granular by seed class, so
+ * their concordance is by construction), infra failures (the request never
+ * reached a provider), and network-forgiven failures (a local outage, not a
+ * door verdict). */
+const EXCLUDED_FAILURE_CLASSES = new Set(["quota", "plan-wall", "infra", "network", "network-forgiven"])
 
 /** One key's learned granularity, as the operator surface reports it. */
 export interface GranularityState {
@@ -96,7 +120,10 @@ export interface GranularityState {
 
 interface Window {
   lastAt: number
-  failed: Set<string>
+  /** Members that failed in this window, with their observation counts —
+   * counted, not a plain set, so retract can remove exactly one forgiven
+   * observation without erasing a member's unforgiven failures (#2962). */
+  failed: Map<string, number>
   succeeded: Set<string>
 }
 
@@ -160,13 +187,13 @@ const observeInto = (
   if (!state.window) {
     // A success with no failure window open is no evidence either way: no
     // coarser claim stands over it, so it can neither build nor break one.
-    if (!success) state.window = { lastAt: at, failed: new Set([member]), succeeded: new Set() }
+    if (!success) state.window = { lastAt: at, failed: new Map([[member, 1]]), succeeded: new Set() }
     return
   }
   const window = state.window
   window.lastAt = at
   if (!success) {
-    window.failed.add(member)
+    window.failed.set(member, (window.failed.get(member) ?? 0) + 1)
     return
   }
   if (window.failed.has(member)) {
@@ -218,10 +245,12 @@ export const observe = (input: AttemptObservation) => {
 /** Bulk-feeds recorded route_attempt rows, oldest first. Only outcomes that
  * are evidence about the door count: `success`, plus `failure` and `timeout`
  * as failures. `interrupted`, `hedged-out` and `resolution-failure` rows say
- * nothing about the target and are skipped. */
+ * nothing about the target and are skipped, as are rows whose recorded
+ * failure class is one that never feeds the learner (#2962). */
 export const observeAttemptRows = (rows: readonly AttemptRow[]) => {
   for (const row of [...rows].sort((a, b) => a.time_started - b.time_started)) {
     if (row.outcome !== "success" && row.outcome !== "failure" && row.outcome !== "timeout") continue
+    if (row.outcome !== "success" && row.failure_class && EXCLUDED_FAILURE_CLASSES.has(row.failure_class)) continue
     observe({
       providerID: row.provider_id,
       modelID: row.model_id,
@@ -230,6 +259,36 @@ export const observeAttemptRows = (rows: readonly AttemptRow[]) => {
       at: row.time_started,
     })
   }
+}
+
+const retractFrom = (state: ScopeState | undefined, member: string) => {
+  if (!state) return
+  if (state.evidence > 0) state.evidence--
+  const window = state.window
+  if (!window) return
+  const count = window.failed.get(member)
+  if (count === undefined) return
+  if (count <= 1) window.failed.delete(member)
+  else window.failed.set(member, count - 1)
+  // A window emptied by retraction never happened: drop it so its silence
+  // cannot be judged concordant or discordant by a later observation.
+  if (window.failed.size === 0 && window.succeeded.size === 0) state.window = undefined
+}
+
+/** Retracts one failure observation previously fed via observe — the
+ * network-forgiveness sweep's undo (#2962). The observation is removed from
+ * the open window it landed in at both scopes, so it cannot count toward a
+ * concordant window or a promotion. Successes are never retracted (they are
+ * counterexamples, and forgiveness never applies to them), and a failure
+ * whose window already closed is not un-judged: the sweep always fires
+ * inside the network window, long before the learner's window gap can close
+ * a forgiven failure's window, so that case does not arise from the live
+ * path. Retracting an observation that was never fed is a no-op beyond the
+ * evidence count of a key that holds it in an open window. */
+export const retract = (input: AttemptObservation) => {
+  if (input.success) return
+  retractFrom(models.get(`${input.providerID}/${input.modelID}`), input.variant ?? "default")
+  retractFrom(providers.get(input.providerID), input.modelID)
 }
 
 /** The granularity a (provider, model)'s failures are currently believed to
