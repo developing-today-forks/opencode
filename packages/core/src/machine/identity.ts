@@ -11,6 +11,7 @@ import { KV } from "../kv.js"
 const FILE = path.join("machine", "home-key")
 const KV_KEY = "machine.home-key"
 const SEED_BYTES = 32
+const generateSeed = () => new Uint8Array(crypto.randomBytes(SEED_BYTES))
 const KEY_BYTES = 32
 const SIGNATURE_BYTES = 64
 // PKCS8 and SPKI DER wrap an Ed25519 key with a fixed prefix each, so the file itself stays a raw 32-byte seed.

@@ -17,7 +17,6 @@ const MAX_SCAN_CHUNK = 4 * 1024 * 1024
 const TAIL_LINES = 100
 const MAX_LINE_LENGTH = 2_000
 // Enough UTF-8 bytes for the clamped prefix, including a BOM and a partial code point at the end.
-const LINE_BYTES = 4 * (MAX_LINE_LENGTH + 1)
 const MAX_LINE_SUFFIX = `... (line truncated to ${MAX_LINE_LENGTH} chars)`
 export const EXCERPT_CHARS = 2_000
 // Enough UTF-8 bytes for the excerpt, including a BOM and a partial code point at the end.

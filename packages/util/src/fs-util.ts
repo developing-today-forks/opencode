@@ -1,4 +1,4 @@
-import path, { dirname, isAbsolute, join, parse, relative, sep, type PlatformPath } from "path"
+import path, { dirname, isAbsolute, join, parse, type PlatformPath } from "path"
 import { realpathSync } from "fs"
 import { lookup } from "mime-types"
 import { randomBytes } from "crypto"
