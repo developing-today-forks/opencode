@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { cdpPageFetch, connectWs, isSessionExpiredStatus } from "../src/quota/cdp.js"
+import { cdpPageFetch, connectWs, isLoginLandingUrl, isSessionExpiredStatus } from "../src/quota/cdp.js"
 import type { QuotaContext } from "../src/quota/types.js"
 
 const quotaCtx = (overrides: Partial<QuotaContext>): QuotaContext => ({
@@ -145,6 +145,26 @@ const startFakeCdp = (mode: FakeMode, locationSuffix = "") => {
     stop: () => server.stop(true),
   }
 }
+
+describe("CDP login-landing URL classification (code#10630)", () => {
+  test("login and auth path segments are login landings", () => {
+    expect(isLoginLandingUrl("https://v2.auth.mistral.ai/login")).toBe(true)
+    expect(isLoginLandingUrl("https://admin.example/login?next=%2Fapi%2Fquota")).toBe(true)
+    expect(isLoginLandingUrl("https://admin.example/auth/sign-in")).toBe(true)
+  })
+
+  test("resource names, query values, and plain pages are not login landings", () => {
+    expect(isLoginLandingUrl("https://admin.example/api/login-history")).toBe(false)
+    expect(isLoginLandingUrl("https://admin.example/api/quota?next=login&scope=auth")).toBe(false)
+    expect(isLoginLandingUrl("https://admin.example/api/quota")).toBe(false)
+    expect(isLoginLandingUrl("https://auth.example/api/quota")).toBe(false)
+  })
+
+  test("empty and non-parseable URLs are not login landings and never throw", () => {
+    expect(isLoginLandingUrl("")).toBe(false)
+    expect(isLoginLandingUrl("not a url")).toBe(false)
+  })
+})
 
 describe("cdp websocket request bounds (#1803)", () => {
   test("a request that gets no reply rejects within the bound", async () => {

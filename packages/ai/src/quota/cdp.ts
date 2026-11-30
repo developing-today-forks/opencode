@@ -329,19 +329,25 @@ export const cdpPageFetch = async (
   }
 }
 
-/** Whether an HTTP outcome from a console read is the session-expired class. */
-export const isSessionExpiredStatus = (result: CdpFetchResult): boolean => {
-  if (result.status === 401 || result.status === 403) return true
-  if (!result.url) return false
-  // Redirects to login pages land on an exact auth/login path segment.
-  // Resource names (for example, `login-history`) and query values are not pages.
+/**
+ * Whether a URL is a login landing: redirects to login pages land on an
+ * exact auth/login path segment. Resource names (for example,
+ * `login-history`) and query values are not pages. A URL that does not
+ * parse names no login page.
+ */
+export const isLoginLandingUrl = (url: string): boolean => {
+  if (!url) return false
   try {
-    return new URL(result.url).pathname
+    return new URL(url).pathname
       .split("/")
       .some((segment) => segment.toLowerCase() === "auth" || segment.toLowerCase() === "login")
   } catch {
-    // A final URL that does not parse names no login page; the HTTP status
-    // (already checked above) is the only signal available.
     return false
   }
+}
+
+/** Whether an HTTP outcome from a console read is the session-expired class. */
+export const isSessionExpiredStatus = (result: CdpFetchResult): boolean => {
+  if (result.status === 401 || result.status === 403) return true
+  return isLoginLandingUrl(result.url)
 }
