@@ -664,7 +664,19 @@ const recover = (target: Model.Ref, state: HealthState, now: number, credentialI
 const NETWORK_WINDOW_MS = 30_000
 const NETWORK_PROVIDERS = 3
 const PROVIDER_MODELS = 2
-const recentFailures: Array<{ readonly provider: string; readonly target: string; readonly time: number }> = []
+const recentFailures: Array<{
+  readonly provider: string
+  readonly target: string
+  readonly time: number
+  /** The learner observation this failure fed, when it fell through to the
+   * granularity learner (non-wall traffic scope): the forgiveness sweep
+   * retracts exactly this observation for every failure it forgives
+   * (#2962). `learned` is set at the observe site and cleared by the sweep,
+   * so retraction happens at most once per observation. */
+  readonly modelID: string
+  readonly variant?: string
+  learned?: boolean
+}> = []
 
 /** The network-failure history retained: the widest network window any registered
  * Location evaluates with (the union-retention rule of retainedOutcomeWindow, #1423);
@@ -2317,12 +2329,10 @@ export const failed = (
     : credentialID
       ? trafficCredentialKey(target, credentialID, variant)
       : trafficKey(target, variant)
-  if (hint?.network)
-    recentFailures.push({
-      provider: target.providerID,
-      target: benchKey,
-      time: now,
-    })
+  const ledgerEntry = hint?.network
+    ? { provider: target.providerID, target: benchKey, time: now, modelID: target.id, variant }
+    : undefined
+  if (ledgerEntry) recentFailures.push(ledgerEntry)
   while (recentFailures.length > 200 || (recentFailures[0] && now - recentFailures[0].time > retainedNetworkWindowMs()))
     recentFailures.shift()
   if (hint?.network && networkSuspect(now, location)) {
@@ -2350,6 +2360,21 @@ export const failed = (
         }
         prior.consecutiveFailures = 0
         prior.consecutiveRateLimits = 0
+      }
+      // The learner heard the earlier failures before anyone knew they were
+      // a local outage: forgiveness retracts their observations too, so a
+      // forgiven failure can never count toward a granularity promotion
+      // (#2962). This failure's own entry is skipped — the sweep returns
+      // before its observation could happen, so there is nothing to retract.
+      if (failure.learned) {
+        ModelRouteGranularity.retract({
+          providerID: failure.provider,
+          modelID: failure.modelID,
+          variant: failure.variant,
+          success: false,
+          at: failure.time,
+        })
+        failure.learned = false
       }
     }
     // The forgiveness above clears the states it can name; a probe scope of this pick it
@@ -2381,7 +2406,9 @@ export const failed = (
   // (code#10367 point 3): quota and plan-wall failures bench at model scope
   // by class, so their concordance is by construction, not evidence; the
   // network-forgiven and infra paths returned above never reached a door.
-  if (!wallScope)
+  // A network failure heard here is marked on its ledger entry: if a later
+  // sweep forgives it, the sweep retracts this observation (#2962).
+  if (!wallScope) {
     ModelRouteGranularity.observe({
       providerID: target.providerID,
       modelID: target.id,
@@ -2389,6 +2416,8 @@ export const failed = (
       success: false,
       at: now,
     })
+    if (ledgerEntry) ledgerEntry.learned = true
+  }
   // A terminal auth refusal is provider-scope evidence: the auth bench above holds the
   // leg that served it, but a provider whose every leg is refused keeps being dealt
   // anew (#2519). Count the refusals across the provider's legs; at the limit the
