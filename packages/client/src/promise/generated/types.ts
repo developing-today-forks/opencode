@@ -512,6 +512,16 @@ export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server
 
 export type MachineReach = { type: "url"; url: string }
 
+export type RouteAttemptAttributionSelection = { mode: string; reason: string }
+
+export type RouteAttemptAttributionFailover = {
+  providerID: string
+  modelID: string
+  variant: string | null
+  errorTag: string | null
+  errorMessage: string | null
+}
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -1455,6 +1465,16 @@ export type MachineInvite = {
   join: string
   expires: number
   reach: Array<MachineReach | { type: "iroh" }>
+}
+
+export type RouteAttemptMessageAttribution = {
+  messageID: string
+  providerID: string
+  modelID: string
+  variant: string | null
+  routeID: string | null
+  selection: RouteAttemptAttributionSelection | null
+  failover: RouteAttemptAttributionFailover | null
 }
 
 export type PushDeviceSettings = { default: PushLevel }
@@ -6211,6 +6231,10 @@ export type ExperimentalMachineAddOutput = { data: MachineInvite }["data"]
 export type ExperimentalMachineRemoveInput = { readonly name: string }
 
 export type ExperimentalMachineRemoveOutput = void
+
+export type ExperimentalRouteAttributionInput = { readonly session: string }
+
+export type ExperimentalRouteAttributionOutput = { data: Array<RouteAttemptMessageAttribution> }["data"]
 
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 

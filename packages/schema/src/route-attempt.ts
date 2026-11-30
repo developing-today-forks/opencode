@@ -116,6 +116,40 @@ export const Decision = Schema.Struct({
 }).annotate({ identifier: "RouteAttempt.Decision" })
 export type Decision = typeof Decision.Type
 
+/** The selection that picked a message's answering target, as the attribution read serves it
+ * (#2961): the route_decision row in force when the answering attempt started. */
+export const AttributionSelection = Schema.Struct({
+  mode: Schema.String,
+  reason: Schema.String,
+}).annotate({ identifier: "RouteAttempt.AttributionSelection" })
+export type AttributionSelection = typeof AttributionSelection.Type
+
+/** The earlier attempt a message failed over from, as the attribution read serves it (#2961). */
+export const AttributionFailover = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+  variant: Schema.NullOr(Schema.String),
+  errorTag: Schema.NullOr(Schema.String),
+  errorMessage: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "RouteAttempt.AttributionFailover" })
+export type AttributionFailover = typeof AttributionFailover.Type
+
+/** One assistant message's model attribution (#2961): which target answered it, the selection
+ * that picked that target, and the earlier attempt it failed over from. Unlike the windowed
+ * reads above, nulls are served as null, not absent: "no route", "no selection" and "no
+ * failover" are the reader's own contract values, and parity with the direct-SQL reader
+ * (OpenChamber's message-model-attribution) is judged on them. */
+export const MessageAttribution = Schema.Struct({
+  messageID: Schema.String,
+  providerID: Schema.String,
+  modelID: Schema.String,
+  variant: Schema.NullOr(Schema.String),
+  routeID: Schema.NullOr(Schema.String),
+  selection: Schema.NullOr(AttributionSelection),
+  failover: Schema.NullOr(AttributionFailover),
+}).annotate({ identifier: "RouteAttempt.MessageAttribution" })
+export type MessageAttribution = typeof MessageAttribution.Type
+
 /** The aggregate view over a window: per-target totals and latency, hedge outcomes, redacted
  * error groups, and coverage. */
 export const Stats = Schema.Struct({

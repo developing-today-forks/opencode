@@ -319,6 +319,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
+  ExperimentalRouteAttributionInput,
+  ExperimentalRouteAttributionOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -2131,6 +2133,15 @@ const EndpointExperimentalMachineRemove =
       raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
+const EndpointExperimentalRouteAttribution =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalRouteAttributionInput) =>
+    preserveEffect<ExperimentalRouteAttributionOutput>()(
+      raw["route.attribution"]({ query: { session: input["session"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalPushGet = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalPushGetOutput>()(
     raw["push.get"]({}).pipe(
@@ -2289,6 +2300,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
   },
+  route: { attribution: EndpointExperimentalRouteAttribution(raw) },
   push: {
     get: EndpointExperimentalPushGet(raw),
     device: {

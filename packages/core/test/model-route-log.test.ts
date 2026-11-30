@@ -2243,3 +2243,220 @@ describe("attempts cursor pagination (#2795)", () => {
     }),
   )
 })
+
+describe("per-message attribution (#2961)", () => {
+  // The oracle is OpenChamber's message-model-attribution reader: the same seeded rows must
+  // attribute identically here, since this read replaces that reader's direct opencode.db join.
+  const seed = (db: Database.Interface["db"], rows: ModelRouteLog.Attempt[], decisions: ModelRouteLog.Decision[]) =>
+    Effect.gen(function* () {
+      if (rows.length) yield* db.insert(RouteAttemptTable).values(rows).run()
+      if (decisions.length) yield* db.insert(RouteDecisionTable).values(decisions).run()
+    })
+
+  const decision = (overrides: Partial<ModelRouteLog.Decision>): ModelRouteLog.Decision => ({
+    time: 1_000,
+    session_id: "ses_1",
+    route_id: "fast-strong",
+    selection: "round-robin",
+    candidates: ["github-copilot/gpt-6-luna"],
+    reason: "drawn",
+    ...overrides,
+  })
+
+  it.live("attributes a plain success to its route and the selection in force when it started", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* seed(
+        db,
+        [
+          attempt({
+            time_started: 1_010,
+            time_ended: 1_200,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "github-copilot",
+            variant: "low",
+          }),
+        ],
+        [decision({}), decision({ time: 1_050, selection: "sticky", reason: "sticky" })],
+      )
+
+      // The 1_050 decision postdates the attempt's start, so the 1_000 selection stands.
+      expect(yield* ModelRouteLog.sessionAttribution(db, "ses_1")).toEqual([
+        {
+          messageID: "m1",
+          providerID: "github-copilot",
+          modelID: "gpt-6-luna",
+          variant: "low",
+          routeID: "fast-strong",
+          selection: { mode: "round-robin", reason: "drawn" },
+          failover: null,
+        },
+      ])
+    }),
+  )
+
+  it.live("reports a failover from the earlier failing attempt on a different target", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* seed(
+        db,
+        [
+          attempt({
+            time_started: 1_010,
+            time_ended: 1_050,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "openai",
+            outcome: "failure",
+            output_started: false,
+            error_tag: "Timeout",
+            error_message: "first-token timeout",
+          }),
+          attempt({
+            time_started: 1_060,
+            time_ended: 1_300,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "github-copilot",
+          }),
+        ],
+        [decision({ selection: "ordered", reason: "ordered" })],
+      )
+
+      expect(yield* ModelRouteLog.sessionAttribution(db, "ses_1")).toEqual([
+        {
+          messageID: "m1",
+          providerID: "github-copilot",
+          modelID: "gpt-6-luna",
+          variant: null,
+          routeID: "fast-strong",
+          selection: { mode: "ordered", reason: "ordered" },
+          failover: {
+            providerID: "openai",
+            modelID: "gpt-6-luna",
+            variant: null,
+            errorTag: "Timeout",
+            errorMessage: "first-token timeout",
+          },
+        },
+      ])
+    }),
+  )
+
+  it.live("does not mistake a hedge loser for a failover, and an unrouted message has no route or selection", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* seed(
+        db,
+        [
+          attempt({
+            time_started: 1_000,
+            time_ended: 1_090,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "openai",
+            outcome: "hedged-out",
+            output_started: false,
+          }),
+          attempt({
+            time_started: 1_000,
+            time_ended: 1_100,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "anthropic",
+            model_id: "claude-sonnet-5.5",
+          }),
+          attempt({
+            time_started: 1_000,
+            time_ended: 1_100,
+            session_id: "ses_1",
+            assistant_message_id: "m2",
+            route_id: "",
+            provider_id: "anthropic",
+            model_id: "claude-sonnet-5.5",
+            variant: "high",
+          }),
+          // Another session's message, and a row with no message at all: both absent.
+          attempt({
+            time_started: 1_000,
+            time_ended: 1_100,
+            session_id: "ses_2",
+            assistant_message_id: "m3",
+            route_id: "",
+          }),
+          attempt({ time_started: 1_000, time_ended: 1_100, session_id: "ses_1", route_id: "" }),
+        ],
+        [],
+      )
+
+      expect(yield* ModelRouteLog.sessionAttribution(db, "ses_1")).toEqual([
+        {
+          messageID: "m1",
+          providerID: "anthropic",
+          modelID: "claude-sonnet-5.5",
+          variant: null,
+          routeID: "fast-strong",
+          selection: null,
+          failover: null,
+        },
+        {
+          messageID: "m2",
+          providerID: "anthropic",
+          modelID: "claude-sonnet-5.5",
+          variant: "high",
+          routeID: null,
+          selection: null,
+          failover: null,
+        },
+      ])
+    }),
+  )
+
+  it.live("attributes a message with no success to its last attempt", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* seed(
+        db,
+        [
+          attempt({
+            time_started: 1_010,
+            time_ended: 1_050,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "openai",
+            outcome: "failure",
+            output_started: false,
+            error_tag: "QuotaExceeded",
+            error_message: "quota",
+          }),
+          attempt({
+            time_started: 1_060,
+            time_ended: 1_300,
+            session_id: "ses_1",
+            assistant_message_id: "m1",
+            route_id: "fast-strong",
+            provider_id: "github-copilot",
+            outcome: "timeout",
+            output_started: false,
+          }),
+        ],
+        [],
+      )
+
+      const messages = yield* ModelRouteLog.sessionAttribution(db, "ses_1")
+      expect(messages).toHaveLength(1)
+      expect(messages[0]).toMatchObject({
+        messageID: "m1",
+        providerID: "github-copilot",
+        failover: { providerID: "openai", errorTag: "QuotaExceeded" },
+      })
+    }),
+  )
+})

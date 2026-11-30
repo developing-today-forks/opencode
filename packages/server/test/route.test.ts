@@ -508,3 +508,96 @@ it.live("serves the route-attempt rollup over HTTP and refuses an unknown dimens
     expect(badBucket.status).toBe(400)
   }),
 )
+
+it.live("serves per-message route attribution over HTTP in parity with the core query (#2961)", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-route-attribution-")))
+    const server = yield* serveRoutes(
+      {
+        app: { version: "test-version" },
+        database: { path: path.join(tmp.path, "opencode.db") },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      [Global.node.replace(tempGlobalLayer)],
+    )
+    const db = Context.get(server.context, Database.Service).db
+
+    const attempts: ModelRouteLog.Attempt[] = [
+      {
+        time_started: 1_010,
+        time_ended: 1_050,
+        session_id: "ses_1",
+        assistant_message_id: "m1",
+        route_id: "fast-strong",
+        provider_id: "openai",
+        model_id: "gpt-6-luna",
+        outcome: "failure",
+        output_started: false,
+        error_tag: "Timeout",
+        error_message: "first-token timeout",
+        credential_id: "cred_secret",
+        error_body: "provider body that must never be served",
+      },
+      {
+        time_started: 1_060,
+        time_ended: 1_300,
+        session_id: "ses_1",
+        assistant_message_id: "m1",
+        route_id: "fast-strong",
+        provider_id: "github-copilot",
+        model_id: "gpt-6-luna",
+        outcome: "success",
+        output_started: true,
+      },
+    ]
+    for (const row of attempts) yield* db.insert(RouteAttemptTable).values(row).run()
+    yield* db
+      .insert(RouteDecisionTable)
+      .values({
+        time: 1_000,
+        session_id: "ses_1",
+        route_id: "fast-strong",
+        selection: "round-robin",
+        candidates: ["github-copilot/gpt-6-luna"],
+        chosen: "github-copilot/gpt-6-luna",
+        reason: "drawn",
+      })
+      .run()
+
+    const get = (route: string) =>
+      Effect.promise(() => server.fetch(`http://opencode.local${route}`)).pipe(
+        Effect.flatMap((response) =>
+          Effect.promise(async () => ({ status: response.status, text: await response.text() })),
+        ),
+      )
+
+    const response = yield* get("/api/experimental/route/attribution?session=ses_1")
+    expect(response.status).toBe(200)
+    const body = JSON.parse(response.text) as unknown
+    // Parity oracle: the wire answer is exactly the core query's answer for the same ledger.
+    expect(body).toEqual({ data: yield* ModelRouteLog.sessionAttribution(db, "ses_1") })
+    expect(body).toEqual({
+      data: [
+        {
+          messageID: "m1",
+          providerID: "github-copilot",
+          modelID: "gpt-6-luna",
+          variant: null,
+          routeID: "fast-strong",
+          selection: { mode: "round-robin", reason: "drawn" },
+          failover: {
+            providerID: "openai",
+            modelID: "gpt-6-luna",
+            variant: null,
+            errorTag: "Timeout",
+            errorMessage: "first-token timeout",
+          },
+        },
+      ],
+    })
+
+    const missing = yield* get("/api/experimental/route/attribution")
+    expect(missing.status).toBe(400)
+  }),
+)
