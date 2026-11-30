@@ -3,6 +3,7 @@ import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
 import { SessionStats } from "@opencode/schema/session-stats"
+import { SessionActivity } from "@opencode/schema/session-activity"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
 import { InstructionEntry } from "@opencode/schema/instruction-entry"
@@ -205,6 +206,27 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "experimental.session.stats",
           summary: "Get session statistics",
           description: "Aggregate local session activity, usage, and tool reliability for a time range.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.activity", "/api/experimental/session/activity", {
+        query: Schema.Struct({
+          since: Schema.NumberFromString.annotateKey({
+            description: "Start of the window in Unix milliseconds, inclusive.",
+          }),
+          until: Schema.NumberFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "End of the window in Unix milliseconds, exclusive, for the tool/skill/shell aggregates. Session and user-turn counts are unbounded above, as in the aggregator's own queries. Defaults to no upper bound.",
+          }),
+        }),
+        success: Schema.Struct({ data: SessionActivity.Info }),
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.activity",
+          summary: "Get session activity aggregates",
+          description:
+            "Session/tool activity aggregates over a time window (#2967): tool-call counts by name, skill-call counts by skill, the raw shell commands that mention fleet, session totals split by root/sub, and the user-turn count — computed by the server from its own session_message and session_v2 tables with the same queries the pm-stack aggregator runs today by opening opencode.db directly (developing-today/code#17163). This is the server-owned surface that replaces that direct read; session.stats does not serve the per-skill breakdown or the fleet shell commands. No message content beyond tool names and fleet-mentioning shell command strings is served. Experimental: may change without compatibility guarantees.",
         }),
       ),
     )

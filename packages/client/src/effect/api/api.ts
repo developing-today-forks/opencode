@@ -590,6 +590,18 @@ export type ExperimentalSessionStatsOperation<E = never> = (
   input?: ExperimentalSessionStatsInput,
 ) => Effect.Effect<ExperimentalSessionStatsOutput, E>
 
+export type ExperimentalSessionActivityInput = { readonly since: number; readonly until?: number | undefined }
+export type ExperimentalSessionActivityOutput = {
+  readonly tools: ReadonlyArray<{ readonly name: string; readonly count: number }>
+  readonly skills: ReadonlyArray<{ readonly name: string; readonly count: number }>
+  readonly fleetShellCommands: ReadonlyArray<string>
+  readonly sessions: { readonly total: number; readonly roots: number; readonly subs: number }
+  readonly userTurns: number
+}
+export type ExperimentalSessionActivityOperation<E = never> = (
+  input: ExperimentalSessionActivityInput,
+) => Effect.Effect<ExperimentalSessionActivityOutput, E>
+
 export type ExperimentalSessionImportInput = {
   readonly info: Session.Info
   readonly messages: ReadonlyArray<SessionMessage.Info>
@@ -1512,6 +1524,7 @@ export type ExperimentalSessionLogOperation<E = never> = (
 
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
+  readonly activity: ExperimentalSessionActivityOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>

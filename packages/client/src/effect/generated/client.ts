@@ -99,6 +99,8 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
+  ExperimentalSessionActivityInput,
+  ExperimentalSessionActivityOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -958,6 +960,15 @@ const EndpointExperimentalSessionStats =
       ),
     )
 
+const EndpointExperimentalSessionActivity =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionActivityInput) =>
+    preserveEffect<ExperimentalSessionActivityOutput>()(
+      raw["session.activity"]({ query: { since: input["since"], until: input["until"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionImport =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionImportInput) =>
     preserveEffect<ExperimentalSessionImportOutput>()(
@@ -1032,6 +1043,7 @@ const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (in
 
 const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
+  activity: EndpointExperimentalSessionActivity(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
