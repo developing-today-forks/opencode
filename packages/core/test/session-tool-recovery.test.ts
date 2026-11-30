@@ -6,7 +6,7 @@
 // suspended (claim-preserved) state with the exact durable events a dead process leaves behind.
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Context, Effect, Exit, Layer, LayerMap, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"

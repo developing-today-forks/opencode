@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, LayerMap, Stream } from "effect"
+import { Duration, Effect, Layer, Stream } from "effect"
 import GitHubPlugin, { GitHubTools } from "@opencode/plugin-github"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"

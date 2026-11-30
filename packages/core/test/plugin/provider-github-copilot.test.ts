@@ -41,12 +41,12 @@ function required<T>(value: T | undefined): T {
   return value
 }
 
-const utilityInput = (fetchFn: (input: string, init?: RequestInit) => Promise<Response>) => ({
+const utilityInput = (fetchFn: (input: Parameters<typeof fetch>[0], init?: RequestInit) => Response) => ({
   baseURL: "https://api.githubcopilot.com",
   token: "test-token",
   model: "gpt-4o-mini",
   app: App.make(),
-  fetch: fetchFn,
+  fetch: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetchFn(input, init),
 })
 
 // Oracle: the failure channel. A wrong-shape 200 body must arrive as a typed
