@@ -10,7 +10,6 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environment/environments.js"
-import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
@@ -99,7 +98,6 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
-    const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
@@ -107,14 +105,11 @@ const layer = Layer.effect(
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
-      let force = input.force
-      let continuing = input.continuation !== undefined
-      let step = input.continuation?.step ?? 1
+      let continuing = false
       // A step that hit the output token limit with tools left to run ends and continues in the next step; the
       // response's root and chunk index carry over until new input is promoted, including across a Location handoff.
-      let stepContinuation: SessionStep.ContinuationLink | undefined = input.continuation?.link
-      let entering = true
-      let stepped = input.stepped ?? false
+      let stepContinuation: SessionStep.ContinuationLink | undefined = undefined
+      let stepped = false
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs

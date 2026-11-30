@@ -149,7 +149,6 @@ const layer = Layer.effect(
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
-    const machines = yield* Machines.Service
     const fs = yield* FSUtil.Service
 
     // Symlink policy (#2286): classification uses the canonical path —
@@ -299,7 +298,12 @@ const layer = Layer.effect(
     // A local path, classified by its canonical location (#2286). The lexical absolute is kept for an internal target
     // (mutation consumers operate on the path as given, and their own link walks apply); an external target is
     // reported by its canonical path, where its approval boundary sits.
-    const resolveLocal = Effect.fnUntraced(function* (absolute: AbsolutePath, kind: Kind | undefined, enabled: boolean) {
+    const resolveLocal = Effect.fnUntraced(function* (
+      absolute: AbsolutePath,
+      kind: Kind | undefined,
+      enabled: boolean,
+      workingDirectory: Environment.Place,
+    ) {
       const target = yield* canonicalize(absolute)
       const workingRoot = yield* canonicalize(path.resolve(workingDirectory.absolute))
       const worktree = yield* canonicalize(path.resolve(location.project.directory))
@@ -315,7 +319,7 @@ const layer = Layer.effect(
           target: {
             absolute,
             // With machines on, a local folder can be named like a machine path, and its permission name stays its own.
-            resource: enabled ? MachinePath.local(relative) : relative,
+            resource: enabled ? EnvironmentPath.local(relative) : relative,
             environment,
           } satisfies Target,
         }
@@ -348,8 +352,14 @@ const layer = Layer.effect(
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.
-      if (located.environment.id !== environment.id) return yield* machineTarget(located, input.kind)
-      return (yield* resolveLocal(located.absolute, input.kind, enabled)).target
+      if (located.environment.id !== environment.id)
+        return yield* machineTarget(
+          located,
+          input.kind,
+          located.environment.id === workingDirectory.environment.id &&
+            FSUtil.contains(workingDirectory.absolute, located.absolute),
+        )
+      return (yield* resolveLocal(located.absolute, input.kind, enabled, workingDirectory)).target
     })
 
     // A machine path carries the machine name in its resources so its rules never settle a local path's. It is
@@ -416,9 +426,16 @@ const layer = Layer.effect(
       kind: Kind | undefined,
     ) {
       const enabled = yield* flags.enabled("machines")
-      const located = yield* place(file, base, enabled)
-      if (located.environment.id !== environment.id) return yield* machineTarget(located, kind)
-      const resolved = yield* resolveLocal(located.absolute, kind, enabled)
+      const workingDirectory = yield* currentWorkingDirectory
+      const located = yield* place(file, base, enabled, workingDirectory)
+      if (located.environment.id !== environment.id)
+        return yield* machineTarget(
+          located,
+          kind,
+          located.environment.id === workingDirectory.environment.id &&
+            FSUtil.contains(workingDirectory.absolute, located.absolute),
+        )
+      const resolved = yield* resolveLocal(located.absolute, kind, enabled, workingDirectory)
       if (!resolved.exists) return resolved.target
       // Capture the authorized file's identity so a consumer that reads later can bind its read to this
       // object instead of trusting the path name (#2841). A stat failure leaves the target without an
@@ -437,7 +454,7 @@ const layer = Layer.effect(
         ...resolved.target,
         ...bound,
         absolute: AbsolutePath.make(resolved.canonical),
-        resource: enabled ? MachinePath.local(relative) : relative,
+        resource: enabled ? EnvironmentPath.local(relative) : relative,
       } satisfies Target
     })
 
@@ -480,5 +497,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Environment.node, Environments.node, Flag.node, FSUtil.node, Location.node, Machines.node, Permission.node],
+  deps: [Environment.node, Environments.node, Flag.node, FSUtil.node, Location.node, Permission.node],
 })

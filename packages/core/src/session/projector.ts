@@ -953,7 +953,6 @@ const layer = Layer.effectDiscard(
             title: event.data.title,
             agent: event.data.agent,
             model: event.data.model,
-            metadata: event.data.metadata,
             subagent_policy: event.data.subagentPolicy,
             metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
             permission: event.data.permissions,
