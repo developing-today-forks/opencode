@@ -93,6 +93,8 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
+  ExperimentalSessionActivityInput,
+  ExperimentalSessionActivityOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -1257,6 +1259,18 @@ export function make(options: ClientOptions) {
                 timezone: input?.["timezone"],
                 tools: input?.["tools"],
               },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        activity: (input: ExperimentalSessionActivityInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionActivityOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/activity`,
+              query: { since: input["since"], until: input["until"] },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,

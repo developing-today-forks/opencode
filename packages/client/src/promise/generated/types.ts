@@ -158,6 +158,10 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionActivityNameCount = { name: string; count: number }
+
+export type SessionActivitySessions = { total: number; roots: number; subs: number }
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -1055,6 +1059,14 @@ export type SessionStatsTools =
   | { mode: "none" }
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
+
+export type SessionActivityInfo = {
+  tools: Array<SessionActivityNameCount>
+  skills: Array<SessionActivityNameCount>
+  fleetShellCommands: Array<string>
+  sessions: SessionActivitySessions
+  userTurns: number
+}
 
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
@@ -5117,6 +5129,10 @@ export type ExperimentalSessionStatsInput = {
 }
 
 export type ExperimentalSessionStatsOutput = { data: SessionStatsInfo }["data"]
+
+export type ExperimentalSessionActivityInput = { readonly since: number; readonly until?: number | undefined }
+
+export type ExperimentalSessionActivityOutput = { data: SessionActivityInfo }["data"]
 
 export type ExperimentalSessionImportInput = {
   readonly info: {
