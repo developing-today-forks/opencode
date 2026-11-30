@@ -526,6 +526,8 @@ describe("WebSearch cooldownMillis retry-after grammar", () => {
     expect(WebSearch.cooldownMillis(new Date(now + 90_000).toISOString(), now)).toBe(90_000)
     expect(WebSearch.cooldownMillis(new Date(now - 90_000).toISOString(), now)).toBe(0)
   })
+})
+
 describe("WebSearchMcp.parseResponse", () => {
   const output = Schema.Struct({ value: Schema.String })
   const events = (...messages: object[]) =>

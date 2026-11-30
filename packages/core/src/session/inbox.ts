@@ -714,6 +714,8 @@ export const pendingOperations = Effect.fn("SessionInbox.pendingOperations")(fun
     }),
   )
   return decoded.filter((item): item is Operation => item?.type === "shell" || item?.type === "command")
+})
+
 /** What a boundary decides on. */
 export type Promotion = Prompt | Control
 

@@ -261,6 +261,7 @@ export interface Interface {
   readonly setSubagentPolicy: (input: {
     sessionID: SessionSchema.ID
     subagentPolicy: SessionSchema.SubagentPolicy
+  }) => Effect.Effect<void, NotFoundError>
   /** Experimental: the Session's working directory, if one was set. */
   readonly cwd: (sessionID: SessionSchema.ID) => Effect.Effect<Environment.Place | undefined, NotFoundError>
   /** Experimental: set or clear the Session's working directory; undefined clears it. */

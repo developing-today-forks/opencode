@@ -785,6 +785,8 @@ it.effect("does not suspend a persisted workspace whose connect races the boot s
     ).pipe(Effect.orDie)
     expect(stored?.binding).toEqual({ workspaceID: raced, generation: 0 })
   }),
+)
+
 it.effect(
   "attaches an existing binding without calling create, clears stale idle deadlines on re-attach, and rejects conflicts",
   () =>
