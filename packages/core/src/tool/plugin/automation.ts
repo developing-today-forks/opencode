@@ -52,7 +52,7 @@ export const Plugin = {
       config,
       ctx.event,
       Effect.andThen(ctx.tool.reload(), ctx.command.reload()),
-      (entries) => Config.latest(entries, "automations") ?? true,
+      ["automations"],
     )
     const enabled = () => Config.latest(loaded.entries, "automations") ?? true
 
