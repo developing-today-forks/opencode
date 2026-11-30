@@ -164,7 +164,7 @@ const configuredDiscovery = async (input: {
 }): Promise<OAuthDiscoveryState | undefined> => {
   const url = input.target.metadata
   if (!url) return undefined
-  const origin = URL.canParse(url) ? new URL(url).origin : url
+  const origin = url.origin
   const timeoutMs = input.timeoutMs ?? CONFIGURED_DISCOVERY_TIMEOUT_MS
   const maxBytes = input.maxBytes ?? CONFIGURED_DISCOVERY_MAX_BYTES
   const signal = AbortSignal.timeout(timeoutMs)

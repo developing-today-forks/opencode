@@ -283,7 +283,7 @@ const layer = Layer.effect(
         {
           builtins: builtins.load({ cwd: cwd && SessionCwd.describe(cwd, environment.id) }),
           cwd: cwdInstructions.load(cwd, session.id),
-          discovery: discovery.load(),
+          discovery: discovered(session.id),
           skills: skillInstructions.load(policy),
           references: referenceInstructions.load(),
           mcp: mcpInstructions.load(tools),

@@ -909,7 +909,7 @@ const pendingSteers = (db: DatabaseService, sessionID: SessionSchema.ID) =>
         // A move changes the context's Location: never pull compaction across it.
         // Within that boundary, compact before promoting even earlier steers so
         // their text stays verbatim after the checkpoint, not inside its summary.
-        const control = rows.findIndex(isControl)
+        const control = rows.findIndex((row) => row.type === "compaction" || row.type === "move")
         if (control > 0 && rows[control].type === "compaction") rows.unshift(...rows.splice(control, 1))
         return rows
       }),

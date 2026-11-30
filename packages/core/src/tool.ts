@@ -409,7 +409,7 @@ const layer = Layer.effect(
                 const inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
                   namespaces: data.namespaces,
-                  definitions: data.definitions,
+                  definitions: data.definitions.codeMode,
                 }
                 const tool = CodeModeTool.create(
                   inventory,
@@ -508,7 +508,7 @@ const layer = Layer.effect(
         const callSeq = yield* Ref.make(0)
         const full = input.services !== undefined && (yield* flags.enabled("full_codemode"))
         return yield* CodeModeTool.check(
-          { tools, namespaces: data.namespaces, definitions: data.definitions },
+          { tools, namespaces: data.namespaces, definitions: data.definitions.codeMode },
           {
             ...input,
             context: (() => {

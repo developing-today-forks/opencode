@@ -109,7 +109,6 @@ const layer = Layer.effect(
       // A step that hit the output token limit with tools left to run ends and continues in the next step; the
       // response's root and chunk index carry over until new input is promoted, including across a Location handoff.
       let stepContinuation: SessionStep.ContinuationLink | undefined = undefined
-      let stepped = false
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
@@ -261,10 +260,9 @@ const layer = Layer.effect(
         if (next._tag !== "Ready") return next
         // Promoted input starts a new response; only a tool-driven step continuation keeps the link.
         if (next.promoted > 0) stepContinuation = undefined
-        const completed = yield* runStep(next.context, step, input.interruption, stepContinuation)
+        const completed: StepResult = yield* runStep(next.context, step, input.interruption, stepContinuation)
         continuing = completed.needsContinuation
         stepContinuation = completed.continuation
-        stepped = true
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
