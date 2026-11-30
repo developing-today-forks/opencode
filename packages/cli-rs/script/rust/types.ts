@@ -12,6 +12,14 @@ const keywords = new Set(
   ),
 )
 
+/**
+ * Additive list fields a leaner server may omit, as `Struct.key`. Per the per-payload tolerance
+ * policy (opencode#2770, decided 2026-11-29) these decode as empty when absent, the way the TS core
+ * consumers already guard with `Schema.is`. Identity and core routing fields stay required; add a
+ * field here only with a policy decision behind it.
+ */
+const toleratedOmissions = new Set(["ConfigUpdatedData.sections", "ProviderInfoWithModels.models"])
+
 export function pascal(value: string) {
   const name = value
     .split(/[^A-Za-z0-9]+/)
@@ -228,6 +236,8 @@ export class Types {
       const attrs = [plain === key ? undefined : `rename = ${JSON.stringify(key)}`, ...field.attrs].filter(
         (attr) => attr !== undefined,
       )
+      if (toleratedOmissions.has(`${name}.${key}`) && field.type.startsWith("Vec<") && !attrs.includes("default"))
+        attrs.push("default")
       record.push({ key, ident, type: field.type, attrs })
       const doc = docOf(property.annotations)
       return [

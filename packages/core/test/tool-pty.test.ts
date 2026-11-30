@@ -41,12 +41,16 @@ const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Pro
 
 const asserted: Permission.AssertInput[] = []
 let deniedShell: RegExp | undefined
+type AssertError = ReturnType<Permission.Interface["assert"]> extends Effect.Effect<unknown, infer E, unknown>
+  ? E
+  : never
+
 const permission = permissionLayer({
   assert: (input) =>
     Effect.suspend(() => {
       asserted.push(input)
       if (input.action === "shell" && deniedShell?.test(input.resources.join(" ")))
-        return Effect.fail(new Error(`denied shell resource: ${input.resources.join(" ")}`))
+        return Effect.fail(new Error(`denied shell resource: ${input.resources.join(" ")}`) as AssertError)
       return Effect.void
     }),
 })

@@ -353,42 +353,42 @@ describe("SessionProjector", () => {
       const db = yield* seedSession()
       const bus = yield* Bus.Service
       // One row per read shape, each outside every known message shape (#2897).
-      yield* db
-        .insert(SessionMessageTable)
-        .values({
-          id: SessionMessage.ID.make("msg_bad_shell"),
-          session_id: sessionID,
-          type: "shell",
-          seq: 1,
-          time_created: 0,
-          data: { shellID: "sh_bad", content: 42 },
-        })
-        .run()
-        .pipe(Effect.orDie)
-      yield* db
-        .insert(SessionMessageTable)
-        .values({
-          id: SessionMessage.ID.make("msg_bad_compaction"),
-          session_id: sessionID,
-          type: "compaction",
-          seq: 2,
-          time_created: 0,
-          data: { status: "running", content: 42 },
-        })
-        .run()
-        .pipe(Effect.orDie)
-      yield* db
-        .insert(SessionMessageTable)
-        .values({
-          id: SessionMessage.ID.make("msg_bad_assistant"),
-          session_id: sessionID,
-          type: "assistant",
-          seq: 3,
-          time_created: 0,
-          data: { content: 42, time: { created: 0 } },
-        })
-        .run()
-        .pipe(Effect.orDie)
+      // The rows must be the projections of this session's first events: a message
+      // row's seq IS its event's durable seq, so planting rows at seqs the events
+      // below will claim makes the step insert collide with them (UNIQUE constraint
+      // on (session_id, seq)) before any read path is exercised. Project real rows
+      // first, then corrupt their data in place — the #2897 scenario: rows written
+      // by an older build, undecodable under the current schemas.
+      yield* bus.publish(SessionEvent.Shell.Started, {
+        sessionID,
+        shell: Shell.Info.make({
+          id: Shell.ID.make("sh_bad"),
+          status: "running",
+          command: "pwd",
+          cwd: "/project",
+          shell: "/bin/sh",
+          file: "/tmp/sh_bad.out",
+          metadata: {},
+          time: { started: 0 },
+        }),
+      })
+      yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: SessionMessage.ID.make("msg_bad_assistant"),
+        agent: build,
+        model,
+        started: 1,
+      })
+      yield* db.run(
+        sql`update session_message set data = ${JSON.stringify({ shellID: "sh_bad", content: 42 })} where session_id = ${sessionID} and seq = 0`,
+      )
+      yield* db.run(
+        sql`update session_message set data = ${JSON.stringify({ status: "running", content: 42 })} where session_id = ${sessionID} and seq = 1`,
+      )
+      yield* db.run(
+        sql`update session_message set data = ${JSON.stringify({ content: 42, time: { created: 0 } })} where session_id = ${sessionID} and seq = 2`,
+      )
 
       // Shell and compaction lookups skip the undecodable rows instead of throwing a defect.
       yield* bus.publish(SessionEvent.Shell.Ended, {
@@ -3065,7 +3065,7 @@ describe("Session fromRow timestamps (opencode#2870)", () => {
 
   it.effect("keeps valid timestamps and null optional ones as they were", () =>
     Effect.gen(function* () {
-      const db = yield* seedSession({
+      yield* seedSession({
         time_created: 1_700_000_000_000,
         time_updated: 1_700_000_500_000,
         time_busy: 1_700_000_100_000,
@@ -3116,7 +3116,7 @@ describe("Session fromRow revert (opencode#2893)", () => {
         sql`update session_v2 set revert = ${JSON.stringify({ messageID: "msg_revert_test" })} where id = ${sessionID}`,
       )
       const revert = fromRow(yield* storedRow).revert
-      expect(revert?.messageID).toBe("msg_revert_test")
+      expect(revert?.messageID).toBe(SessionMessage.ID.make("msg_revert_test"))
     }),
   )
 })

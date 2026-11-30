@@ -6646,6 +6646,7 @@ pub struct ProviderInfoWithModels {
     pub headers: Option<IndexMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(default)]
     pub models: Vec<ModelInfo>,
 }
 
@@ -9148,6 +9149,7 @@ pub struct CommandUpdated {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigUpdatedData {
+    #[serde(default)]
     pub sections: Vec<String>,
 }
 
