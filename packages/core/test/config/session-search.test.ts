@@ -35,10 +35,10 @@ describe("ConfigSessionSearchPlugin.Plugin", () => {
       expect(starts.count).toBe(0)
 
       yield* config.setEntries(documents(true))
-      yield* bus.publish(Event.Updated, {})
+      yield* bus.publish(Event.Updated, { sections: ["*"] })
       yield* drain
       expect(starts.count).toBe(1)
-      yield* bus.publish(Event.Updated, {})
+      yield* bus.publish(Event.Updated, { sections: ["*"] })
       yield* drain
       expect(starts.count).toBe(1)
     }).pipe(Effect.scoped, Effect.provide(build), Effect.provide(PluginTestLayer))
