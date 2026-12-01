@@ -313,9 +313,13 @@ export const SettingsProviders: Component<{
   // behavior — it is the same lifecycle.
   const [customConfig, setCustomConfig] = createSignal<ReadonlyMap<string, CustomProviderConfig>>(new Map())
 
-  createEffect(() => {
-    if (serverSdk.connection.status() !== "connected") return
-
+  // Re-read the config documents and rebuild the saved-custom-provider map.
+  // Runs on connect, and again after every successful edit (see editCustom):
+  // the edit dialog patches the config document server-side, so without a
+  // refresh this map keeps the pre-edit entry — a second edit in the same
+  // session would prefill the stale values and, on save, silently restore
+  // them over the first edit.
+  const refreshCustomConfig = () => {
     void serverSdk.api.config
       .get({ location: props.directory ? { directory: props.directory } : undefined })
       .then((entries) => {
@@ -345,6 +349,12 @@ export const SettingsProviders: Component<{
         setCustomConfig(merged)
       })
       .catch(() => undefined)
+  }
+
+  createEffect(() => {
+    if (serverSdk.connection.status() !== "connected") return
+
+    refreshCustomConfig()
   })
 
   const reloadCatalogs = async () => {
@@ -365,7 +375,9 @@ export const SettingsProviders: Component<{
 
     if (!config) return
 
-    void dialog.show(() => <DialogCustomProvider directory={props.directory} provider={{ id: item.id, config }} />)
+    void dialog.show(() => (
+      <DialogCustomProvider directory={props.directory} provider={{ id: item.id, config }} onSaved={refreshCustomConfig} />
+    ))
   }
 
   const removeCustom = (item: ProviderItem, name: string) => {
