@@ -22,6 +22,7 @@ import {
   NotFoundError,
   PromptConflictError,
   ShellConflictError,
+  ShellStartError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
@@ -269,7 +270,6 @@ export const make = Effect.fn("Session.make")(function* () {
       session,
       operation,
       bus,
-      db: database.db,
       notify: (note) =>
         synthetic(session.id, { ...note, resume: false }).pipe(
           Effect.catchTag("Session.NotFoundError", () => Effect.void),
@@ -296,7 +296,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const delivery = input.delivery ?? "steer"
     // Reconciliation, the already-ran check and admission share the Session's
     // inbox lock, so a duplicate ID can never admit or start a shell twice.
-    const admitted = yield* admission.serialized(
+    const admitted = yield* SessionInbox.serialized(
       sessionID,
       Effect.gen(function* () {
         const existing = yield* admission.reconcile({ id: inputID, sessionID, type: "shell", delivery })
@@ -349,7 +349,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const session = yield* get(sessionID)
     const inputID = input.id ?? SessionMessage.ID.create()
     const delivery = input.delivery ?? "steer"
-    const admitted = yield* admission.serialized(
+    const admitted = yield* SessionInbox.serialized(
       sessionID,
       Effect.gen(function* () {
         const existing = yield* admission.reconcile({ id: inputID, sessionID, type: "command", delivery })

@@ -209,17 +209,17 @@ describe("Flag.enabled", () => {
       )
       expect(flags.current().artifacts.enabled).toBe(true)
       yield* config.setEntries([document({ artifacts: true, full_codemode: false, subagent_depth: 2 })])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([])
       expect(flags.current().full_codemode).toEqual({ enabled: false, source: "config" })
 
       yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
       expect(flags.current().full_codemode.enabled).toBe(true)
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toHaveLength(1)
     }),
@@ -235,7 +235,7 @@ describe("Flag.enabled", () => {
       expect((yield* Flag.all).media_blob).toEqual({ enabled: true, source: "env" })
 
       yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(yield* Flag.enabled("artifacts")).toBe(false)
       expect(yield* Flag.enabled("full_codemode")).toBe(true)

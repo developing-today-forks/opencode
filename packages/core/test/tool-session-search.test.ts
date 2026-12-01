@@ -155,7 +155,7 @@ describe("SessionSearchTools", () => {
 
       yield* config.setEntries(documents(true))
       const bus = yield* Bus.Service
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       yield* SessionSearchTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
 

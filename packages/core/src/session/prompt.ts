@@ -69,9 +69,9 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
         const skill = yield* skillService.get(attachment.id)
         if (!skill) return yield* new SkillNotFoundError({ skill: attachment.id })
         prepared.set(skill.id, skill.name)
-        const instructions = yield* skillService.instructions(skill.id)
+        const content = yield* skillService.instructions(skill.id)
         const files = yield* skillService.files(skill.id)
-        const content = skill.vars && request.render ? yield* request.render(instructions) : instructions
+        const content = skill.vars && request.render ? yield* request.render(skill.content) : skill.content
         return {
           id: skill.id,
           name: skill.name,

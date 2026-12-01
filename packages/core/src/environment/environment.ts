@@ -40,12 +40,6 @@ export interface Options {
    * formatters and worktree strategies reach its files.
    */
   readonly local?: boolean
-  /**
-   * Whether this is the computer the server itself runs on, so a command there is the server's own child: it starts
-   * from the server's variables, its cwd is made absolute here, the server's process daemon can hold it, and the
-   * server's formatters reach its files.
-   */
-  readonly hostsServer?: boolean
   /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
   readonly available?: boolean
   /** The path rules of its files, when they are not the server's. */
@@ -95,7 +89,6 @@ export const bare = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
 export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
   make(localID, makeLocalDriver(spawner), {
     local: true,
-    hostsServer: true,
     home: Effect.sync(() => Global.Path.home),
     rg: Effect.succeed("rg"),
   })

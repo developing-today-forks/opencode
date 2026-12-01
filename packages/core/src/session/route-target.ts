@@ -1,6 +1,6 @@
 export * as SessionRouteTarget from "./route-target.js"
 
-import { Context, Effect, Option, type Scope } from "effect"
+import { Context, Effect, LayerMap, Option } from "effect"
 import type { Instance } from "../instance.js"
 import { Location } from "../location.js"
 import { Model } from "../model.js"
@@ -17,11 +17,7 @@ export type Lookup =
  * stored unvalidated — selection ignores a pin that names no member, so that is safe.
  */
 export const lookup = (
-  locations: {
-    readonly contextEffectOption: (
-      ref: Location.Ref,
-    ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, Instance.Error, Scope.Scope>
-  },
+  locations: LayerMap.LayerMap<Location.Ref, Instance.Services, Instance.Error>,
   location: Location.Ref,
   routeID: string,
 ): Effect.Effect<Lookup> =>

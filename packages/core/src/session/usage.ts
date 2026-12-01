@@ -61,7 +61,7 @@ export type Recorded = {
  * carry NaN/±Infinity (which `Money.USD.make` throws on) or a negative amount; callers fall
  * back — to catalog pricing in `record`, to omitting the cost on the decision path — instead.
  */
-export const reportedCost = (usage: { readonly cost?: number | undefined } | undefined): Money.USD | undefined =>
+export const reportedCost = (usage: Usage | undefined): Money.USD | undefined =>
   usage?.cost !== undefined && Number.isFinite(usage.cost) && usage.cost >= 0 ? Money.USD.make(usage.cost) : undefined
 
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {

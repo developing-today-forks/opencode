@@ -495,7 +495,7 @@ export const layer = (options?: Options) =>
         }
       })
 
-      const reloadUnlocked = Effect.fn("Config.reload")(
+      const reload = Effect.fn("Config.reload")(
         function* () {
           const next = yield* load(yield* ConfigDiscovery.discover(options))
           isInput = next.isInput
@@ -514,10 +514,6 @@ export const layer = (options?: Options) =>
             sections: unattributed ? [...sections, UNATTRIBUTED_SECTION] : sections,
           })
         },
-      )
-
-      const reload = Effect.fn("Config.reload.locked")(
-        () => reloadUnlocked(),
         (effect) => reloadLock.withPermit(effect),
       )
 

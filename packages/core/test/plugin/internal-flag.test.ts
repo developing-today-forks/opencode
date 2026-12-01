@@ -139,7 +139,7 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 
       yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(builds.count).toBe(initial)
 
@@ -151,7 +151,7 @@ describe("Flag-driven tool reloads", () => {
           }),
         }),
       ])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(builds.count).toBe(initial + 1)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain(TodoTool.name)
@@ -159,7 +159,7 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(builds.count).toBe(initial + 2)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)

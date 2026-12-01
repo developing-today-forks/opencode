@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, Stream } from "effect"
+import { Duration, Effect, Layer, LayerMap, Stream } from "effect"
 import GitHubPlugin, { GitHubTools } from "@opencode/plugin-github"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -8,7 +8,6 @@ import { CodeModeCatalog } from "../src/codemode/catalog"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Instance } from "@opencode/core/instance"
 import { LocationServiceMap } from "@opencode/core/location-services"
-import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -125,7 +124,7 @@ const sourceLayer = Layer.succeed(
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LocationServiceMap.make(
+    const map = yield* LayerMap.make(
       (ref: Location.Ref) => Instance.layer(ref, { discovery: false, plugins: [], replacements: bindings }),
       { idleTimeToLive: Duration.infinity },
     )
@@ -166,9 +165,7 @@ const activate = (operations: ConfigPluginSource.Operation[]) =>
           .map((entry) => entry.path)
           .filter((entry) => entry.startsWith("github.")),
         denied: codeModeListings(
-          (yield* registry.snapshot(
-            PermissionPolicy.fromRules([{ action: "github_pr_merge", resource: "*", effect: "deny" }]),
-          ))
+          (yield* registry.snapshot([{ action: "github_pr_merge", resource: "*", effect: "deny" }]))
             .codeModeCatalog ?? { tools: [] },
         )
           .map((entry) => entry.path)

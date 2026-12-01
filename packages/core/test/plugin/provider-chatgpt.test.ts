@@ -20,6 +20,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
 import {
   ChatGPTPlugin,
   credentialMethodMismatch,

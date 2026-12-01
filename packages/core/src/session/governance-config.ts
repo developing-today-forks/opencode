@@ -1,6 +1,6 @@
 export * as GovernanceConfig from "./governance-config.js"
 
-import { Context, Effect, Option, type Scope } from "effect"
+import { Context, Effect, LayerMap, Option } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Config } from "../config.js"
 import { ConfigAgentDocuments } from "../config/agent-documents.js"
@@ -31,13 +31,7 @@ export type Result = {
  * could be allowed by one entry point and denied by the other.
  */
 export const load = (
-  locations:
-    | {
-        readonly contextEffectOption: (
-          ref: Location.Ref,
-        ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, Instance.Error, Scope.Scope>
-      }
-    | undefined,
+  locations: LayerMap.LayerMap<Location.Ref, Instance.Services, Instance.Error> | undefined,
   location: Location.Ref,
 ): Effect.Effect<Result> =>
   Effect.scoped(

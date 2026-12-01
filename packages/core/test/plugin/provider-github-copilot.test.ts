@@ -1,32 +1,6 @@
-import { App } from "@opencode/core/app"
-import { Agent } from "@opencode/schema/agent"
-import { Session } from "@opencode/core/session"
-import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
-import { TestClock } from "effect/testing"
-import { Model } from "@opencode/core/model"
-import { ModelResolver } from "@opencode/core/model-resolver"
-import { Plugin } from "@opencode/core/plugin"
-import { PluginHost } from "@opencode/core/plugin/host"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
-import {
-  copilotBaseURL,
-  copilotEntitlementError,
-  decodeOAuthDevice,
-  decodeOAuthToken,
-  GithubCopilotPlugin,
-  utilityTitle,
-} from "@opencode/core/plugin/provider/github-copilot"
-import { Message, SystemPart } from "@opencode/ai/effect"
-import { Provider } from "@opencode/core/provider"
-import { Integration } from "@opencode/core/integration"
-import { Credential } from "@opencode/core/credential"
-import { advance, drain } from "../lib/clock"
-import type { SessionRequestKind } from "@opencode/plugin/effect/session"
-import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { decodeOAuthDevice, decodeOAuthToken } from "@opencode/core/plugin/provider/github-copilot"
 
 const it = testEffect(PluginTestLayer)
 
@@ -39,29 +13,6 @@ const addPlugin = Effect.fn(function* () {
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Expected value")
   return value
-}
-
-const utilityInput = (fetchFn: (input: Parameters<typeof fetch>[0], init?: RequestInit) => Response) => ({
-  baseURL: "https://api.githubcopilot.com",
-  token: "test-token",
-  model: "gpt-4o-mini",
-  app: App.make(),
-  fetch: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetchFn(input, init),
-})
-
-// Oracle: the failure channel. A wrong-shape 200 body must arrive as a typed
-// failure carrying the unreadable-response error; a defect (die) in the
-// cause means the schema throw escaped through Effect.map again.
-const expectTypedFailure = async (run: () => Effect.Effect<unknown, Error>, message: string) => {
-  const exit = await Effect.runPromise(Effect.exit(run()))
-  expect(Exit.isFailure(exit)).toBe(true)
-  if (!Exit.isFailure(exit)) return
-  expect(Cause.hasDies(exit.cause)).toBe(false)
-  const reason = exit.cause.reasons.find(Cause.isFailReason)
-  expect(reason).toBeDefined()
-  const error = reason?.error
-  expect(error).toBeInstanceOf(Error)
-  expect(error instanceof Error ? error.message : undefined).toBe(message)
 }
 
 const httpRequest = Effect.fn(function* (request: Request) {
@@ -760,6 +711,20 @@ describe("GithubCopilotPlugin", () => {
 })
 
 describe("GitHub Copilot OAuth decode (#2884)", () => {
+  // Oracle: the failure channel. A wrong-shape 200 body must arrive as a typed
+  // failure carrying the unreadable-response error; a defect (die) in the
+  // cause means the schema throw escaped through Effect.map again.
+  const expectTypedFailure = async (run: () => Effect.Effect<unknown, Error>, message: string) => {
+    const exit = await Effect.runPromise(Effect.exit(run()))
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit)) return
+    expect(Cause.hasDies(exit.cause)).toBe(false)
+    const reason = exit.cause.reasons.find(Cause.isFailReason)
+    expect(reason).toBeDefined()
+    const error = reason?.error
+    expect(error).toBeInstanceOf(Error)
+    expect(error instanceof Error ? error.message : undefined).toBe(message)
+  }
 
   test("a wrong-shape device 200 body fails typed instead of dying", async () => {
     await expectTypedFailure(

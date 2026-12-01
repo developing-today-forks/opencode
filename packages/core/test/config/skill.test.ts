@@ -463,7 +463,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           const subscriptions = yield* watcher.subscriptions()
 
           yield* config.setEntries([entry("second")])
-          yield* bus.publish(Event.Updated, { sections: ["*"] })
+          yield* bus.publish(Event.Updated, {})
           yield* drain
           expect(reloads).toBe(0)
           expect(yield* watcher.subscriptions()).toEqual(subscriptions)
@@ -475,7 +475,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Updated"])
 
           yield* config.setEntries([entry("second", [directory, added])])
-          yield* bus.publish(Event.Updated, { sections: ["*"] })
+          yield* bus.publish(Event.Updated, {})
           yield* advance(() => reloads === 2)
           expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Updated", "Review"])
         }).pipe(
@@ -528,14 +528,14 @@ describe("ConfigSkillPlugin.Plugin", () => {
           expect(pulls).toBe(1)
 
           yield* config.setEntries([entry("second")])
-          yield* bus.publish(Event.Updated, { sections: ["*"] })
+          yield* bus.publish(Event.Updated, {})
           yield* advance(() => reloads === 1)
           expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Review"])
           expect(pulls).toBe(2)
 
           // Once the source has loaded, an unrelated update leaves it alone.
           yield* config.setEntries([entry("third")])
-          yield* bus.publish(Event.Updated, { sections: ["*"] })
+          yield* bus.publish(Event.Updated, {})
           yield* drain
           expect(reloads).toBe(1)
           expect(pulls).toBe(2)

@@ -111,7 +111,7 @@ describe("Image.configured", () => {
         })
 
         yield* config.setEntries([document({ max_width: 800, max_base64_bytes: 1_024 })])
-        yield* bus.publish(Event.Updated, { sections: ["*"] })
+        yield* bus.publish(Event.Updated, {})
         yield* waitUntil(
           image
             .normalize("photo.png", sample)

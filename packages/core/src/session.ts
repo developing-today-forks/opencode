@@ -71,6 +71,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import type { EventLog } from "@opencode/schema/event-log"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Job } from "./job.js"
+import type { Command } from "./command.js"
 import type { Environment } from "./environment/index.js"
 import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
@@ -260,7 +261,6 @@ export interface Interface {
   readonly setSubagentPolicy: (input: {
     sessionID: SessionSchema.ID
     subagentPolicy: SessionSchema.SubagentPolicy
-  }) => Effect.Effect<void, NotFoundError>
   /** Experimental: the Session's working directory, if one was set. */
   readonly cwd: (sessionID: SessionSchema.ID) => Effect.Effect<Environment.Place | undefined, NotFoundError>
   /** Experimental: set or clear the Session's working directory; undefined clears it. */

@@ -282,7 +282,7 @@ function subscribeDirectory(
   directory: string,
   ignore: readonly string[],
   publish: (update: Update) => void,
-  degraded: ((cause: DegradedCause) => void) | undefined,
+  degraded?: (cause: DegradedCause) => void,
   runFork: (effect: Effect.Effect<void>) => unknown,
 ): Effect.Effect<Subscription | undefined> {
   if (!native || !backend) {

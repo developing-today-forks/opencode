@@ -164,7 +164,7 @@ const configuredDiscovery = async (input: {
 }): Promise<OAuthDiscoveryState | undefined> => {
   const url = input.target.metadata
   if (!url) return undefined
-  const origin = url.origin
+  const origin = URL.canParse(url) ? new URL(url).origin : url
   const timeoutMs = input.timeoutMs ?? CONFIGURED_DISCOVERY_TIMEOUT_MS
   const maxBytes = input.maxBytes ?? CONFIGURED_DISCOVERY_MAX_BYTES
   const signal = AbortSignal.timeout(timeoutMs)
@@ -391,7 +391,8 @@ export const toCredential = (input: {
   /** The scope requested, kept when the token response leaves `scope` out (RFC 6749 §5.1: then it was granted). */
   readonly scope?: string
   readonly now: number
-}) => {
+}) =>
+  Credential.OAuth.make({
   // Server-supplied `expires_in` seconds, validated before it becomes a stored
   // expiry (#885, #994): a non-finite or non-positive value must not fabricate a
   // past expiry, so it collapses to 0 (the SDK's non-expiring sentinel); a

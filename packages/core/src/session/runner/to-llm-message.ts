@@ -322,13 +322,6 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
           `Skipping undecodable native compaction window for message ${message.id}; falling back to its summary checkpoint.`,
         )
       }
-      // A background summary can be older than the checkpoint; the lists are read when it is saved.
-      const intro =
-        lists.length === 0
-          ? ""
-          : lists.length === 1
-            ? ` ${notes} Where the summary and this list disagree, the list is newer.`
-            : ` ${notes} Where the summary and these lists disagree, the lists are newer.`
       const kept = SessionRecentText.kept(message)
       return [
         Message.make({

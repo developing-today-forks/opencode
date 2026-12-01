@@ -266,7 +266,7 @@ export const world = Effect.gen(function* () {
       configure: (configuration: Configuration) =>
         Context.get(config, Config.Test)
           .setEntries([document(configuration)])
-          .pipe(Effect.andThen(run(bus.publish(Event.Updated, { sections: ["*"] }))), Effect.asVoid),
+          .pipe(Effect.andThen(run(bus.publish(Event.Updated, {}))), Effect.asVoid),
       /** Closes the Location as eviction does. */
       close: State.shutdown(Scope.close(scope, Exit.void)),
     }

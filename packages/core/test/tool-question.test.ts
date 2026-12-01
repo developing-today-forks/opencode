@@ -189,7 +189,7 @@ describe("QuestionTool", () => {
         }),
       )
       const snapshot = yield* registry.snapshot(
-        Permission.Policy.fromRules([{ action: "read", resource: "*", effect: "allow" }]),
+        [{ action: "read", resource: "*", effect: "allow" }],
         { tools: { hidden: new Set([QuestionTool.name]) } },
       )
 

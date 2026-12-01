@@ -10,7 +10,6 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect } from "effect"
 import { permissionService } from "../lib/permission"
-import { noToolCalls } from "../lib/tool"
 
 const context = {
   sessionID: Session.ID.make("ses_network"),
@@ -18,7 +17,6 @@ const context = {
   messageID: SessionMessage.ID.make("msg_network"),
   id: Tool.CallID.make("call_network"),
   progress: () => Effect.void,
-  tool: noToolCalls,
 }
 
 const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied: () => Effect.void })

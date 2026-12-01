@@ -635,11 +635,6 @@ it.effect("skips drivers without snapshot support and logs only once per provide
 
 it.effect("serializes snapshot rotation with connect and re-reads the persisted binding", () =>
   Effect.gen(function* () {
-    // Run the Workspace poll loop's first pass before seeding: it starts at
-    // layer build and otherwise races this test's setup on a scheduling
-    // boundary (opencode#2775). Over an empty table it is a no-op, and the
-    // pass that matters is still the one the adjust below drives.
-    yield* TestClock.adjust(Duration.zero)
     const workspaceID = Workspace.ID.create()
     yield* seedRow(workspaceID, { workspaceID, generation: 0 }, 0)
 
@@ -750,11 +745,6 @@ it.effect("leaves a fresh persisted bound workspace alone at boot", () =>
 
 it.effect("does not suspend a persisted workspace whose connect races the boot scan", () =>
   Effect.gen(function* () {
-    // Run the Workspace poll loop's first pass before seeding: it starts at
-    // layer build and otherwise races this test's setup on a scheduling
-    // boundary (opencode#2775). Over an empty table it is a no-op, and the
-    // pass that matters is still the one the adjust below drives.
-    yield* TestClock.adjust(Duration.zero)
     const raced = Workspace.ID.create()
     yield* seedRow(raced, { workspaceID: raced, generation: 0 }, -10 * 60 * 1000)
 
@@ -785,8 +775,6 @@ it.effect("does not suspend a persisted workspace whose connect races the boot s
     ).pipe(Effect.orDie)
     expect(stored?.binding).toEqual({ workspaceID: raced, generation: 0 })
   }),
-)
-
 it.effect(
   "attaches an existing binding without calling create, clears stale idle deadlines on re-attach, and rejects conflicts",
   () =>

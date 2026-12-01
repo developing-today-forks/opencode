@@ -205,4 +205,3 @@ const outputTools = (schema: JsonSchema.JsonSchema): Snapshot => ({
     { type: "tool", name: OUTPUT_TOOL, description: "Return your answer by calling this tool.", inputSchema: schema },
   ],
   execute: () => new Tool.Error({ message: `${OUTPUT_TOOL} only carries the answer; it does not run.` }),
-})

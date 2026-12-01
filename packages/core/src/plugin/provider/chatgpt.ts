@@ -144,12 +144,7 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (
-  app: App.Info,
-  integrationID: string,
-  active: () => Credential.OAuth | undefined,
-  storage: Context["storage"],
-) =>
+const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
   ({
     integrationID,
     method: {
@@ -323,7 +318,7 @@ export const ChatGPTPlugin = define({
         })
 
         yield* ctx.integration.transform((editor) => {
-          editor.method.update(signIn(ctx.app, ids.integrationID, () => chatgpt, ctx.storage))
+          editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
         })
         yield* Effect.forEach(
           yield* credentials.list(ids.integrationID),
