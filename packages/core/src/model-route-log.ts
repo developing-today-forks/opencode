@@ -872,7 +872,7 @@ export const errorBreakdown = (db: Database.Interface["db"], since: number, unti
       lastTime: sql<number>`max(${RouteAttemptTable.time_started})`,
       lastMessage: sql<
         string | null
-      >`(select e.error_message from route_attempt e where e.provider_id = ${RouteAttemptTable.provider_id} and e.model_id = ${RouteAttemptTable.model_id} and e.error_tag is ${RouteAttemptTable.error_tag} and e.error_code is ${RouteAttemptTable.error_code} and e.error_status is ${RouteAttemptTable.error_status} order by e.time_started desc limit 1)`,
+      >`(select e.error_message from route_attempt e where e.provider_id = ${RouteAttemptTable.provider_id} and e.model_id = ${RouteAttemptTable.model_id} and e.error_tag is ${RouteAttemptTable.error_tag} and e.error_code is ${RouteAttemptTable.error_code} and e.error_status is ${RouteAttemptTable.error_status} and e.time_started >= ${since}${until === undefined ? sql`` : sql` and e.time_started <= ${until}`} order by e.time_started desc limit 1)`,
     })
     .from(RouteAttemptTable)
     .where(

@@ -167,6 +167,34 @@ describe("ModelRouteLog", () => {
       expect(breakdown.find((row) => row.tag === "ContentPolicy")?.count).toBe(3)
     }),
   )
+
+  it.live("bounds the breakdown's lastMessage by the requested window (#2986)", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      for (const row of [
+        { time_started: 500, outcome: "failure" as const, error_message: "before window" },
+        { time_started: 1_000, outcome: "failure" as const, error_message: "in window" },
+        { time_started: 6_000, outcome: "failure" as const, error_message: "after window" },
+      ]) {
+        ModelRouteLog.record({
+          kind: "attempt",
+          row: attempt({ provider_id: "breakdown-window", model_id: "m", output_started: false, ...row }),
+        })
+      }
+      yield* Effect.sleep("100 millis")
+
+      // The windowed breakdown pairs the window's count and lastTime with the
+      // in-window message, never the newer failure written after the window.
+      const windowed = yield* ModelRouteLog.errorBreakdown(db, 1_000, 5_000)
+      expect(windowed).toHaveLength(1)
+      expect(windowed[0]).toMatchObject({ providerID: "breakdown-window", count: 1, lastTime: 1_000, lastMessage: "in window" })
+
+      // Without an upper bound the same group serves its newest failure overall.
+      const open = yield* ModelRouteLog.errorBreakdown(db, 1_000)
+      expect(open).toHaveLength(1)
+      expect(open[0]).toMatchObject({ providerID: "breakdown-window", count: 2, lastTime: 6_000, lastMessage: "after window" })
+    }),
+  )
 })
 
 describe("per-pool history", () => {
