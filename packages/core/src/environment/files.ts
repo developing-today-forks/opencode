@@ -7,6 +7,21 @@ export interface FileInfo {
   readonly type: FileType
   readonly size: number
   readonly mtimeMs: number
+  /**
+   * Host object identity (device + inode) when the backend can supply it
+   * (currently `EnvironmentLocal`, from the host stat). Backends that cannot
+   * express object identity omit both fields. A caller that checked a file
+   * passes this identity back as `StreamOptions.checked` so the stream can
+   * prove it serves the checked object, not whatever the path names later.
+   */
+  readonly dev?: number
+  readonly ino?: number
+}
+
+/** The checked-object identity a stream must match, carried across the seam. */
+export interface FileIdentity {
+  readonly dev: number
+  readonly ino: number
 }
 
 export interface DirEntry {
@@ -94,6 +109,16 @@ export const exists = (files: Files, path: string) =>
 export interface StreamOptions {
   readonly offset?: number
   readonly bytesToRead?: number
+  /**
+   * When present, the stream serves only the object this identity names:
+   * a path swapped (symlink) or replaced (rename-over) after the caller
+   * checked it is refused before bytes are served. Backends with a native
+   * handle stream bind the identity at open; the paginated fallback
+   * re-validates the identity on every chunk read. Callers pass it only
+   * when the checking read's `FileInfo` carried the identity, so backends
+   * that cannot express identity never see it.
+   */
+  readonly checked?: FileIdentity
 }
 
 const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
@@ -125,7 +150,19 @@ export const stream = (
   files.stream
     ? files.stream(path, options)
     : paginate(options, REMOTE_CHUNK_BYTES, (offset, length) =>
-        Effect.map(files.read(path, { offset, length }), (result) => result.bytes),
+        files.read(path, { offset, length }).pipe(
+          Effect.flatMap((result) => {
+            const checked = options?.checked
+            if (checked && (result.info.dev !== checked.dev || result.info.ino !== checked.ino))
+              return Effect.fail(
+                new Failed({
+                  path,
+                  cause: new Error("File was replaced after it was checked; refusing to stream a different object."),
+                }),
+              )
+            return Effect.succeed(result.bytes)
+          }),
+        ),
       )
 
 export * as EnvironmentFiles from "./files.js"

@@ -226,12 +226,22 @@ const baseLayer = Layer.effect(
         // Zero-byte ranged read checks existence, file kind, size, and mtime without transferring file bytes
         // until the caller actually consumes stream().
         const probe = yield* mapMissing(environment.files.read(target, { offset: 0, length: 0 }), input.path)
+        // Bind the lazy stream to the object this probe just checked (#2985,
+        // restoring #2750): the checked identity crosses the Environment seam
+        // and the backend refuses a post-read() symlink swap or rename-over
+        // replacement before serving bytes. Backends whose probe carries no
+        // identity (remote environments, where isolation lives at the
+        // sandbox/worker boundary) stream unbound, as before.
+        const checked =
+          probe.info.dev !== undefined && probe.info.ino !== undefined
+            ? { dev: probe.info.dev, ino: probe.info.ino }
+            : undefined
         return {
           mime: FSUtil.mimeType(target),
           size: probe.info.size,
           mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
           stream: (options) =>
-            Environment.stream(environment.files, target, options).pipe(
+            Environment.stream(environment.files, target, checked ? { ...options, checked } : options).pipe(
               Stream.mapError((cause) => toStreamError(target, cause)),
             ),
         } satisfies File

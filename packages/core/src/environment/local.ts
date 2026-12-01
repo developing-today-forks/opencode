@@ -103,7 +103,7 @@ export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver
         : Stream.unwrap(
             Effect.map(
               Effect.acquireRelease(
-                attempt(value, () => fs.open(value, "r"), true),
+                attempt(value, () => openChecked(value, options?.checked), true),
                 (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
               ),
               (handle) =>
@@ -129,8 +129,38 @@ const readRange = async (handle: fs.FileHandle, offset: number, length: number) 
 
 const stat = (value: string, follow: boolean) =>
   attempt(value, () => (follow ? fs.stat(value) : fs.lstat(value)), true).pipe(
-    Effect.map((stats): FileInfo => ({ type: fileType(stats), size: stats.size, mtimeMs: stats.mtimeMs })),
+    Effect.map(
+      (stats): FileInfo => ({ type: fileType(stats), size: stats.size, mtimeMs: stats.mtimeMs, dev: stats.dev, ino: stats.ino }),
+    ),
   )
+
+/**
+ * Opens the file a checked stream may serve (#2985, restoring the binding
+ * #2750 added before the Environment refactor). With no checked identity
+ * this is the plain by-name open. With one, the path must still
+ * canonicalize to itself (a symlink swapped in after the check resolves
+ * elsewhere and is refused) and the opened handle's dev/ino must equal the
+ * checked object's (a rename-over replacement is a different object and is
+ * refused) — both before any bytes are read from the handle. The accepted
+ * bound is the BrowserFiles one: a delete-and-recreate that recycles the
+ * same inode is indistinguishable from the checked object by this measure.
+ */
+const openChecked = async (value: string, checked?: { readonly dev: number; readonly ino: number }) => {
+  if (!checked) return fs.open(value, "r")
+  const canonical = await fs.realpath(value)
+  if (canonical !== value) throw new Error("The file path changed after it was checked; refusing to stream.")
+  const handle = await fs.open(value, "r")
+  try {
+    const info = await handle.stat()
+    if (info.dev !== checked.dev || info.ino !== checked.ino)
+      throw new Error("The file was replaced after it was checked; refusing to stream a different object.")
+    if (!info.isFile()) throw new Error("Checked stream target is not a regular file.")
+    return handle
+  } catch (cause) {
+    await handle.close()
+    throw cause
+  }
+}
 
 const fileType = (entry: { isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean }): FileType => {
   if (entry.isFile()) return "file"
