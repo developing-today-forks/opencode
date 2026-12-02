@@ -296,10 +296,18 @@ const layer = Layer.effect(
       // the model resolved through a route (code#9549): the route's `attempts`
       // counts the first attempt, the retry policy counts retries after it, and
       // the policy's own constants cap whatever a route states.
-      const retry = yield* SessionRunnerRetry.make(bus, sessionID, {
-        maxRetries:
-          first.model.routing?.attempts === undefined ? undefined : Math.max(0, first.model.routing.attempts - 1),
-      })
+      //
+      // The policy is rebuilt for every leg (#2991): its counters are cumulative
+      // WHILE a leg is being asked, and an earlier leg's spent retries must not
+      // eat the next target's own budget. A routed step under a lossy link
+      // otherwise ended after one same-target retry plus one failover request,
+      // because the single `attempts - 1` grant was shared by every member.
+      const makeRetry = (model: SessionContext.Loaded["model"]) =>
+        SessionRunnerRetry.make(bus, sessionID, {
+          maxRetries:
+            model.routing?.attempts === undefined ? undefined : Math.max(0, model.routing.attempts - 1),
+        })
+      let retry = yield* makeRetry(first.model)
       let initial: SessionContext.Loaded | undefined = first
       // Tier chooser (#2384 slice 2): a step that resolved without a route
       // under a hosted session asks the user before provider spend. The
@@ -504,6 +512,9 @@ const layer = Layer.effect(
           }),
           Failover: Effect.fnUntraced(function* (outcome) {
             yield* modelTransport.close(sessionID)
+            // The next target gets its own retry budget (#2991): the policy's
+            // counters are per leg, not per step.
+            retry = yield* makeRetry(outcome.model)
             initial = { ...loaded, model: outcome.model }
           }),
           QuotaWall: Effect.fnUntraced(function* (outcome) {
@@ -534,6 +545,10 @@ const layer = Layer.effect(
             assistantMessageID = SessionMessage.ID.create()
             continuationOf = undefined
             continuationIndex = 0
+            // The member that answers this continuation is a new leg of its own
+            // (#2991): give it its own retry budget rather than the failed
+            // member's spent one.
+            retry = yield* makeRetry(outcome.model)
             continueOn = outcome.model
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
