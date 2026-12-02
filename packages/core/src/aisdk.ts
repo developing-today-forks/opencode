@@ -19,7 +19,7 @@ import type {
 } from "@ai-sdk/provider"
 import {
   FinishReason,
-  LLMEvent,
+  StreamEvent,
   AIError,
   LanguageModel,
   ProviderID,
@@ -135,7 +135,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
   }
 
   const customFetch = settings.fetch
-  const timeouts = Provider.timeouts(settings)
+  const timeouts = Provider.timeouts(settings, model.family)
   const tls = Provider.tls(settings)
   options.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const opts = { ...(init ?? {}) }
@@ -398,8 +398,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       execute: () => Effect.succeed({ frames: Stream.empty }),
     },
     options: {
-      headers: info.headers,
-      http: projected.body === undefined ? undefined : { body: { ...projected.body } },
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
     body: {
@@ -503,7 +502,7 @@ function callOptions(
     seed: request.seed,
     tools: ProviderShared.flattenTools(flat.tools).map(tool),
     toolChoice: toolChoice(flat.toolChoice),
-    headers: request.headers,
+    headers: request.http?.headers,
     providerOptions: callProviderOptions(request, packageName, modelID, optionKey),
   }
 }
@@ -714,7 +713,7 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
 
 function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
-  if (input.type === "tool") return input.name === undefined ? undefined : { type: "tool", toolName: input.name }
+  if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 
@@ -737,26 +736,23 @@ function metadataProviderOptions(input: ProviderMetadata | undefined): SharedV3P
 }
 
 function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallOptions, http?: HttpMiddleware) {
-  const state: StreamState = { step: 0, toolNames: Object.create(null) as Record<string, string>, open: {} }
-  return Stream.concat(
-    Stream.make(LLMEvent.stepStart({ index: state.step })),
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const context = yield* Effect.context<never>()
-        return yield* Effect.tryPromise({
-          try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
-          catch: (error) => llmError(error, "request"),
-        })
-      }).pipe(
-        Effect.map((result) =>
-          Stream.fromReadableStream({
-            evaluate: () => result.stream,
-            onError: (error) => llmError(error, "read"),
-          }).pipe(
-            Stream.mapEffect((event) => streamPartEvents(state, event)),
-            Stream.flatMap((events) => Stream.fromIterable(events)),
-          ),
+  const state: StreamState = { toolNames: Object.create(null) as Record<string, string>, open: {} }
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>()
+      return yield* Effect.tryPromise({
+        try: () =>
+          http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+        catch: (error) => llmError(error, "request"),
+      })
+    }).pipe(
+      Effect.map((result) =>
+        Stream.fromReadableStream({
+          evaluate: () => result.stream,
+          onError: (error) => llmError(error, "read"),
+        }).pipe(
+          Stream.mapEffect((event) => streamPartEvents(state, event)),
+          Stream.flatMap((events) => Stream.fromIterable(events)),
         ),
       ),
     ),
@@ -766,7 +762,6 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
-  step: number
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -774,7 +769,7 @@ type StreamState = {
 function streamPartEvents(
   state: StreamState,
   event: LanguageModelV3StreamPart,
-): Effect.Effect<ReadonlyArray<LLMEvent>, AIError> {
+): Effect.Effect<ReadonlyArray<StreamEvent>, AIError> {
   switch (event.type) {
     case "stream-start":
     case "response-metadata":
@@ -788,7 +783,7 @@ function streamPartEvents(
     case "text-delta":
       return Effect.succeed([
         ...openFragment(state, "text", event.id),
-        LLMEvent.textDelta({
+        StreamEvent.textDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -801,7 +796,7 @@ function streamPartEvents(
     case "reasoning-delta":
       return Effect.succeed([
         ...openFragment(state, "reasoning", event.id),
-        LLMEvent.reasoningDelta({
+        StreamEvent.reasoningDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -812,7 +807,7 @@ function streamPartEvents(
     case "tool-input-start":
       state.toolNames[event.id] = event.toolName
       return Effect.succeed([
-        LLMEvent.toolInputStart({
+        StreamEvent.toolInputStart({
           id: event.id,
           name: event.toolName,
           providerExecuted: event.providerExecuted,
@@ -821,11 +816,11 @@ function streamPartEvents(
       ])
     case "tool-input-delta":
       return Effect.succeed([
-        LLMEvent.toolInputDelta({ id: event.id, name: ownOr(state.toolNames, event.id, "unknown"), text: event.delta }),
+        StreamEvent.toolInputDelta({ id: event.id, name: ownOr(state.toolNames, event.id, "unknown"), text: event.delta }),
       ])
     case "tool-input-end":
       return Effect.succeed([
-        LLMEvent.toolInputEnd({
+        StreamEvent.toolInputEnd({
           id: event.id,
           name: ownOr(state.toolNames, event.id, "unknown"),
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -835,7 +830,7 @@ function streamPartEvents(
       state.toolNames[event.toolCallId] = event.toolName
       return ProviderShared.parseToolInput("aisdk", event.toolName, event.input).pipe(
         Effect.map((input) => [
-          LLMEvent.toolCall({
+          StreamEvent.toolCall({
             id: event.toolCallId,
             name: event.toolName,
             input,
@@ -847,7 +842,7 @@ function streamPartEvents(
           event.providerExecuted
             ? Effect.fail(error)
             : Effect.succeed([
-                LLMEvent.toolInputError({
+                StreamEvent.toolInputError({
                   id: event.toolCallId,
                   name: event.toolName,
                   raw: event.input,
@@ -858,7 +853,7 @@ function streamPartEvents(
     case "tool-result":
       delete state.toolNames[event.toolCallId]
       return Effect.succeed([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
           result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
@@ -866,14 +861,15 @@ function streamPartEvents(
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
-    case "finish": {
-      const finish = {
-        reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
-        usage: usage(event.usage),
-        providerMetadata: providerMetadata(event.providerMetadata),
-      }
-      return Effect.succeed([LLMEvent.stepFinish({ index: state.step++, ...finish }), LLMEvent.finish(finish)])
-    }
+    case "finish":
+      return Effect.succeed([
+        StreamEvent.finish({
+          reason: finishReason(event.finishReason),
+          raw: event.finishReason.raw,
+          usage: usage(event.usage),
+          providerMetadata: providerMetadata(event.providerMetadata),
+        }),
+      ])
     case "error":
       return Effect.fail(llmError(event.error, "read"))
   }
@@ -887,7 +883,9 @@ function openFragment(state: StreamState, kind: Fragment, id: string, providerMe
   if (open === id) return []
   state.open[kind] = id
   const start =
-    kind === "text" ? LLMEvent.textStart({ id, providerMetadata }) : LLMEvent.reasoningStart({ id, providerMetadata })
+    kind === "text"
+      ? StreamEvent.textStart({ id, providerMetadata })
+      : StreamEvent.reasoningStart({ id, providerMetadata })
   if (open === undefined) return [start]
   return [fragmentEnd(kind, open), start]
 }
@@ -899,7 +897,9 @@ function closeFragment(state: StreamState, kind: Fragment, id: string, providerM
 }
 
 function fragmentEnd(kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
-  return kind === "text" ? LLMEvent.textEnd({ id, providerMetadata }) : LLMEvent.reasoningEnd({ id, providerMetadata })
+  return kind === "text"
+    ? StreamEvent.textEnd({ id, providerMetadata })
+    : StreamEvent.reasoningEnd({ id, providerMetadata })
 }
 
 function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
@@ -933,7 +933,9 @@ function jsonObject(input: Record<string, unknown>) {
 function jsonValue(input: unknown): JSONValue {
   try {
     const encoded = JSON.stringify(input)
-    return encoded === undefined ? null : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
+    return encoded === undefined
+      ? null
+      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }

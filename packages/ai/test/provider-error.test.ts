@@ -12,8 +12,8 @@ import {
   TransportError,
   UnknownProviderError,
 } from "../src/schema/index.js"
-import { isContextOverflow, isContextOverflowFailure, isRetryable } from "../src/effect.js"
-import { classifyProviderFailure, providerErrorMessage } from "../src/provider-error.js"
+import { isContextOverflow, isRetryable } from "../src/effect.js"
+import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
   test("classifies provider token limit messages as context overflow", () => {
@@ -39,7 +39,7 @@ describe("provider error classification", () => {
       "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
     ]
 
-    expect(messages.every(isContextOverflow)).toBe(true)
+    expect(messages.every(isContextOverflowMessage)).toBe(true)
   })
 
   test("classifies Tencent's 400003 passed through OpenCode Go as context overflow", () => {
@@ -62,7 +62,7 @@ describe("provider error classification", () => {
         status: 400,
       }),
     ).toMatchObject({ _tag: "InvalidRequest", classification: "context-overflow" })
-    expect(isContextOverflow("413 status code (no body)")).toBe(true)
+    expect(isContextOverflowMessage("413 status code (no body)")).toBe(true)
   })
 
   test("classifies generic request size failures separately from context overflow", () => {
@@ -83,7 +83,7 @@ describe("provider error classification", () => {
       "Too many requests. Please slow down.",
     ]
 
-    expect(messages.some(isContextOverflow)).toBe(false)
+    expect(messages.some(isContextOverflowMessage)).toBe(false)
   })
 
   test("classifies V1 plain-text rate limit fallbacks", () => {
@@ -515,13 +515,13 @@ describe("provider error classification", () => {
         }),
       })
       expect(error.reason._tag).toBe("RateLimit")
-      expect(isContextOverflowFailure(error)).toBe(false)
+      expect(isContextOverflow(error)).toBe(false)
       expect(isRetryable(error)).toBe(true)
     }
-    expect(isContextOverflow("Too many tokens, please wait before trying again.")).toBe(false)
-    expect(isContextOverflow("Too many tokens per day, please wait before trying again.")).toBe(false)
+    expect(isContextOverflowMessage("Too many tokens, please wait before trying again.")).toBe(false)
+    expect(isContextOverflowMessage("Too many tokens per day, please wait before trying again.")).toBe(false)
     // Plain overflow phrasing without the throttle cue still compacts.
-    expect(isContextOverflow("Too many tokens")).toBe(true)
+    expect(isContextOverflowMessage("Too many tokens")).toBe(true)
   })
 
   test("classifies 429 throttles as retryable rate limits, not context overflow", () => {
@@ -563,7 +563,7 @@ describe("provider error classification", () => {
       for (const message of ["Token limit exceeded", "Too many tokens, please try again later"]) {
         const error = new AIError({ reason: classifyProviderFailure({ ...input, message }) })
         expect(error.reason._tag).toBe("RateLimit")
-        expect(isContextOverflowFailure(error)).toBe(false)
+        expect(isContextOverflow(error)).toBe(false)
         expect(isRetryable(error)).toBe(true)
       }
     }

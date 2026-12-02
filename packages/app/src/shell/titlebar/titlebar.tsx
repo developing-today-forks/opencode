@@ -25,12 +25,11 @@ import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
-import { useAutomationSource } from "@/automations/source"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shell/titlebar/session-events"
 import { useGlobal } from "@/runtime/server/runtime"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import type { ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
@@ -88,7 +87,6 @@ function SidebarAction(props: {
   icon: string
   label: string
   keybind: string[]
-  count?: number
   pressed?: boolean
   current?: boolean
   onClick: () => void
@@ -107,14 +105,6 @@ function SidebarAction(props: {
     >
       <Icon name={props.icon} class="shrink-0" />
       <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.count}>
-        <span
-          class="ms-auto text-[12px] tabular-nums"
-          classList={{ "group-hover:hidden group-focus-visible:hidden": props.keybind.length > 0 }}
-        >
-          {props.count}
-        </span>
-      </Show>
       <Show when={props.keybind.length > 0}>
         <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
           <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
@@ -267,6 +257,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
           {(_) => {
             const layout = useLayout()
             const global = useGlobal()
+            const servers = useServers()
 
             const projectNavigation = useProjectNavigation()
 
@@ -359,8 +350,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   const selection = layout.home.selection()
 
                   const conn =
-                    global.servers.list().find((item) => ServerConnection.key(item) === selection.server) ??
-                    global.servers.list()[0]
+                    servers.visible.find((item) => ServerConnection.key(item) === selection.server) ??
+                    servers.visible[0]
 
                   const projects = conn ? global.serverCtx(ServerConnection.key(conn))?.projects : undefined
 
@@ -398,7 +389,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 tabMenu={grouped?.tabMenu}
                 tabMuted={grouped?.tabMuted}
                 leading={grouped?.leading}
-                tabs={tabsStore}
+                tabs={tabs.visible}
                 currentTab={currentTab()}
                 onNavigate={(tab, el) => {
                   onNavigate?.()
@@ -417,8 +408,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
             const homeLabel = () =>
               language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
-
-            const automations = useAutomationSource()
 
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
@@ -547,7 +536,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   icon="clock"
                   label={language.t("automations.title")}
                   keybind={command.keybindParts("automations.open")}
-                  count={automations.active()}
                   pressed={layout.route().type === "automations"}
                   onClick={toggleAutomations}
                 />
@@ -742,7 +730,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
                     const listPins = {
                       content: () => (
-                        <Show when={pins.state.items.length > 0}>
+                        <Show when={pins.visibleItems().length > 0}>
                           <PinnedArea orientation="vertical" />
                         </Show>
                       ),
@@ -767,7 +755,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                         sections={grouped.vertical()}
                         hidden={pins.holds}
                         tabContextMenu={pinMenu}
-                        tabs={tabsStore}
+                        tabs={tabs.visible}
                         currentTab={currentTab()}
                         onNavigate={(tab, el) => {
                           tabs.select(tab)
@@ -796,7 +784,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                               ? (tab) => <TabAddToGroupMenuItems tab={tab} />
                               : undefined
                           }
-                          tabs={tabsStore}
+                          tabs={tabs.visible}
                           currentTab={currentTab()}
                           onNavigate={(tab, el) => {
                             tabs.select(tab)
@@ -894,7 +882,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 <Show when={preparing() || currentStatus.loading()}>
                                   <ActivityRing />
                                 </Show>
-                                <span class="shrink-0 text-v2-text-text-muted">{tabsStore.length}</span>
+                                <span class="shrink-0 text-v2-text-text-muted">{tabs.visible.length}</span>
                               </MobileDrawerTrigger>
                               <MobileDrawerContent>
                                 <MobileDrawerLabel class="sr-only">{language.t("titlebar.tabs")}</MobileDrawerLabel>
@@ -902,7 +890,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                   <div data-slot="mobile-tabs-drawer-list">
                                     <TitlebarTabStrip
                                       orientation="vertical"
-                                      tabs={tabsStore}
+                                      tabs={tabs.visible}
                                       currentTab={currentTab()}
                                       onNavigate={(tab) => {
                                         tabs.select(tab)
@@ -977,7 +965,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             when={props.verticalTabs}
                             fallback={
                               <>
-                                <Show when={prototype() && pins.state.items.length > 0}>
+                                <Show when={prototype() && pins.visibleItems().length > 0}>
                                   <PinnedArea orientation="horizontal" />
                                 </Show>
                                 <TitlebarTabStrip
@@ -985,7 +973,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                   sections={prototype() ? grouped.horizontal() : undefined}
                                   hidden={prototype() ? pins.holds : undefined}
                                   tabContextMenu={prototype() ? pinMenu : undefined}
-                                  tabs={tabsStore}
+                                  tabs={tabs.visible}
                                   currentTab={currentTab()}
                                   onNavigate={(tab, el) => {
                                     tabs.select(tab)

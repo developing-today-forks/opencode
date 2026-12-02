@@ -1,12 +1,12 @@
 export * as SessionStep from "./step.js"
 
 import {
+  AI,
   AIError,
   InvalidProviderOutputError,
-  LLMClient,
-  isContextOverflowFailure,
+  isContextOverflow,
   TransportError,
-  type LLMEvent,
+  type StreamEvent,
   type ToolCall,
 } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
@@ -50,7 +50,7 @@ import { ModelRouteLimits } from "../../model-route-limits.js"
 import { ModelRouteLog } from "../../model-route-log.js"
 import { SessionRunnerModel } from "./model.js"
 import { SessionMembershipGate } from "./membership-gate.js"
-import { createLLMEventPublisher } from "./publish-llm-event.js"
+import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionHedge } from "./hedge.js"
 import { SessionRunnerRenderCard } from "./render-card.js"
 import { SessionRunnerRenderWiring } from "./render-wiring.js"
@@ -377,7 +377,7 @@ const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not
 export const make = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const fileAccess = yield* FileAccess.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const location = yield* Effect.serviceOption(Location.Service)
   const locationDirectory = Option.match(location, {
@@ -440,7 +440,7 @@ export const make = Effect.gen(function* () {
     input: Input,
     /** Events already being produced for this attempt, from a hedge race. */
     raced?: {
-      readonly stream: Stream.Stream<LLMEvent, AIError>
+      readonly stream: Stream.Stream<StreamEvent, AIError>
       readonly startedAt: number
       readonly outputAt?: number
       readonly rateLimit?: ReturnType<typeof captureRateLimit>
@@ -463,7 +463,7 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
-    const publisher = createLLMEventPublisher(bus, {
+    const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
@@ -471,7 +471,6 @@ export const make = Effect.gen(function* () {
       providerMetadataKey: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
-      deferStepStart: input.model.routing !== undefined,
     })
     let endsTurn = false
     const toolRuns: Array<{
@@ -690,7 +689,7 @@ export const make = Effect.gen(function* () {
 
         if (
           !publisher.record().outputStarted &&
-          isContextOverflowFailure(streamFailure) &&
+          isContextOverflow(streamFailure) &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
@@ -924,7 +923,7 @@ export const make = Effect.gen(function* () {
           })
         }
         const retry =
-          llmFailure && failureError && !isContextOverflowFailure(llmFailure)
+          llmFailure && failureError && !isContextOverflow(llmFailure)
             ? yield* restore(
                 input.retry(
                   llmFailure,
@@ -980,7 +979,7 @@ export const make = Effect.gen(function* () {
           llmFailure &&
           failureError &&
           !policyFailure &&
-          !isContextOverflowFailure(llmFailure) &&
+          !isContextOverflow(llmFailure) &&
           !sameTargetRetry &&
           (routeFailure || !retry?.retry || recorded.outputStarted)
         )

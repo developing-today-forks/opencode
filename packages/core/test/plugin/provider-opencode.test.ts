@@ -1,6 +1,16 @@
+<<<<<<< HEAD
 import { describe, expect, test } from "bun:test"
 import { ai } from "@opencode/ai/effect"
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+||||||| 1564bd56ea
+import { describe, expect } from "bun:test"
+import { ai } from "@opencode/ai/effect"
+import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+=======
+import { describe, expect } from "bun:test"
+import { AI, ai } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/route"
+>>>>>>> anomaly/dev
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"
@@ -17,7 +27,7 @@ import { Config } from "@opencode/core/config"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Credential } from "@opencode/core/credential"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Integration } from "@opencode/core/integration"
@@ -2213,9 +2223,9 @@ describe("OpencodePlugin", () => {
               })
               expect(projected.settings).toBeUndefined()
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
-              yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
+              yield* AI.stream(ai.request({ model: resolved, prompt: "Hello" })).pipe(
                 Stream.runDrain,
-                Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer))),
+                Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer))),
               )
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))
@@ -2752,7 +2762,7 @@ describe("OpencodePlugin with a Console config", () => {
           })
           const host = yield* PluginHost.make(yield* Plugin.Service, "test")
           yield* OpencodePlugin.effect(host).pipe(inProcess(server))
-          yield* ConfigWebSearchPlugin.Plugin.effect(host)
+          yield* ConfigObservers.websearch.effect(host)
           // A workspace without hosted search, or a member its policy denies, would get only failed searches.
           expect(yield* websearch.providers()).not.toContainEqual(opencode)
           expect(yield* websearch.default()).toBeUndefined()

@@ -187,11 +187,9 @@ const HOSTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "zhipuai-coding-plan": protocols("zai-coding-plan"),
 }
 
-const hostTable = (providerID: string) => (Object.hasOwn(HOSTS, providerID) ? HOSTS[providerID] : undefined)
-
 export function native(npm: string, context: Context & { readonly settings?: Provider.Settings }): string | undefined {
-  const hosts = hostTable(context.providerID)
-  const host = hosts !== undefined && Object.hasOwn(hosts, npm) ? hosts[npm] : undefined
+  const hosts = Object.hasOwn(HOSTS, context.providerID) ? HOSTS[context.providerID] : undefined
+  const host = hosts && Object.hasOwn(hosts, npm) ? hosts[npm] : undefined
   if (host) return host
   if (npm === "@ai-sdk/amazon-bedrock/mantle") return mantle(context.modelID)
   if (npm === "@ai-sdk/azure" && azureChat(context)) return "@opencode/ai/providers/azure/chat"
@@ -221,8 +219,11 @@ function resolve(
   context: Context & { readonly settings?: Provider.Settings; readonly builtins: ReadonlySet<string> },
 ): string | undefined {
   const npm = packageName(specifier)
-  const hosts = hostTable(context.providerID)
-  if (isAISDK(specifier) || Object.hasOwn(PACKAGES, npm) || (hosts !== undefined && Object.hasOwn(hosts, npm)))
+  if (
+    isAISDK(specifier) ||
+    Object.hasOwn(PACKAGES, npm) ||
+    (Object.hasOwn(HOSTS, context.providerID) && Object.hasOwn(HOSTS[context.providerID], npm))
+  )
     return native(npm, context)
   if (npm === "@opencode/ai/providers/amazon-bedrock/mantle" || npm === "@opencode/ai/providers/amazon-bedrock-mantle")
     return mantle(context.modelID)

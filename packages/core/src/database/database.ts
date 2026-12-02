@@ -1,7 +1,7 @@
 export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
-import { sqliteLayer, supportsForeignKeyToggle, supportsTuningPragmas } from "#sqlite"
+import { sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
@@ -40,7 +40,8 @@ interface BackendCapabilities {
 const databaseLayer = (
   lock: Effect.Effect<Semaphore.Semaphore>,
   legacyCredentials = false,
-  capabilities: BackendCapabilities = { supportsTuningPragmas, supportsForeignKeyToggle },
+  // Every bundled backend (bun, node, turso) supports both; workerd is detected as a Durable Object below.
+  capabilities: BackendCapabilities = { supportsTuningPragmas: true, supportsForeignKeyToggle: true },
 ) =>
   Layer.effect(
     Service,

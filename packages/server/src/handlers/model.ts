@@ -9,7 +9,7 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
     return handlers
       .handle(
         "model.list",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const models = yield* Model.Service
           // The client catalog is a validity catalog, not the picker list (#230):
           // hidden models stay in it so existing sessions and explicit selections
@@ -30,7 +30,7 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
       )
       .handle(
         "model.default",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const models = yield* Model.Service
           return yield* response(models.default())
         }),

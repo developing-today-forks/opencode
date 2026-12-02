@@ -22,14 +22,14 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
     return handlers
       .handle(
         "credential.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const credential = yield* Credential.Service
           return { data: entries(yield* credential.all()) }
         }),
       )
       .handle(
         "credential.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* requireConnectable(ctx.payload.integrationID).pipe(
             Effect.provide(services),
             // The global config directory always exists.
@@ -60,7 +60,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
       )
       .handle(
         "credential.update",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const credential = yield* Credential.Service
           yield* requireCredential(credential, ctx.params.credentialID)
           yield* credential.update(ctx.params.credentialID, { label: ctx.payload.label })
@@ -69,7 +69,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
       )
       .handle(
         "credential.activate",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const credential = yield* Credential.Service
           yield* requireCredential(credential, ctx.params.credentialID)
           yield* credential.activate(ctx.params.credentialID)
@@ -78,7 +78,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
       )
       .handle(
         "credential.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           // Removal goes through Integration so a sign-in method can revoke the credential remotely first.
           yield* requireCredential(yield* Credential.Service, ctx.params.credentialID)
           // The global config directory always exists.

@@ -7,4 +7,10 @@ pub use opencode_api_types::types;
 pub use types::*;
 
 /// Endpoints in the generated client.
+<<<<<<< HEAD
 pub const ENDPOINTS: usize = 226;
+||||||| 1564bd56ea
+pub const ENDPOINTS: usize = 190;
+=======
+pub const ENDPOINTS: usize = 195;
+>>>>>>> anomaly/dev

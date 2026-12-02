@@ -4,6 +4,7 @@ import path from "node:path"
 import Ajv2020 from "ajv/dist/2020.js"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
+<<<<<<< HEAD
 import { convertSchema } from "@opencode/ai/protocols/antigravity"
 import { emptyInputJsonSchema } from "@opencode/ai/effect"
 import { Automation } from "@opencode/core/automation"
@@ -35,6 +36,11 @@ import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { WebFetchTool } from "@opencode/core/tool/plugin/webfetch"
 import { WebSearchTool } from "@opencode/core/tool/plugin/websearch"
 import { WriteTool } from "@opencode/core/tool/plugin/write"
+||||||| 1564bd56ea
+import { emptyInputJsonSchema } from "@opencode/ai/effect"
+=======
+import { emptyInputJsonSchema } from "@opencode/ai/route"
+>>>>>>> anomaly/dev
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"

@@ -87,6 +87,7 @@ const device = (app: App.Info) =>
         ),
       ),
     refresh: (value) => refresh(deviceMethodID, value, app),
+    revoke: (value) => revoke(value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
 export const XAIPlugin = define({
@@ -154,6 +155,24 @@ export const deviceIntervalMs = (value: unknown): number =>
  * absent or non-positive value takes the 300-second fallback. */
 export const deviceDeadline = (started: number, value: unknown) =>
   started + deviceLifetimeSeconds(value, 300) * 1000
+
+export function revoke(value: Credential.OAuth, app: App.Info, url = `${issuer}/revoke`) {
+  return send(url, {
+    method: "POST",
+    headers: headers(app),
+    body: new URLSearchParams({
+      token: value.refresh,
+      token_type_hint: "refresh_token",
+      client_id: clientID,
+    }).toString(),
+  }).pipe(
+    Effect.flatMap((response) =>
+      response.ok ? Effect.void : Effect.fail(new Error(`xAI revocation failed (${response.status})`)),
+    ),
+    // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+    Effect.timeout("5 seconds"),
+  )
+}
 
 function poll(device: typeof Device.Type, app: App.Info): Effect.Effect<Token, unknown> {
   return Effect.gen(function* () {

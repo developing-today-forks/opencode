@@ -261,20 +261,20 @@ const layer = Layer.effect(
       )
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const toolPolicy = modelTools({
-        model: policyModel,
-        websearch: hasWebSearch,
-        fullCodeMode: fullCodeMode && Tool.codeModeAvailable(policy),
-      })
+      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
+      const toolPolicy = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
       // A detached session has no one to answer a question, so the tool is hidden by its effective name as well as
       // its permission action: a plugin override cannot re-expose `question` under a different action.
       if (session.detached) toolPolicy.hidden.add("question")
       const tools = yield* registry.snapshot(policy, {
+        mode,
         services,
-        api: Context.make(CodeModeApi.Service, opencodeApi ? api : CodeModeApi.disabled).pipe(
-          Context.add(Location.Service, location),
-        ),
-        ...(codeModeAgents ? { agents: Context.make(CodeModeAgents.Service, agentRunner) } : {}),
+        // `opencode://` reaches this server's own API, which a confined workspace environment must not.
+        api: Context.make(
+          CodeModeApi.Service,
+          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+        ).pipe(Context.add(Location.Service, location)),
+        agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
         tools: toolPolicy,
       })
@@ -300,7 +300,10 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            !Permission.Policy.isActionDenied(policy, "subagent"),
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,

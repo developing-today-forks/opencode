@@ -35,7 +35,7 @@ export const Plugin = {
       .transform((editor) => {
         editor.add({
           name: "list_mcp_events",
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           description: "List the events an MCP server sends. Use one as an automation's event trigger.",
           input: ListInput,
           output: Schema.Struct({ events: Schema.Array(EventType) }),

@@ -93,5 +93,5 @@ export const deliver = Effect.fnUntraced(function* <E>(
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
   })
   yield* McpxSubagent.releaseSubagentSession(recovery.childSessionID).pipe(Effect.catch(() => Effect.void))
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
+  if (input.notificationID) yield* jobs.completeBackground(input.notificationID, recovery.parentSessionID)
 })

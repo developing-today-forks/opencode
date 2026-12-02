@@ -19,7 +19,7 @@ type ParseSource =
 
 type SubstituteInput = ParseSource & {
   text: string
-  env?: Record<string, string>
+  env?: Record<string, string | undefined>
   /** Collects the resolved path of every {file:path} the text reads. */
   references?: Set<string>
 }
@@ -70,56 +70,69 @@ const commented = (text: string, index: number) => {
   return line || block
 }
 
+const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean): Substituted => {
+  const parts: string[] = []
+  const authored: Array<readonly [number, number]> = []
+  let length = 0
+  let cursor = 0
+  const push = (segment: string, isAuthored: boolean) => {
+    if (!segment) return
+    if (isAuthored) {
+      const last = authored[authored.length - 1]
+      if (last && last[1] === length) authored[authored.length - 1] = [last[0], length + segment.length]
+      else authored.push([length, length + segment.length] as const)
+    }
+    parts.push(segment)
+    length += segment.length
+  }
+  for (const match of text.matchAll(/\{env:([^}]+)\}/g)) {
+    const token = match[1]
+    push(text.slice(cursor, match.index), true)
+    // Same comment guard as the file pass below: a reference inside a comment
+    // stays literal, so a commented-out example never expands — and a newline in the
+    // value cannot break out of the comment into live config text.
+    if (commented(text, match.index)) {
+      push(match[0], true)
+      cursor = match.index + match[0].length
+      continue
+    }
+    // Shell-style default: {env:VAR:-fallback} resolves to the fallback when VAR is unset
+    // or empty, so a config can name a working default instead of silently substituting "".
+    const separator = token.indexOf(":-")
+    const name = separator === -1 ? token : token.slice(0, separator)
+    const fallback = separator === -1 ? "" : token.slice(separator + 2)
+    // Own-property resolution only: a plain lookup reads through the prototype
+    // chain, so {env:constructor} would inject the Object function source (and
+    // ignore any :- fallback) instead of resolving as unset.
+    const supplied = env && Object.hasOwn(env, name) ? env[name] : undefined
+    const value = (supplied ?? (Object.hasOwn(process.env, name) ? process.env[name] : undefined)) || fallback
+    push(escape ? JSON.stringify(value).slice(1, -1) : value, false)
+    cursor = match.index + match[0].length
+  }
+  push(text.slice(cursor), true)
+  return { text: parts.join(""), authored }
+}
+
+/** Apply {env:VAR} and {env:VAR:-fallback} substitutions to JSON/JSONC config text, escaping only when raw values
+ * break JSON. */
+export function substituteEnv(text: string, env?: Record<string, string | undefined>): string {
+  if (!text.includes("{env:")) return text
+  const raw = replaceEnv(text, env, false).text
+  const errors: ParseError[] = []
+  parse(raw, errors, { allowTrailingComma: true })
+  if (!errors.length) return raw
+  return replaceEnv(text, env, true).text
+}
+
 /** Apply {env:VAR}, {env:VAR:-fallback} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
-  const env = (escape: boolean): Substituted => {
-    const parts: string[] = []
-    const authored: Array<readonly [number, number]> = []
-    let length = 0
-    let cursor = 0
-    const push = (segment: string, isAuthored: boolean) => {
-      if (!segment) return
-      if (isAuthored) {
-        const last = authored[authored.length - 1]
-        if (last && last[1] === length) authored[authored.length - 1] = [last[0], length + segment.length]
-        else authored.push([length, length + segment.length] as const)
-      }
-      parts.push(segment)
-      length += segment.length
-    }
-    for (const match of input.text.matchAll(/\{env:([^}]+)\}/g)) {
-      const token = match[1]
-      push(input.text.slice(cursor, match.index), true)
-      // Same comment guard as the file pass below: a reference inside a comment
-      // stays literal, so a commented-out example never expands — and a newline in the
-      // value cannot break out of the comment into live config text.
-      if (commented(input.text, match.index)) {
-        push(match[0], true)
-        cursor = match.index + match[0].length
-        continue
-      }
-      // Shell-style default: {env:VAR:-fallback} resolves to the fallback when VAR is unset
-      // or empty, so a config can name a working default instead of silently substituting "".
-      const separator = token.indexOf(":-")
-      const name = separator === -1 ? token : token.slice(0, separator)
-      const fallback = separator === -1 ? "" : token.slice(separator + 2)
-      // Own-property resolution only: a plain lookup reads through the prototype
-      // chain, so {env:constructor} would inject the Object function source (and
-      // ignore any :- fallback) instead of resolving as unset.
-      const supplied = input.env && Object.hasOwn(input.env, name) ? input.env[name] : undefined
-      const value = (supplied ?? (Object.hasOwn(process.env, name) ? process.env[name] : undefined)) || fallback
-      push(escape ? JSON.stringify(value).slice(1, -1) : value, false)
-      cursor = match.index + match[0].length
-    }
-    push(input.text.slice(cursor), true)
-    return { text: parts.join(""), authored }
-  }
+  if (!input.text.includes("{file:")) return substituteEnv(input.text, input.env)
   // Escape only when raw values break the JSON (e.g. Windows paths), so configs that parse today keep their meaning.
-  const raw = yield* substituteFiles(input, env(false))
+  const raw = yield* substituteFiles(input, replaceEnv(input.text, input.env, false))
   const errors: ParseError[] = []
   if (input.text.includes("{env:")) parse(raw, errors, { allowTrailingComma: true })
   if (!errors.length) return raw
-  return yield* substituteFiles(input, env(true))
+  return yield* substituteFiles(input, replaceEnv(input.text, input.env, true))
 })
 
 const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, substituted: Substituted) {

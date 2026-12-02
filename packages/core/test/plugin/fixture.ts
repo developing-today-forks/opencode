@@ -34,6 +34,8 @@ import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
+import { PushList } from "@opencode/core/push/list"
+import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -157,6 +159,8 @@ export const makePluginTestLayer = (
       LocationServiceMap.node,
       Permission.node,
       PluginHooks.node,
+      PushList.node,
+      PushSender.node,
       Reference.node,
       Rpc.node,
       Skill.node,

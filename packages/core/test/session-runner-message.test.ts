@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
+<<<<<<< HEAD
 import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import { Message, Media } from "@opencode/ai/effect"
+||||||| 1564bd56ea
+import { Message, Media } from "@opencode/ai/effect"
+=======
+import { Message, Media, TextPart } from "@opencode/ai/effect"
+>>>>>>> anomaly/dev
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -356,8 +362,8 @@ Earlier work
       model,
     )
     expect(native.map((message) => message.content)).toEqual([
-      [Message.text("kept")],
-      [Message.text(`${notes}\n\n${block}`)],
+      [TextPart.make("kept")],
+      [TextPart.make(`${notes}\n\n${block}`)],
     ])
   })
 

@@ -233,6 +233,7 @@ describe("DigitalOceanPlugin", () => {
     }),
   )
 
+<<<<<<< HEAD
   test("parses expires_in only as a plain unsigned decimal integer (#771)", () => {
     expect(expiresInSeconds("3600")).toBe(3600)
     expect(expiresInSeconds("0")).toBe(0)
@@ -251,6 +252,34 @@ describe("DigitalOceanPlugin", () => {
     expect(expiresInSeconds("2592001")).toBe(2592000)
     expect(expiresInSeconds("3600")).toBe(3600)
   })
+||||||| 1564bd56ea
+=======
+  it.effect("revokes the access token when the login is removed", () =>
+    Effect.gen(function* () {
+      const fixture = yield* discovery
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const credential = yield* oauthCredential()
+      yield* fixture.install
+      yield* drain
+      fixture.remote.body = {}
+      yield* integrations.connection.remove(credential.id)
+
+      const revoke = fixture.remote.requests.at(-1)
+      if (!revoke) throw new Error("Expected a revoke request")
+      expect(revoke).toMatchObject({
+        method: "POST",
+        url: "https://cloud.digitalocean.com/v1/oauth/revoke",
+        headers: { authorization: "Bearer do-token", "content-type": "application/x-www-form-urlencoded" },
+      })
+      const body = yield* HttpClientRequest.toWeb(revoke).pipe(Effect.orDie)
+      expect(Object.fromEntries(new URLSearchParams(yield* Effect.promise(() => body.text())))).toEqual({
+        token: "do-token",
+      })
+      expect(yield* credentials.list(integrationID)).toEqual([])
+    }),
+  )
+>>>>>>> anomaly/dev
 
   it.live("completes browser OAuth independently of router discovery and releases the listener", () =>
     Effect.gen(function* () {

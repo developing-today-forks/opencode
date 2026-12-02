@@ -2,9 +2,25 @@ import { once } from "node:events"
 import { fstatSync } from "node:fs"
 import { text } from "node:stream/consumers"
 
-export function readStdin(beforeRead?: () => void) {
+export async function readStdin(signal?: AbortSignal, beforeRead?: () => void) {
   beforeRead?.()
+  if (!signal) return text(process.stdin)
+  if (signal.aborted) {
+    process.stdin.destroy()
+    return ""
+  }
+  const abort = () => {
+    process.stdin.destroy()
+  }
+  signal.addEventListener("abort", abort, { once: true })
   return text(process.stdin)
+    .catch((error) => {
+      if (signal.aborted) return ""
+      throw error
+    })
+    .finally(() => {
+      signal.removeEventListener("abort", abort)
+    })
 }
 
 /**
@@ -98,14 +114,25 @@ export async function readBoundedResponseBody(
  * that spawn's default stdio gives a child) is read only if it has data or ends within `grace`
  * milliseconds; otherwise it is closed unread.
  */
-export async function readStdinIfReady(grace: number) {
+export async function readStdinIfReady(grace: number, signal?: AbortSignal) {
+  if (signal?.aborted) {
+    process.stdin.destroy()
+    return undefined
+  }
   const stat = fstatSync(0)
-  if (stat.isFIFO() || stat.isFile()) return readStdin()
-  const ready = await once(process.stdin, "readable", { signal: AbortSignal.timeout(grace) }).then(
-    () => true,
-    () => false,
-  )
-  if (ready) return readStdin()
-  process.stdin.destroy()
-  return undefined
+  const ready =
+    stat.isFIFO() || stat.isFile()
+      ? true
+      : await once(process.stdin, "readable", {
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(grace), signal]) : AbortSignal.timeout(grace),
+        }).then(
+          () => true,
+          () => false,
+        )
+  if (!ready || signal?.aborted) {
+    process.stdin.destroy()
+    return undefined
+  }
+  const value = await readStdin(signal)
+  return signal?.aborted ? undefined : value
 }

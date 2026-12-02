@@ -2,17 +2,14 @@ export * as Generate from "./generate.js"
 
 import {
   ai,
+  AI,
   AIError,
-  DecisionClient,
-  ImageClient,
-  LLMClient,
   Media,
-  VideoClient,
+  Message,
   type GenerationOptionsFields,
   type LLMEvent,
   type LLMRequest,
   type LLMResponse,
-  type Message,
   type ToolChoice,
   type ToolEntryInput,
   type Usage,
@@ -28,10 +25,10 @@ import type {
   VideoRequest,
 } from "@opencode/schema/generate"
 import { SessionID } from "@opencode/schema/session-id"
-import { Cause, Context, Effect, Exit, Layer, Result, Schema, Stream } from "effect"
+import { absurd, Cause, Context, Effect, Exit, Layer, Result, Schema, Stream } from "effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { llmClient, requestExecutor } from "./effect/app-node-platform.js"
+import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { ModelRoute } from "./model-route.js"
@@ -446,18 +443,13 @@ export const applyRouteSystem = (
 ): string | undefined =>
   routeSystem === undefined ? callerSystem : callerSystem ? `${routeSystem}\n\n${callerSystem}` : routeSystem
 
-
-// Image and decision clients are built here, on the shared request executor, so only Generate depends on them.
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
     const executor = yield* RequestExecutor.Service
-    const images = yield* ImageClient.Service
-    const decisionClient = yield* DecisionClient.Service
-    const videos = yield* VideoClient.Service
 
     const resolve = Effect.fn("Generate.resolve")(function* (requested?: Model.Ref) {
       const resolved = yield* resolver.resolve(requested).pipe(
@@ -500,8 +492,10 @@ export const layer = Layer.effect(
         tools: input.tools,
         toolChoice: input.toolChoice,
         // Gateways require session attribution even for a stateless call; no Session is stored.
-        headers: { "x-opencode-session": SessionID.create() },
-        ...(rawBody === undefined ? {} : { http: { rawBody } }),
+        http: {
+          headers: { "x-opencode-session": SessionID.create() },
+          ...(rawBody === undefined ? {} : { rawBody }),
+        },
       })
 
     // The pass-through fast path (spec §3): on a dialect match the caller's
@@ -834,23 +828,7 @@ export const layer = Layer.effect(
           Effect.catchTag("SessionRunnerModel.RouteUnavailableError", (error) =>
             Effect.fail(new UnavailableError({ message: error.message, service: ModelRoute.PROVIDER_ID })),
           ),
-          Effect.catchTag(
-            [
-              "SessionRunnerModel.VariantUnavailableError",
-              "SessionRunnerModel.UnsupportedPackageError",
-              "SessionRunnerModel.ModelConfigurationError",
-              "SessionRunnerModel.ModelInitializationError",
-              "SessionRunnerModel.UnresolvedProviderVariablesError",
-              "SessionRunnerModel.UnsupportedCompactionError",
-              "SessionRunnerModel.AliasResolutionError",
-            ],
-            (error) =>
-              Effect.fail(
-                input.model
-                  ? resolutionError(input.model, "chat", error)
-                  : new UnavailableError({ message: error.message, service: error.providerID }),
-              ),
-          ),
+          Effect.mapError((error) => resolutionError(input.model, "chat", error)),
         )
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)
@@ -903,7 +881,7 @@ export const layer = Layer.effect(
           resolution: input.resolution,
         })
         .pipe(
-          Effect.provideService(ImageClient.Service, images),
+          Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(input.model, error)),
         )
@@ -944,7 +922,7 @@ export const layer = Layer.effect(
           questions: input.questions,
         })
         .pipe(
-          Effect.provideService(DecisionClient.Service, decisionClient),
+          Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(input.model, error)),
         )
@@ -969,7 +947,7 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(ref, "video", error)))
       if (!model) return yield* missing(ref, "video")
       return yield* run(model).pipe(
-        Effect.provideService(VideoClient.Service, videos),
+        Effect.provideService(AI.Service, llm),
         Effect.mapError((error) => providerError(ref, error)),
       )
     })
@@ -1027,26 +1005,54 @@ export const layer = Layer.effect(
       },
     })
   }),
-).pipe(Layer.provide([ImageClient.layer, DecisionClient.layer, VideoClient.layer]))
+)
 
 // Provider metadata may hold undefined fields, which the JSON response schema rejects.
 function plainJson(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value))
 }
 
-function resolutionError(ref: Model.Ref, type: string, error: ModelResolver.Error) {
+function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: ModelResolver.Error) {
   if (error._tag === "Integration.Authorization") return error
-  if (error._tag === "SessionRunnerModel.VariantUnavailableError")
-    return new InvalidRequestError({ message: error.message, field: "model.variant" })
-  if (error._tag === "SessionRunnerModel.UnsupportedPackageError")
-    return new UnsupportedModelError({
-      providerID: ref.providerID,
-      modelID: ref.id,
-      capability: type,
-      message: `${ref.providerID}/${ref.id} has no ${type} API opencode can call (package ${error.package})`,
+  if (!ref)
+    return new UnavailableError({
+      message: error.message,
+      service: error._tag === "SessionRunnerModel.RouteUnavailableError" ? ModelRoute.PROVIDER_ID : error.providerID,
     })
-  return new InvalidRequestError({ message: error.message, field: "model" })
+  switch (error._tag) {
+    case "SessionRunnerModel.VariantUnavailableError":
+      return new InvalidRequestError({ message: error.message, field: "model.variant" })
+    case "SessionRunnerModel.UnsupportedPackageError":
+      return new UnsupportedModelError({
+        providerID: ref.providerID,
+        modelID: ref.id,
+        capability: type,
+        message: `${ref.providerID}/${ref.id} has no ${type} API opencode can call (package ${error.package})`,
+      })
+    case "SessionRunnerModel.ModelConfigurationError":
+    case "SessionRunnerModel.ModelInitializationError":
+    case "SessionRunnerModel.UnresolvedProviderVariablesError":
+    case "SessionRunnerModel.UnsupportedCompactionError":
+    case "SessionRunnerModel.AliasResolutionError":
+    case "SessionRunnerModel.RouteUnavailableError":
+      return new InvalidRequestError({ message: error.message, field: "model" })
+    default:
+      return absurd<never>(error)
+  }
 }
+
+const providerFailure = {
+  InvalidRequest: "invalid_request",
+  Authentication: "authentication",
+  RateLimit: "rate_limit",
+  QuotaExceeded: "rate_limit",
+  ContentPolicy: "content_filter",
+  ProviderInternal: "provider",
+  Transport: "provider",
+  InvalidProviderOutput: "provider",
+  UnknownProvider: "provider",
+  Timeout: "provider",
+} satisfies Record<Exclude<AIError["reason"]["_tag"], "UnsupportedOperation">, typeof ProviderFailure.Type>
 
 function providerError(ref: Model.Ref, error: AIError) {
   const reason = error.reason
@@ -1057,24 +1063,18 @@ function providerError(ref: Model.Ref, error: AIError) {
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
   return new ProviderRequestError({
     providerID: ref.providerID,
-    reason: failureReason(reason._tag, status),
+    reason:
+      reason._tag === "ProviderInternal" && (status === 503 || status === 529)
+        ? "overloaded"
+        : providerFailure[reason._tag],
     message: reason.message,
     ...(status === undefined ? {} : { status }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   })
 }
 
-function failureReason(tag: AIError["reason"]["_tag"], status: number | undefined): typeof ProviderFailure.Type {
-  if (tag === "Authentication") return "authentication"
-  if (tag === "RateLimit" || tag === "QuotaExceeded") return "rate_limit"
-  if (tag === "ContentPolicy") return "content_filter"
-  if (tag === "InvalidRequest") return "invalid_request"
-  if (tag === "ProviderInternal" && (status === 503 || status === 529)) return "overloaded"
-  return "provider"
-}
-
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, llmClient, requestExecutor],
+  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
 })

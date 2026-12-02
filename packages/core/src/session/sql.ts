@@ -150,6 +150,7 @@ export const SessionInboxTable = sqliteTable(
       >()
       .notNull(),
     delivery: text().$type<SessionInbox.Delivery>().notNull(),
+    wake_on_restart: integer({ mode: "boolean" }).notNull().default(false),
     enqueued_seq: integer().notNull(),
     // A command operation claims this before its definition runs. A pending
     // row with the claim set belongs to a start that never settled (a crash

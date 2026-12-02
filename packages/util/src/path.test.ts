@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   comparablePath,
+  comparablePathKey,
   containsDirectory,
   encodeFilePath,
   getDirectory,
@@ -160,5 +161,15 @@ describe("directory containment", () => {
     expect(comparablePath("C:")).toBe("C:/")
     expect(sameDirectory("/a/b/", "/a/b")).toBe(true)
     expect(sameDirectory("/a/b", "/a/bc")).toBe(false)
+  })
+})
+
+describe("comparablePathKey", () => {
+  test("lowercases Windows drive and UNC paths while preserving POSIX case", () => {
+    expect(comparablePathKey("C:\\Repo\\Sub\\")).toBe("c:/repo/sub")
+    expect(comparablePathKey("c:/REPO/sub")).toBe("c:/repo/sub")
+    expect(comparablePathKey("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo")
+    expect(comparablePathKey("/Users/Example/Repo/")).toBe("/Users/Example/Repo")
+    expect(comparablePathKey("/")).toBe("/")
   })
 })

@@ -696,6 +696,8 @@ export const make = Effect.fnUntraced(function* (input: {
 
 function isAsk(output: ACPTranslate.Output) {
   return output._tag === "PermissionAsk" || output._tag === "FormAsk" || output._tag === "AskSettled"
+}
+
 function subagentCost(client: OpenCodeClient, sessionID: Session.ID): Effect.Effect<number, ACPError.Error> {
   return Stream.paginate(undefined, (cursor: Session.ListCursor | undefined) =>
     client.session.list(cursor ? { cursor, limit: 100 } : { parentID: sessionID, limit: 100 }).pipe(

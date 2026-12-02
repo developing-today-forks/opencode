@@ -23,11 +23,13 @@ import { ConfigNormalize } from "./config/normalize.js"
 import { ConfigDiscovery } from "./config/discovery.js"
 import { ConfigWatch } from "./config/watch.js"
 import { ConfigIntegration } from "./config/integration.js"
-import { ConfigManaged } from "./config/managed.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { Connection } from "@opencode/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
+
+const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
+const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
 
 export function latest<K extends keyof Info>(entries: readonly Entry[], key: K): Info[K] | undefined {
   return entries.findLast((entry): entry is Document => entry.type === "document" && entry.info[key] !== undefined)
@@ -69,6 +71,16 @@ export function changedSections(previous: readonly Entry[], next: readonly Entry
 function documents(entries: readonly Entry[]) {
   return entries.filter((entry): entry is Document => entry.type === "document")
 }
+/** Parses an inline JSON/JSONC config string into a Document without filesystem or Location services. */
+export function parseInline(text: string): Option.Option<Document> {
+  const errors: ParseError[] = []
+  const input: unknown = parse(ConfigVariable.substituteEnv(text), errors, { allowTrailingComma: true })
+  if (errors.length) return Option.none()
+  const result = ConfigNormalize.normalize(input)
+  if (result.type === "rejected") return Option.none()
+  return Option.map(decodeInfo(result.encoded), (info) => new Document({ type: "document", info }))
+}
+
 export type IntegrationResult = ConfigIntegration.IntegrationResult
 
 export interface Interface {
@@ -185,8 +197,6 @@ export const layer = (options?: Options) =>
       const context = yield* Effect.context<FSUtil.Service | Global.Service | Location.Service>()
       const reloadLock = Semaphore.makeUnsafe(1)
       const updateLock = Semaphore.makeUnsafe(1)
-      const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
-      const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
       const parseInfo = Effect.fn("Config.parseInfo")(function* (text: string, source: string) {
         const errors: ParseError[] = []
         const input: unknown = parse(text, errors, { allowTrailingComma: true })
@@ -383,7 +393,7 @@ export const layer = (options?: Options) =>
           .flatMap((entry) =>
             entry.type === "document" && entry.info.policies
               ? [
-                  new ConfigManaged.Document({
+                  new Document({
                     type: "document",
                     path: entry.path,
                     info: new Info({ policies: entry.info.policies }),
@@ -394,7 +404,7 @@ export const layer = (options?: Options) =>
           .toReversed()
         const managedSettings = managed.map((entry) =>
           entry.type === "document"
-            ? new ConfigManaged.Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) })
+            ? new Document({ ...entry, info: new Info({ ...entry.info, policies: undefined }) })
             : entry,
         )
         // Integration documents load right after managed policies: every remote, user, and project layer overrides
