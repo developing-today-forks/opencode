@@ -18,6 +18,7 @@ import {
   ContentPolicyError,
   QuotaExceededError,
   UnknownProviderError,
+  ProviderInternalError,
   type UserMessage,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
@@ -1471,6 +1472,62 @@ describe("SessionRunnerLLM", () => {
     expect((yield* recordedEventTypes(sessionID)).filter((type) => type.startsWith("session.retry.scheduled"))).toEqual(
       [],
     )
+  })
+
+  // Oracle: #2991 — a routed step's retry budget is per leg, not per step. On a
+  // lossy link the same target may fail twice (408s) and then the route moves to
+  // the next member; that member must get its own same-target retry instead of
+  // inheriting the first member's spent grant (which ended the turn after a single
+  // failover request).
+  scenario("gives each route member its own same-target retry budget", function* (s) {
+    ModelRoute.resetHealth()
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    const backup = SessionRunnerModel.resolved(replacementModel, poolMemberOptions)
+    s.routing = poolRouting("fake-model", backup, 2)
+    const requestBodyTimeout = () =>
+      new AIError({
+        reason: new ProviderInternalError({ message: "Timed out reading request body" }),
+      })
+    yield* s.admit("Say something")
+    yield* s.llm.push(
+      TestLLM.failAfter(requestBodyTimeout()),
+      TestLLM.failAfter(requestBodyTimeout()),
+      TestLLM.failAfter(requestBodyTimeout()),
+      TestLLM.text("recovered on the backup", "recovered"),
+    )
+    yield* s.resume
+
+    // The primary spends its own grant (2 requests), the route moves on, and the
+    // backup's first failure gets a retry of its own: four requests, not the three
+    // the shared budget allowed (one same-target retry, one failover, then dead).
+    expect(s.requests).toHaveLength(4)
+    expect(requestedModels(s).slice(0, 3)).toEqual(["fake-model", "fake-model", "replacement"])
+    expect(JSON.stringify(requireAssistant(yield* s.messages))).toContain("recovered on the backup")
+  })
+
+  // Oracle: #2991 — a deterministic rejection keeps failing without a retry, on
+  // any leg. The per-leg budget must not turn a 400 into a retried request.
+  scenario("does not retry a deterministic rejection on the backup leg", function* (s) {
+    ModelRoute.resetHealth()
+    const backup = SessionRunnerModel.resolved(replacementModel, poolMemberOptions)
+    s.routing = poolRouting("fake-model", backup, 2)
+    yield* s.admit("Say something")
+    yield* s.llm.push(TestLLM.failAfter(invalidRequest()))
+    yield* s.llm.push(TestLLM.failAfter(invalidRequest()))
+    yield* s.llm.always(TestLLM.text("must not run", "unused"))
+    const failure = yield* s.resume.pipe(Effect.flip)
+    expect(failure.message).toBe("Invalid request")
+    expect(requestedModels(s)).toEqual(["fake-model", "replacement"])
+    expect((yield* s.context).at(-1)).toMatchObject({
+      type: "assistant",
+      finish: "error",
+      error: { type: "provider.invalid-request" },
+    })
   })
 
   // Oracle: #2681 item 1 — a granted retry after output must not deal the member that just
