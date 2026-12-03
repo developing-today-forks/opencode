@@ -106,11 +106,12 @@ const layer = Layer.effect(
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
       let continuing = false
-      // A step that hit the output token limit with tools left to run ends and continues in the next step; the
-      // response's root and chunk index carry over until new input is promoted, including across a Location handoff.
-      let stepContinuation: SessionStep.ContinuationLink | undefined = undefined
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
+      // A step that hit the output token limit with tools left to run ends and continues in the next step; the
+      // response's root and chunk index carry over until new input is promoted, including across a Location handoff.
+      let stepContinuation: SessionStep.ContinuationLink | undefined =
+        at._tag === "Continue" ? at.link : undefined
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
@@ -264,7 +265,7 @@ const layer = Layer.effect(
         continuing = completed.needsContinuation
         stepContinuation = completed.continuation
         step++
-        at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
+        at = continuing ? { _tag: "Continue", step, link: stepContinuation } : { _tag: "BetweenTurns" }
         entering = false
       }
     })
