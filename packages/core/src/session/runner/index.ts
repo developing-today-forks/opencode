@@ -30,7 +30,7 @@ export type Continuation = {
  */
 export type Position =
   | { readonly _tag: "Fresh"; readonly forced: boolean }
-  | { readonly _tag: "Continue"; readonly step: number }
+  | ({ readonly _tag: "Continue" } & Continuation)
   | { readonly _tag: "BetweenTurns" }
 
 export type DrainResult = Data.TaggedEnum<{
