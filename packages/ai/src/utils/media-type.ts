@@ -35,6 +35,9 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
     if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
     if (brand === "qt  ") return "video/quicktime"
     if (brand === "M4A " || brand === "M4B " || brand === "M4P ") return "audio/mp4"
+    // 3GPP files share MP4's container; their major brand names the release (`3gp1`…`3gp9`), and unrecognized
+    // brands still fall back to video/mp4 below.
+    if (brand.startsWith("3gp")) return "video/3gpp"
     return "video/mp4"
   }
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm"
