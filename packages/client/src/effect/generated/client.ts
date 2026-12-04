@@ -1571,6 +1571,8 @@ const EndpointRouteOverrideAdd = (raw: RawClient["server.route"]) => (input: Rou
         text: input["text"],
         source: input["source"],
         createdAt: input["createdAt"],
+        summary: input["summary"],
+        origin: input["origin"],
       },
     }).pipe(
       Effect.mapError(mapClientError),

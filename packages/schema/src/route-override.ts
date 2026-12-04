@@ -46,4 +46,18 @@ export const Info = Schema.Struct({
   text: Schema.String,
   source: Schema.Literals(["user", "interpreter"]),
   createdAt: Schema.Number,
+  /** How OpenChamber's sentence interpreter describes this override in the settings UI.
+   * An interpreter-created override carries a human summary; a hand-written one leaves it
+   * out. Core stores it beside the override so the server's read surface does not drop it
+   * (round-tripping through the API must not lose the sentence that produced the rule, #2491). */
+  summary: optional(Schema.String),
+  /** The clarifying question key and the answer option this override came from, when the
+   * sentence was applied through a follow-up question. Undoing the rule records the choice
+   * as corrected against the route-feedback log, so the pair must survive the API round-trip. */
+  origin: optional(
+    Schema.Struct({
+      key: Schema.String,
+      option: Schema.String,
+    }),
+  ),
 }).annotate({ identifier: "RouteOverride.Info" })

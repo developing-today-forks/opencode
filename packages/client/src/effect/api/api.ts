@@ -2176,6 +2176,8 @@ export type RouteOverrideListOutput = ReadonlyArray<{
   readonly text: string
   readonly source: "user" | "interpreter"
   readonly createdAt: number
+  readonly summary?: string | undefined
+  readonly origin?: { readonly key: string; readonly option: string } | undefined
 }>
 export type RouteOverrideListOperation<E = never> = () => Effect.Effect<RouteOverrideListOutput, E>
 
@@ -2206,6 +2208,8 @@ export type RouteOverrideAddInput = {
   readonly text: string
   readonly source: "user" | "interpreter"
   readonly createdAt: number
+  readonly summary?: string | undefined
+  readonly origin?: { readonly key: string; readonly option: string } | undefined
 }
 export type RouteOverrideAddOutput = ReadonlyArray<{
   readonly id: string
@@ -2234,6 +2238,8 @@ export type RouteOverrideAddOutput = ReadonlyArray<{
   readonly text: string
   readonly source: "user" | "interpreter"
   readonly createdAt: number
+  readonly summary?: string | undefined
+  readonly origin?: { readonly key: string; readonly option: string } | undefined
 }>
 export type RouteOverrideAddOperation<E = never> = (
   input: RouteOverrideAddInput,

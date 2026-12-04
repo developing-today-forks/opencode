@@ -1,4 +1,5 @@
 import path from "node:path"
+import fs from "node:fs"
 import { expect } from "bun:test"
 import { Context, Effect } from "effect"
 import { Database } from "@opencode/core/database/database"
@@ -71,6 +72,51 @@ it.live("stores, lists, and removes route overrides over HTTP", () =>
 
           const after = yield* list(server.base, server.headers)
           expect(ids(after.body)).not.toContain(draft.id)
+        }),
+      () => Effect.sync(() => ModelRouteOverrides.setFilePath(undefined)),
+    )
+  }),
+)
+
+it.live("carries a summary and origin through the override HTTP round-trip (#2491)", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-route-endpoint-")))
+    const file = path.join(tmp.path, "route-overrides.json")
+    const annotated = {
+      ...draft,
+      id: "test-override-summary-origin",
+      source: "interpreter",
+      summary: "Avoid route-test-provider for the rest of the day",
+      origin: { key: "anthropic", option: "route-test-provider only" },
+    }
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => ModelRouteOverrides.setFilePath(file)),
+      () =>
+        Effect.gen(function* () {
+          const server = yield* startServer(tmp.path)
+          const posted = yield* Effect.promise(() =>
+            fetch(new URL("/api/route/overrides", server.base), {
+              method: "POST",
+              headers: { ...server.headers, "content-type": "application/json" },
+              body: JSON.stringify(annotated),
+            }),
+          )
+          expect(posted.status).toBe(200)
+          const listed = yield* list(server.base, server.headers)
+          const item = isRecord(listed.body) && Array.isArray(listed.body["data"])
+            ? listed.body["data"].find(
+                (entry): entry is Record<string, unknown> => isRecord(entry) && entry["id"] === annotated.id,
+              )
+            : undefined
+          expect(item).toMatchObject({
+            summary: annotated.summary,
+            origin: annotated.origin,
+          })
+          const onDisk = JSON.parse(fs.readFileSync(file, "utf8")) as { overrides: Record<string, unknown>[] }
+          expect(onDisk.overrides.find((entry) => entry["id"] === annotated.id)).toMatchObject({
+            summary: annotated.summary,
+            origin: annotated.origin,
+          })
         }),
       () => Effect.sync(() => ModelRouteOverrides.setFilePath(undefined)),
     )
