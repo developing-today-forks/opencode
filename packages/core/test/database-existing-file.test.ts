@@ -3,6 +3,7 @@ import { copyFile, mkdir } from "node:fs/promises"
 import path from "path"
 import { Effect } from "effect"
 import { Database } from "@opencode/core/database/database"
+import type { KV } from "@opencode/core/kv"
 import { KVTable } from "@opencode/core/kv/sql"
 import { Global } from "@opencode/util/global"
 import { tmpdir } from "./fixture/tmpdir"
@@ -17,7 +18,7 @@ import { tmpdir } from "./fixture/tmpdir"
 // leg proves existing-file compatibility and the stock leg proves the
 // fixture itself is faithful.
 
-const ROWS = [
+const ROWS: { key: string; value: KV.Value }[] = [
   { key: "slice2/alpha", value: { id: "alpha", status: "completed", output: "all green", nested: {} } },
   { key: "slice2/beta", value: { id: "beta", status: "running", output: "lorem ipsum ünïcodé ✓", nested: {} } },
   {

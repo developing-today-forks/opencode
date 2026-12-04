@@ -2329,7 +2329,7 @@ export const failed = (
     : credentialID
       ? trafficCredentialKey(target, credentialID, variant)
       : trafficKey(target, variant)
-  const ledgerEntry = hint?.network
+  const ledgerEntry: (typeof recentFailures)[number] | undefined = hint?.network
     ? { provider: target.providerID, target: benchKey, time: now, modelID: target.id, variant }
     : undefined
   if (ledgerEntry) recentFailures.push(ledgerEntry)
