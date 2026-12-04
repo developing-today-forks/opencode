@@ -282,7 +282,10 @@ export const applyToolResult = (input: {
     ...(currentTier !== undefined ? { currentTier } : {}),
   })
   if (answer.type === "none") return undefined
-  if (answer.type === "chat") return { answer }
+  if (answer.type === "chat") {
+    clearWall(input.sessionID)
+    return { answer }
+  }
   if (answer.type === "tier-choice") {
     // The tier-choice writes the tolerated store back to plans.json. Refuse
     // while any entries were skipped so an unrelated choice cannot erase them.
