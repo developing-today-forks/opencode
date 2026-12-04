@@ -1246,6 +1246,8 @@ export type RouteOverrideInfo = {
   text: string
   source: "user" | "interpreter"
   createdAt: number | "Infinity" | "-Infinity" | "NaN"
+  summary?: string
+  origin?: { key: string; option: string }
 }
 
 export type RouteAttemptStats = {
@@ -5705,6 +5707,8 @@ export type RouteOverrideAddInput = {
   readonly text: string
   readonly source: "user" | "interpreter"
   readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
+  readonly summary?: string | undefined
+  readonly origin?: { readonly key: string; readonly option: string } | undefined
 }
 
 export type RouteOverrideAddOutput = { data: Array<RouteOverrideInfo> }["data"]

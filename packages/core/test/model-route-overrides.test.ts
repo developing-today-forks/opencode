@@ -79,6 +79,55 @@ describe("ModelRouteOverrides matching", () => {
 })
 
 describe("ModelRouteOverrides storage", () => {
+  test("summary and origin survive a save/current round-trip (#2491)", () => {
+    ModelRouteOverrides.save(
+      [
+        draft({
+          id: "s1",
+          providers: ["anthropic"],
+          source: "interpreter",
+          summary: "Avoid anthropic for the rest of the day",
+          origin: { key: "claude", option: "Anthropic provider only" },
+        }),
+      ],
+      now,
+    )
+    const [item] = ModelRouteOverrides.current()
+    expect(item).toMatchObject({
+      id: "s1",
+      summary: "Avoid anthropic for the rest of the day",
+      origin: { key: "claude", option: "Anthropic provider only" },
+    })
+    const onDisk = JSON.parse(fs.readFileSync(ModelRouteOverrides.filePath(), "utf8"))
+    expect(onDisk.overrides[0]).toMatchObject({
+      summary: "Avoid anthropic for the rest of the day",
+      origin: { key: "claude", option: "Anthropic provider only" },
+    })
+  })
+
+  test("a hand-written override carries no summary and no origin", () => {
+    ModelRouteOverrides.save([draft({ id: "plain", providers: ["openai"] })], now)
+    const [item] = ModelRouteOverrides.current()
+    expect(item).not.toHaveProperty("summary")
+    expect(item).not.toHaveProperty("origin")
+  })
+
+  test("a malformed origin is dropped without dropping the override", () => {
+    const parsed = ModelRouteOverrides.parse({
+      overrides: [
+        {
+          id: "broken",
+          action: "avoid",
+          providers: ["anthropic"],
+          until: now + DAY,
+          origin: { key: "claude" },
+        },
+      ],
+    })
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0]).not.toHaveProperty("origin")
+  })
+
   test("a saved override is read back, and expired ones are dropped on save", () => {
     ModelRouteOverrides.save(
       [draft({ id: "live", providers: ["openai"] }), draft({ id: "old", providers: ["openai"], until: now - 1 })],

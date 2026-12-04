@@ -23,7 +23,10 @@ Returns: `{ location: Location.PublicRef; data: Vcs.Base }`
 
 ## GET /api/vcs/status
 
-List uncommitted working-copy changes relative to the requested location.
+List uncommitted working-copy changes relative to the requested location. Results are bounded to one page (default 200, maximum 1000); when more changed files exist, the last entry of the page is marked `more`. Pass `limit` to choose a smaller page.
+
+Parameters:
+- `limit?: string`
 
 Returns: `{ location: Location.PublicRef; data: Vcs.FileStatus[] }`
 
@@ -56,5 +59,5 @@ Returns: `{ location: Location.PublicRef; data: FileDiff.Info[] }`
 - `Vcs.Base`: `{ name: string; ref: string; source: "reflog" | "default" }`
 - `Vcs.Branch`: `{ current?: string; default?: string }`
 - `Vcs.BranchList`: `string[]`
-- `Vcs.FileStatus`: `{ file: string; additions: number; deletions: number; status: "added" | "deleted" | "modified" }`
+- `Vcs.FileStatus`: `{ file: string; additions: number; deletions: number; status: "added" | "deleted" | "modified"; more?: true }`
 - `Vcs.Info`: `{ provider?: string; branch: Vcs.Branch }`

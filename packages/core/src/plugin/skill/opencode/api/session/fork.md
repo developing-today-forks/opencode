@@ -11,4 +11,4 @@ Returns: `{ data: Session.Info }`
 
 ## Types
 
-- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
+- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, costAuthoritative, route_usage, tokens, outcome, time, title, subpath, metadata, subagentPolicy, permissions, detached, revert, location }`

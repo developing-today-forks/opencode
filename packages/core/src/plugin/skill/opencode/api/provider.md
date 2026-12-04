@@ -2,17 +2,17 @@
 
 ## GET /api/provider
 
-Retrieve active AI providers so clients can show provider availability and configuration.
+Retrieve active AI providers, each with its resolved models, so clients can show provider availability and configuration and discover models per provider.
 
-Returns: `{ location: Location.PublicRef; data: Provider.Info[] }`
+Returns: `{ location: Location.PublicRef; data: Provider.InfoWithModels[] }`
 
 ## GET /api/provider/{providerID}
 
-Retrieve a single AI provider so clients can inspect its availability and endpoint settings.
+Retrieve a single AI provider with its resolved models so clients can inspect its availability, endpoint settings, and model catalog.
 
-Returns: `{ location: Location.PublicRef; data: Provider.Info }`
+Returns: `{ location: Location.PublicRef; data: Provider.InfoWithModels }`
 
 ## Types
 
 - `Location.PublicRef`: `{ directory: string }`
-- `Provider.Info`: `{ id, canonical, integrationID, name, activation, package, compatibility, settings, headers, body }`
+- `Provider.InfoWithModels`: `{ id, canonical, integrationID, instanceOf, name, activation, package, compatibility, settings, headers, body, models }`
