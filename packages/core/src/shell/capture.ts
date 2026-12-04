@@ -2,6 +2,7 @@ export * as ShellCapture from "./capture.js"
 
 import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
+import { stat } from "node:fs/promises"
 import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
 import { Environment } from "../environment/index.js"

@@ -5,6 +5,7 @@ import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/e
 import { Meta } from "../../src/providers/meta.js"
 import { MetaMessages } from "../../src/protocols/meta-messages.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { Endpoint } from "../../src/route/endpoint.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -16,7 +17,12 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
     const model = Meta.meta({ apiKey: "fixture", baseURL: "https://gateway.example/v1" }).model("muse-spark-1.3", {
       api: "messages",
     })
-    expect(model.api).toMatchObject({ baseURL: "https://gateway.example/v1", path: "/messages" })
+    // Fork #1956: AnthropicMessages.PATH carries the "/v1" segment (the base URL is the bare origin) and rendering
+    // drops a duplicate segment, so Meta's "/v1" base URL still sends to ".../v1/messages".
+    expect(model.api).toMatchObject({ baseURL: "https://gateway.example/v1", path: AnthropicMessages.PATH })
+    expect(String(Endpoint.renderURL(model.api.baseURL ?? "", String(model.api.path)))).toBe(
+      "https://gateway.example/v1/messages",
+    )
     expect(MetaMessages.protocol.stream).toBe(AnthropicMessages.protocol.stream)
     const compiled = yield* compileRequest(
       ai.request({

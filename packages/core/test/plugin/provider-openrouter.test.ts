@@ -208,7 +208,7 @@ describe("OpenRouterPlugin", () => {
 
         fixture.remote.body = { data: [{ id: "openai/gpt-5" }] }
         entries.list = [doc("https://us.openrouter.ai/api/v1", "cfg-key-2")]
-        yield* bus.publish(Event.Updated, {})
+        yield* bus.publish(Event.Updated, { sections: ["*"] })
         yield* drain
 
         expect(fixture.remote.requests[1]).toMatchObject({

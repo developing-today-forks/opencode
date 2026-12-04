@@ -1,12 +1,11 @@
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, Stream } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import GitHubPlugin, { GitHubTools } from "@opencode/plugin-github"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { CodeModeCatalog } from "../src/codemode/catalog"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
-import { Instance } from "@opencode/core/instance"
 import { LocationServiceMap } from "@opencode/core/location-services"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { Location } from "@opencode/core/location"
@@ -122,31 +121,11 @@ const sourceLayer = Layer.succeed(
   }),
 )
 
-const instances = Layer.effect(
-  LocationServiceMap.Service,
-  Effect.gen(function* () {
-    const map = yield* LocationServiceMap.make(
-      (ref: Location.Ref) => Instance.layer(ref, { discovery: false, plugins: [], replacements: bindings }),
-      { idleTimeToLive: Duration.infinity },
-    )
-    const bindings: LayerNode.Replacements = [
-      Global.node.replace(tempGlobalLayer),
-      offlineModels,
-      ConfigPluginSource.node.replace(sourceLayer),
-      LocationServiceMap.node.replace(Layer.succeed(LocationServiceMap.Service, map)),
-      Instance.node.replace(
-        Layer.succeed(Instance.Service, { provide: (session) => Effect.provide(map.get(session.location)) }),
-      ),
-    ]
-    return map
-  }),
-)
-
 const supervised = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SdkPlugins.node, LocationServiceMap.node]), [
     Global.node.replace(tempGlobalLayer),
     offlineModels,
-    LocationServiceMap.node.replace(instances),
+    ConfigPluginSource.node.replace(sourceLayer),
   ]),
 )
 

@@ -38,9 +38,8 @@
 // developing-today/code) ran the CLI at inference time and could not
 // emit a client tool call at all.
 import { Effect } from "effect"
-import { Route } from "../route/client.js"
+import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import { type LLMRequest, SystemPart } from "../schema/index.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
@@ -104,13 +103,11 @@ export const protocol = Protocol.make({
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "_claude",
-  providerMetadataKey: "_claude",
+export const api = Api.http({
+  name: ADAPTER,
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(AnthropicMessages.PATH, { baseURL: AnthropicMessages.DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: AnthropicMessages.PATH,
   transport: AnthropicMessages.transport<AnthropicMessages.AnthropicMessagesBody>(),
   headers: () => ({
     "anthropic-version": "2023-06-01",
@@ -118,6 +115,11 @@ export const route = Route.make({
     "x-app": "cli",
     "user-agent": CLI_USER_AGENT,
   }),
+}).with({
+  baseURL: AnthropicMessages.DEFAULT_BASE_URL,
+  auth: Auth.none,
+  metadataKey: "_claude",
 })
+export const route = api
 
 export * as ClaudeCodeMessages from "./claude-code-messages.js"

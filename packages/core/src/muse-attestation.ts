@@ -61,7 +61,7 @@ export * as MuseAttestation from "./muse-attestation.js"
  * route demotion/failover sees it. That is the one remaining
  * caller-visible diff from the door, and it is why #1443 stays open.
  */
-import { AssistantMessage, Message, StreamEvent, ToolChoice, ToolEntry, type AIError, type TextResponse, type ToolEntryInput } from "@opencode/ai/effect"
+import { AssistantMessage, Message, StreamEvent, ToolEntry, type AIError, type TextResponse, type ToolEntryInput } from "@opencode/ai/effect"
 import type { CompletionInput } from "./generate.js"
 import { ownValue } from "./util/record.js"
 
@@ -119,14 +119,12 @@ const aliasEntry = (entry: ToolEntryInput, plan: Plan): ToolEntryInput => {
 }
 
 const aliasToolChoice = (choice: CompletionInput["toolChoice"], plan: Plan): CompletionInput["toolChoice"] => {
-  if (choice === undefined) return undefined
-  const made = ToolChoice.make(choice)
-  if (made.type === "tool" && made.name !== undefined && plan.forward.has(made.name))
-    return new ToolChoice({
-      type: "tool",
-      name: plan.forward.get(made.name)!,
-      ...(made.disableParallelToolUse !== undefined ? { disableParallelToolUse: made.disableParallelToolUse } : {}),
-    })
+  if (choice === undefined || typeof choice === "string") return choice
+  if (choice.type === "tool" && plan.forward.has(choice.name))
+    return {
+      ...choice,
+      name: plan.forward.get(choice.name)!,
+    }
   return choice
 }
 

@@ -28,7 +28,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { CommandCode } from "../protocols/commandcode.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
 import { CommandCodeAuth, type CredentialSources } from "./commandcode-auth.js"
 
 export const id = ProviderID.make("_commandcode")
@@ -82,7 +82,7 @@ export const MODELS: ReadonlyArray<ModelPreset> = [
   { id: "xai/grok-4.5", name: "Grok 4.5 (Command Code)" },
 ]
 
-export const route = CommandCode.route
+export const route = CommandCode.api
 export const routes = [route]
 
 /**
@@ -106,20 +106,21 @@ const resolveBaseURL = (baseURL: string | undefined): string => {
   return baseURL.replace(/\/+$/, "") === HOSTED_PROVIDER_API_BASE_URL ? CommandCode.DEFAULT_BASE_URL : baseURL
 }
 
-const configuredRoute = (input: Config) => {
+const configuredApi = (input: Config) => {
   const { baseURL, auth, apiKey, sources, cliVersion, ...rest } = input
-  return CommandCode.route.with({
-    ...rest,
-    provider: id,
-    endpoint: { baseURL: resolveBaseURL(baseURL) },
+  return CommandCode.api.with<ProviderOptionsInput>({
+    baseURL: resolveBaseURL(baseURL),
     auth: CommandCodeAuth.commandCodeAuth({ auth, apiKey, sources, cliVersion }),
+    metadataKey: id,
+    options: rest,
   })
 }
 
 export const configure = (input: Config = {}) => {
   return {
     id,
-    model: (modelID: string | ModelID) => configuredRoute(input).model<ProviderOptionsInput>({ id: modelID }),
+    model: (modelID: string | ModelID) =>
+      LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredApi(input) }),
     configure,
   }
 }
@@ -134,8 +135,7 @@ export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["
     baseURL,
     apiKey,
     cliVersion,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions,
   }).model(modelID)
 

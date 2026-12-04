@@ -26,7 +26,7 @@ import type {
 } from "@opencode/schema/generate"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Cause, Context, Effect, Exit, Layer, Result, Schema, Stream } from "effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { Api, RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
@@ -288,10 +288,10 @@ const DOOR_PATHS: Readonly<Record<Dialect, string>> = {
  */
 export const passthroughDialect = (resolved: ModelResolver.Resolved, dialect: Dialect | undefined): Dialect | undefined => {
   if (dialect === undefined) return undefined
-  const route = resolved.model.route
-  if (NATIVE_DIALECTS.get(String(route.protocol)) !== dialect) return undefined
-  if (route.transport.id !== "http-json") return undefined
-  const path = route.endpoint.path
+  const api = Api.record(resolved.model.api)
+  if (NATIVE_DIALECTS.get(api.protocol.id) !== dialect) return undefined
+  if (api.transport.id !== "http-json") return undefined
+  const path = api.path
   if (typeof path === "string" && !path.endsWith(DOOR_PATHS[dialect])) return undefined
   return dialect
 }
@@ -828,7 +828,9 @@ export const layer = Layer.effect(
           Effect.catchTag("SessionRunnerModel.RouteUnavailableError", (error) =>
             Effect.fail(new UnavailableError({ message: error.message, service: ModelRoute.PROVIDER_ID })),
           ),
-          Effect.mapError((error) => resolutionError(input.model, "chat", error)),
+          Effect.mapError((error) =>
+            error._tag === "Generate.UnavailableError" ? error : resolutionError(input.model, "chat", error),
+          ),
         )
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)

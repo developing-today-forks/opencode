@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LLMClient, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Message, TextPart, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { ClaudeCode } from "../../src/providers/claude-code.js"
 import {
   ClaudeCodeMessages,
@@ -9,14 +9,15 @@ import {
   OAUTH_BETA_HEADER,
   stripGitRepoEnvLine,
 } from "../../src/protocols/claude-code-messages.js"
-import * as AnthropicMessages from "../../src/protocols/anthropic-messages.js"
-import { Auth } from "../../src/route.js"
+import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { Auth } from "../../src/route/auth.js"
 import { SystemPart } from "../../src/schema/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = ClaudeCode.configure({ accessToken: "fixture-oauth-token" }).model("claude-haiku-5-5")
 
@@ -37,7 +38,7 @@ it.effect("Claude Code provider stays wired to the Claude Code Messages protocol
     expect(ClaudeCode.id).toBe("_claude")
     expect(ClaudeCode.provider.id).toBe("_claude")
     expect(typeof ClaudeCode.model).toBe("function")
-    expect(ClaudeCode.route.id).toBe(ClaudeCodeMessages.route.id)
+    expect(ClaudeCode.route.name).toBe(ClaudeCodeMessages.api.name)
     expect(model.provider).toBe("_claude")
     expect(ClaudeCode.MODELS.map((preset) => preset.id)).toEqual([
       "claude-haiku-5-5",
@@ -52,7 +53,7 @@ it.effect("Claude Code route points at the Anthropic Messages endpoint the CLI c
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.route.endpoint, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.anthropic.com/v1/messages")
   }),
 )
@@ -60,7 +61,7 @@ it.effect("Claude Code route points at the Anthropic Messages endpoint the CLI c
 it.effect("Claude Code route carries the OAuth beta flags and the CLI's client headers", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
-    const headers = model.route.headers?.({ request }) ?? {}
+    const headers = model.api.headers?.({ request }) ?? {}
     expect(headers["anthropic-version"]).toBe("2023-06-01")
     expect(headers["anthropic-beta"]).toBe(OAUTH_BETA_HEADER)
     expect(headers["anthropic-beta"]).toContain("claude-code-20250219")
@@ -68,7 +69,7 @@ it.effect("Claude Code route carries the OAuth beta flags and the CLI's client h
     expect(headers["x-app"]).toBe("cli")
     expect(headers["user-agent"]).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/)
     // The OAuth credential is a Bearer token, never an API key.
-    const authHeaders = yield* model.route.auth.apply({
+    const authHeaders = yield* model.api.auth.apply({
       request,
       method: "POST",
       url: "https://api.anthropic.com/v1/messages",
@@ -128,7 +129,7 @@ it.effect("history tool calls and results replay as tool_use / tool_result block
         messages: [
           Message.user("weather in Oslo?"),
           Message.assistant([
-            Message.text("checking"),
+            TextPart.make("checking"),
             ToolCallPart.make({ id: "toolu_1", name: "get_weather", input: { city: "Oslo" } }),
           ]),
           Message.tool({ id: "toolu_1", name: "get_weather", result: "sunny", resultType: "text" }),
@@ -157,7 +158,7 @@ it.effect("history tool calls and results replay as tool_use / tool_result block
 
 it.effect("Claude Code stream: a streamed tool_use block becomes a real client tool call", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model, messages: [Message.user("weather in Oslo?")], tools }),
     ).pipe(
       Effect.provide(
@@ -189,7 +190,7 @@ it.effect("Claude Code stream: a streamed tool_use block becomes a real client t
     expect(response.toolCalls[0].name).toBe("get_weather")
     expect(response.toolCalls[0].id).toBe("toolu_1")
     expect(response.toolCalls[0].input).toEqual({ city: "Oslo" })
-    expect(response.finishReason?.normalized).toBe("tool-calls")
+    expect(response.finish.reason).toBe("tool-calls")
     expect(response.usage?.inputTokens).toBe(9)
     expect(response.usage?.outputTokens).toBe(4)
   }),
@@ -255,9 +256,11 @@ it.effect("a system prompt without the git-repo line compiles byte-identical (#1
 
 it.effect("the strip is scoped to the claude-code route: the API-key Anthropic route keeps the line (#1819)", () =>
   Effect.gen(function* () {
-    const anthropic = AnthropicMessages.route
-      .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-      .model({ id: "claude-sonnet-4-5" })
+    const anthropic = LanguageModel.make({
+      id: "claude-sonnet-4-5",
+      provider: "anthropic",
+      api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.test/v1/", auth: Auth.header("x-api-key", "test") }),
+    })
     const compiled = yield* compileRequest(
       ai.request({ model: anthropic, system: [SystemPart.make(envBlock("yes"))], prompt: "hi" }),
     )

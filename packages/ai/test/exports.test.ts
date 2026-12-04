@@ -46,7 +46,36 @@ describe("public exports", () => {
   })
 
   test("package exports no protocol modules", () => {
-    expect(Object.keys(manifest.exports).filter((path) => path.startsWith("./protocols"))).toEqual([])
+    // Fork deviation: upstream moved protocol modules behind `./internal/protocols` and exports none. The fork
+    // still exports these subpaths for its own callers (core tests import `@opencode/ai/protocols`,
+    // `./protocols/antigravity`, `./protocols/openai-decisions` and `./protocols/openai-transcription`). The list is
+    // pinned so no further protocol module is exported without updating it deliberately.
+    expect(Object.keys(manifest.exports).filter((path) => path.startsWith("./protocols"))).toEqual([
+      "./protocols",
+      "./protocols/alibaba-images",
+      "./protocols/cloudflare-run-decisions",
+      "./protocols/cloudflare-workers-ai-images",
+      "./protocols/deepgram-transcription",
+      "./protocols/google-decisions",
+      "./protocols/google-images",
+      "./protocols/google-interactions-video",
+      "./protocols/google-speech",
+      "./protocols/google-transcription",
+      "./protocols/openai-chat",
+      "./protocols/openai-decisions",
+      "./protocols/openai-embeddings",
+      "./protocols/openai-images",
+      "./protocols/openrouter-video",
+      "./protocols/openai-responses",
+      "./protocols/openai-speech",
+      "./protocols/openai-transcription",
+      "./protocols/seedance-video",
+      "./protocols/system-one",
+      "./protocols/xai-images",
+      "./protocols/xai-video",
+      "./protocols/zai-images",
+      "./protocols/antigravity",
+    ])
     expect(manifest.exports["./apis"]).toBe("./src/apis.ts")
   })
 

@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
 import { and, asc, eq, lte, notInArray, or } from "drizzle-orm"
-import { Array, Context, DateTime, Effect, Layer, Option, Schema } from "effect"
+import { absurd, Array, Context, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Command,
@@ -765,7 +765,7 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
-const kind = (type: Item["type"]): "prompt" | "control" => {
+const kind = (type: Promotion["type"]): "prompt" | "control" | "operation" => {
   switch (type) {
     case "user":
     case "synthetic":
@@ -773,6 +773,9 @@ const kind = (type: Item["type"]): "prompt" | "control" => {
     case "compaction":
     case "move":
       return "control"
+    case "shell":
+    case "command":
+      return "operation"
     default:
       return absurd(type)
   }

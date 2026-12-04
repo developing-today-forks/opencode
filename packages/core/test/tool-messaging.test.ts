@@ -32,6 +32,9 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { Reference } from "@opencode/core/reference"
 import { Rpc } from "@opencode/core/rpc"
+import { PushList } from "@opencode/core/push/list"
+import { PushSender } from "@opencode/core/push/sender"
+import { PushWatcher } from "@opencode/core/push/watcher"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
@@ -99,6 +102,9 @@ const it = testEffect(
       Agent.node,
       AISDK.node,
       Provider.node,
+      PushList.node,
+      PushSender.node,
+      PushWatcher.node,
       Model.node,
       Command.node,
       Integration.node,

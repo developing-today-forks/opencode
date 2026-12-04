@@ -1,29 +1,29 @@
 import { describe, expect } from "bun:test"
-import { AIError, LLMEvent, ProviderInternalError } from "@opencode/ai/effect"
+import { AIError, StreamEvent, ProviderInternalError } from "@opencode/ai/effect"
 import { SessionHedge } from "@opencode/core/session/runner/hedge"
 import { Effect, Option, Stream } from "effect"
 import { it } from "./lib/effect"
 
 const answer = (id: string) => [
-  LLMEvent.stepStart({ index: 0 }),
-  LLMEvent.textStart({ id }),
-  LLMEvent.textDelta({ id, text: id }),
+  StreamEvent.stepStart({ index: 0 }),
+  StreamEvent.textStart({ id }),
+  StreamEvent.textDelta({ id, text: id }),
 ]
 const failure = new AIError({ reason: new ProviderInternalError({ message: "down" }) })
 
 /** A stream that stays silent for `delay` and then emits `events`, or fails. */
-const after = (delay: number, events: readonly LLMEvent[], error?: AIError) =>
+const after = (delay: number, events: readonly StreamEvent[], error?: AIError) =>
   Stream.fromEffect(Effect.sleep(delay)).pipe(
     Stream.flatMap(() => (error ? Stream.fail(error) : Stream.fromIterable(events))),
   )
 
-const texts = (stream: Stream.Stream<LLMEvent, AIError>) =>
+const texts = (stream: Stream.Stream<StreamEvent, AIError>) =>
   stream.pipe(
     Stream.runCollect,
     Effect.map((events) => events.flatMap((event) => (event.type === "text-delta" ? [event.text] : []))),
   )
 
-const hedge = (stream: Stream.Stream<LLMEvent, AIError>) => Effect.succeed(Option.some({ value: "hedge", stream }))
+const hedge = (stream: Stream.Stream<StreamEvent, AIError>) => Effect.succeed(Option.some({ value: "hedge", stream }))
 
 describe("SessionHedge.race", () => {
   it.live("keeps the primary when it answers before the hedge delay, and never starts the hedge", () =>
@@ -113,7 +113,7 @@ describe("SessionHedge.race", () => {
   it.live("fails a leg whose non-output flood overflows the buffer bound instead of buffering without limit", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const flood = Array.from({ length: 64 }, () => LLMEvent.stepStart({ index: 0 }))
+        const flood = Array.from({ length: 64 }, () => StreamEvent.stepStart({ index: 0 }))
         const result = yield* SessionHedge.race({
           primary: Stream.fromIterable(flood),
           afterMs: 200,
@@ -132,7 +132,7 @@ describe("SessionHedge.race", () => {
   it.live("hands the win to the hedge when the primary overflows after the hedge started", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const flood = Array.from({ length: 64 }, () => LLMEvent.stepStart({ index: 0 }))
+        const flood = Array.from({ length: 64 }, () => StreamEvent.stepStart({ index: 0 }))
         const result = yield* SessionHedge.race({
           primary: after(50, flood),
           afterMs: 30,
@@ -150,9 +150,9 @@ describe("SessionHedge.race", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const burst = [
-          LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.textStart({ id: "winner" }),
-          ...Array.from({ length: 500 }, (_, i) => LLMEvent.textDelta({ id: "winner", text: `t${i}` })),
+          StreamEvent.stepStart({ index: 0 }),
+          StreamEvent.textStart({ id: "winner" }),
+          ...Array.from({ length: 500 }, (_, i) => StreamEvent.textDelta({ id: "winner", text: `t${i}` })),
         ]
         const result = yield* SessionHedge.race({
           primary: Stream.fromIterable(burst),
@@ -176,9 +176,9 @@ describe("SessionHedge.race", () => {
       Effect.gen(function* () {
         const deltas = Array.from({ length: 200 }, (_, i) => `d${i}`)
         const events = [
-          LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.textStart({ id: "long" }),
-          ...deltas.map((text) => LLMEvent.textDelta({ id: "long", text })),
+          StreamEvent.stepStart({ index: 0 }),
+          StreamEvent.textStart({ id: "long" }),
+          ...deltas.map((text) => StreamEvent.textDelta({ id: "long", text })),
         ]
         const result = yield* SessionHedge.race({
           primary: after(10, events),

@@ -18,6 +18,7 @@ import { mergeProviderOptions } from "../src/schema/index.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, fixedResponse } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
+import { generateResponse } from "./lib/response.js"
 import { sseEvents } from "./lib/sse.js"
 
 const TargetJson = Schema.fromJsonString(Schema.Unknown)
@@ -645,14 +646,19 @@ describe("request option precedence", () => {
 })
 
 describe("http.rawBody pass-through (#1146)", () => {
+  const rawBodyModel = () =>
+    LanguageModel.make({
+      id: "gpt-4o-mini",
+      provider: "openai",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", auth: Auth.bearer("test") }),
+    })
+
   it.effect("sends the raw body byte-for-byte and still decodes the response through the protocol", () =>
     Effect.gen(function* () {
       const seen: string[] = []
-      const model = OpenAIChat.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-        .model({ id: "gpt-4o-mini" })
+      const model = rawBodyModel()
       const raw = `{"model":"gpt-4o-mini", "stream":true,  "messages":[{"role":"user","content":"hi"}], "vendor_extension":{"x":1}}`
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say hello.", http: { rawBody: raw } })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Say hello.", http: { rawBody: raw } })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -671,11 +677,9 @@ describe("http.rawBody pass-through (#1146)", () => {
 
   it.effect("rejects a raw body that is not a JSON object", () =>
     Effect.gen(function* () {
-      const model = OpenAIChat.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1" }, auth: Auth.bearer("test") })
-        .model({ id: "gpt-4o-mini" })
+      const model = rawBodyModel()
       const result = yield* Effect.result(
-        AI.generate(ai.request({ model, prompt: "Say hello.", http: { rawBody: "[1,2]" } })).pipe(
+        generateResponse(ai.request({ model, prompt: "Say hello.", http: { rawBody: "[1,2]" } })).pipe(
           Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "stop")))),
         ),
       )

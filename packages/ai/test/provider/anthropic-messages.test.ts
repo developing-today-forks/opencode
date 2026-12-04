@@ -2340,7 +2340,7 @@ describe("Anthropic Messages route", () => {
   it.effect("skips streamed blocks whose type only matches an Object prototype key", () =>
     Effect.gen(function* () {
       for (const type of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"]) {
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(

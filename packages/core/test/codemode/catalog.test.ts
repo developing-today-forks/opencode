@@ -589,7 +589,7 @@ describe("CodeModeCatalog surrogate-pair guard (#1973)", () => {
   test("a pair straddling the description cut is dropped whole", () => {
     // The cut is at DESCRIPTION_LIMIT - 3 (2_000), so the pair starts one code unit before it.
     const description = "a".repeat(1_996) + "\u{1F600}" + "b".repeat(10)
-    const catalog = CodeModeCatalog.summarize({ tools: [entry("alpha.tool", description)] })
+    const catalog = CodeModeCatalog.summarize({ tools: [entry("alpha.tool", description)] }, { budget: Infinity })
     const line = catalog.namespaces[0]?.entries[0]?.line ?? ""
     expect(line.isWellFormed()).toBe(true)
     expect(line).toContain("a".repeat(1_996) + "...")

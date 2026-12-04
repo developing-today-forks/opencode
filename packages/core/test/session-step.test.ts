@@ -3014,7 +3014,7 @@ describe("the route log and pool health time the model's response, not the step 
         const step = yield* timedStep({
           health: threshold.health,
           response: TestLLM.complete(
-            { reason: { normalized: "tool-calls" }, usage: { outputTokens: OUTPUT_TOKENS } },
+            { reason: "tool-calls", usage: { outputTokens: OUTPUT_TOKENS } },
             StreamEvent.toolCall({ id: "call-build", name: "build", input: {} }),
           ),
           tool: Effect.sleep(WAIT_MS),
@@ -3036,7 +3036,7 @@ describe("the route log and pool health time the model's response, not the step 
 
     it.live(`a slow stream is slow by ${threshold.name}`, () =>
       Effect.gen(function* () {
-        const reason = { normalized: "stop" } as const
+        const reason = "stop" as const
         const step = yield* timedStep({
           health: threshold.health,
           response: Stream.fromIterable([
@@ -3452,7 +3452,7 @@ describe("empty-completion streak (#1903)", () => {
   ]
   const limit = { context: 100_000, output: 1_000 }
   const empty = {
-    reason: { normalized: "stop" },
+    reason: "stop",
     usage: {
       inputTokens: 110_000,
       outputTokens: 4,
@@ -3651,7 +3651,7 @@ describe("empty-completion streak (#1903)", () => {
       )
       const productive = TestLLM.complete(
         {
-          reason: { normalized: "stop" },
+          reason: "stop",
           usage: {
             inputTokens: 100,
             outputTokens: 12,

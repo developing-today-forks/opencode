@@ -317,9 +317,13 @@ export function make<
     runtimes.set(key, made)
     return made
   }
+  // A compiled `Script` has no prelude in it, so with libraries the program runs from its source with the prelude ahead.
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
     reported(
-      runtimeFor(programOptions?.extensions).program(prelude.text + code, { bindings, runId: programOptions?.runId }),
+      runtimeFor(programOptions?.extensions).program(
+        prelude.lines === 0 ? code : prelude.text + (typeof code === "string" ? code : code.code),
+        { bindings, runId: programOptions?.runId },
+      ),
       prelude.lines,
     )
   return {
@@ -500,15 +504,22 @@ const outcome = (ended: Language.Outcome, preludeLines: number): Outcome => {
   }
 }
 
-const shiftLocation = <D extends { readonly location?: { readonly line: number; readonly column: number } }>(
+const shiftLocation = <
+  D extends { readonly message: string; readonly location?: { readonly line: number; readonly column: number } },
+>(
   entry: D,
   preludeLines: number,
 ): D => {
-  if (preludeLines === 0 || entry.location === undefined) return entry
+  if (preludeLines === 0) return entry
+  // The language formats each frame's `<program>:line:column` into the message too, counting the prelude's lines.
+  const message = entry.message.replace(/<program>:(\d+):(\d+)/g, (frame, line: string, column: string) =>
+    Number(line) > preludeLines ? `<program>:${Number(line) - preludeLines}:${column}` : frame,
+  )
+  if (entry.location === undefined) return { ...entry, message }
   const { location, ...rest } = entry
   // A location inside the prelude is library code, which has no line in the program.
-  if (location.line <= preludeLines) return rest as D
-  return { ...rest, location: { ...location, line: location.line - preludeLines } } as D
+  if (location.line <= preludeLines) return { ...rest, message } as D
+  return { ...rest, message, location: { ...location, line: location.line - preludeLines } } as D
 }
 
 const libraryNamePattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/

@@ -1,8 +1,19 @@
 import { describe, expect, test } from "bun:test"
-import { LanguageModel, LLMEvent, LLMResponse } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import {
+  LanguageModel,
+  Message,
+  ReasoningPart,
+  StreamEvent,
+  TextPart,
+  ToolCallPart,
+  Usage,
+  type FinishReason,
+  type TextResponse,
+  type UsageInput,
+} from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { AISDK } from "@opencode/core/aisdk"
 import { ChatStreamTranslator, MessagesStreamTranslator, ResponsesStreamTranslator, completionBody, errorFrame, messagesBody, messagesErrorBody, messagesErrorFrame, chainResponsesInput, parseChatRequest, parseMessagesRequest, parseResponsesRequest, responsesBody } from "@opencode/core/completions"
 import { Generate } from "@opencode/core/generate"
@@ -13,6 +24,16 @@ import { Provider } from "@opencode/core/provider"
 import { Npm } from "@opencode/util/npm"
 import { Effect, Layer, Stream } from "effect"
 import { testEffect } from "./lib/effect"
+
+const textResponse = (
+  content: Message.AssistantContentInput,
+  reason: FinishReason,
+  usage?: UsageInput,
+): TextResponse => ({
+  message: Message.assistant(content),
+  finish: { reason },
+  ...(usage === undefined ? {} : { usage: Usage.make(usage) }),
+})
 
 // ---------------------------------------------------------- translation
 
@@ -79,7 +100,7 @@ testEffect(Layer.empty).effect("translates tools, tool calls, and tool results",
     })
     expect(value.input.tools).toHaveLength(1)
     expect(value.input.tools?.[0]).toMatchObject({ name: "lookup", description: "Look up weather" })
-    expect(value.input.toolChoice).toBe("lookup")
+    expect(value.input.toolChoice).toEqual({ type: "tool", name: "lookup" })
     expect(value.input.generation).toMatchObject({ temperature: 0.5, maxTokens: 128 })
     const assistant = value.input.messages[1]
     expect(assistant?.role).toBe("assistant")
@@ -101,11 +122,7 @@ testEffect(Layer.empty).effect("rejects unsupported wire features loudly", () =>
 
 testEffect(Layer.empty).effect("renders a completion in the OpenAI wire shape", () =>
   Effect.sync(() => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.textDelta({ id: "t1", text: "Hello" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse("Hello", "stop", { inputTokens: 5, outputTokens: 2, totalTokens: 7 })
     const body = completionBody({ id: "chatcmpl-x", created: 1, model: "workhorse", response }) as {
       choices: Array<{ message: { content: string | null }; finish_reason: string }>
       usage: { prompt_tokens: number; completion_tokens: number }
@@ -118,11 +135,11 @@ testEffect(Layer.empty).effect("renders a completion in the OpenAI wire shape", 
 
 testEffect(Layer.empty).effect("renders tool calls with JSON arguments and a tool_calls finish", () =>
   Effect.sync(() => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 3, outputTokens: 4 } }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse(
+      [ToolCallPart.make({ id: "call_1", name: "lookup", input: { city: "Austin" } })],
+      "tool-calls",
+      { inputTokens: 3, outputTokens: 4 },
+    )
     const body = completionBody({ id: "chatcmpl-x", created: 1, model: "workhorse", response }) as {
       choices: Array<{
         message: { content: string | null; tool_calls: Array<{ function: { name: string; arguments: string } }> }
@@ -139,9 +156,9 @@ testEffect(Layer.empty).effect("streams chunks with a role first frame and a fin
   Effect.sync(() => {
     const translator = new ChatStreamTranslator({ id: "chatcmpl-x", created: 1, model: "workhorse" })
     const frames = [
-      LLMEvent.textDelta({ id: "t1", text: "Hello" }),
-      LLMEvent.textDelta({ id: "t1", text: " world" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 5, outputTokens: 2 } }),
+      StreamEvent.textDelta({ id: "t1", text: "Hello" }),
+      StreamEvent.textDelta({ id: "t1", text: " world" }),
+      StreamEvent.finish({ reason: "stop", usage: { inputTokens: 5, outputTokens: 2 } }),
     ].flatMap((event) => translator.push(event))
     expect(frames).toHaveLength(3)
     expect(frames[0]).toContain('"role":"assistant"')
@@ -157,7 +174,7 @@ const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: OpenAIChat.route })
+const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", api: OpenAIChat.api })
 
 const providers = Layer.mock(Provider.Service, {
   get: () => Effect.undefined,
@@ -173,7 +190,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -213,7 +229,7 @@ it.effect("complete runs a stateless chat completion through the resolver", () =
       system: "Be terse.",
       messages: [{ role: "user", content: "Return exactly OK" }],
     })
-    expect(response.text).toBe("OK")
+    expect(Message.text(response.message)).toBe("OK")
   }),
 )
 
@@ -226,8 +242,11 @@ it.effect("stream emits the completion as LLM events", () =>
         messages: [{ role: "user", content: "Return exactly OK" }],
       }),
     )
-    const response = LLMResponse.fromEvents([...events])
-    expect(response?.text).toBe("OK")
+    const text = Array.from(events)
+      .flatMap((event) => (event.type === "text-delta" ? [event.text] : []))
+      .join("")
+    expect(text).toBe("OK")
+    expect(Array.from(events).at(-1)?.type).toBe("finish")
   }),
 )
 
@@ -323,10 +342,10 @@ describe("responses door translation", () => {
 
   test("responses stream translator accumulates the output items for the item store", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_s", created: 1, model: "m" })
-    translator.push(LLMEvent.textDelta({ id: "block_1", text: "Hel" }))
-    translator.push(LLMEvent.textDelta({ id: "block_1", text: "lo" }))
-    translator.push(LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } }))
-    translator.push(LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 5, outputTokens: 2 } }))
+    translator.push(StreamEvent.textDelta({ id: "block_1", text: "Hel" }))
+    translator.push(StreamEvent.textDelta({ id: "block_1", text: "lo" }))
+    translator.push(StreamEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } }))
+    translator.push(StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 5, outputTokens: 2 } }))
     expect(translator.completed).toBe(true)
     expect(translator.usage?.inputTokens).toBe(5)
     const items = translator.outputItems()
@@ -336,11 +355,7 @@ describe("responses door translation", () => {
   })
 
   test("responses body carries message output and usage", () => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.textDelta({ id: "t1", text: "Hello!" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 4, outputTokens: 6 } }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse("Hello!", "stop", { inputTokens: 4, outputTokens: 6 })
     const body = responsesBody({
       id: "resp_fixed",
       created: 1700000000,
@@ -367,12 +382,12 @@ describe("responses door translation", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_s", created: 1, model: "m" })
     const parsed = parseFrames([
       translator.start(),
-      ...translator.push(LLMEvent.textDelta({ id: "block_1", text: "Hel" })),
-      ...translator.push(LLMEvent.textDelta({ id: "block_1", text: "lo" })),
-      ...translator.push(LLMEvent.toolInputStart({ id: "call_1", name: "lookup" })),
-      ...translator.push(LLMEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '{"city":' })),
-      ...translator.push(LLMEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '"Austin"}' })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 5, outputTokens: 2 } })),
+      ...translator.push(StreamEvent.textDelta({ id: "block_1", text: "Hel" })),
+      ...translator.push(StreamEvent.textDelta({ id: "block_1", text: "lo" })),
+      ...translator.push(StreamEvent.toolInputStart({ id: "call_1", name: "lookup" })),
+      ...translator.push(StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '{"city":' })),
+      ...translator.push(StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '"Austin"}' })),
+      ...translator.push(StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 5, outputTokens: 2 } })),
     ])
     expect(parsed.map((data) => data.type)).toEqual([
       "response.created",
@@ -421,8 +436,8 @@ describe("responses door translation", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_s", created: 1, model: "m" })
     const parsed = parseFrames([
       translator.start(),
-      ...translator.push(LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "tool-calls" } })),
+      ...translator.push(StreamEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } })),
+      ...translator.push(StreamEvent.finish({ reason: "tool-calls" })),
     ])
     expect(parsed.map((data) => data.type)).toEqual([
       "response.created",
@@ -451,10 +466,10 @@ describe("responses door translation", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_s", created: 1, model: "m" })
     const raw = [
       translator.start(),
-      ...translator.push(LLMEvent.reasoningDelta({ id: "r1", text: "think" })),
-      ...translator.push(LLMEvent.reasoningDelta({ id: "r1", text: "ing" })),
-      ...translator.push(LLMEvent.textDelta({ id: "block_1", text: "Answer" })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 3, outputTokens: 4 } })),
+      ...translator.push(StreamEvent.reasoningDelta({ id: "r1", text: "think" })),
+      ...translator.push(StreamEvent.reasoningDelta({ id: "r1", text: "ing" })),
+      ...translator.push(StreamEvent.textDelta({ id: "block_1", text: "Answer" })),
+      ...translator.push(StreamEvent.finish({ reason: "stop", usage: { inputTokens: 3, outputTokens: 4 } })),
     ]
     expect(raw.join("")).not.toContain("response.reasoning_text.delta")
     const parsed = parseFrames(raw)
@@ -488,12 +503,10 @@ describe("responses door translation", () => {
   })
 
   test("responses body surfaces reasoning as a reasoning item, matching the stream shape", () => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.reasoningDelta({ id: "r1", text: "thinking" }),
-      LLMEvent.textDelta({ id: "t1", text: "Hello!" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 4, outputTokens: 6 } }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse([ReasoningPart.make("thinking"), TextPart.make("Hello!")], "stop", {
+      inputTokens: 4,
+      outputTokens: 6,
+    })
     const body = responsesBody({ id: "resp_fixed", created: 1700000000, model: "m", response }) as any
     expect(body.output[0]).toEqual({
       type: "reasoning",
@@ -523,8 +536,8 @@ describe("responses door translation", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_s", created: 1, model: "m" })
     const frames = [
       translator.start(),
-      ...translator.push(LLMEvent.textDelta({ id: "block_1", text: "Hi" })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "stop" } })),
+      ...translator.push(StreamEvent.textDelta({ id: "block_1", text: "Hi" })),
+      ...translator.push(StreamEvent.finish({ reason: "stop" })),
     ].join("")
     expect(frames).toContain("event: response.created")
     expect(frames).toContain("response.output_text.delta")
@@ -631,15 +644,11 @@ describe("messages door translation", () => {
   })
 
   test("messages body carries text and tool_use blocks, stop_reason, and Anthropic usage", () => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.textDelta({ id: "t1", text: "Hello" }),
-      LLMEvent.toolCall({ id: "toolu_1", name: "lookup", input: { city: "Austin" } }),
-      LLMEvent.finish({
-        reason: { normalized: "tool-calls" },
-        usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 6, cacheReadInputTokens: 4 },
-      }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse(
+      [TextPart.make("Hello"), ToolCallPart.make({ id: "toolu_1", name: "lookup", input: { city: "Austin" } })],
+      "tool-calls",
+      { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 6, cacheReadInputTokens: 4 },
+    )
     const body = messagesBody({ id: "msg_x", model: "workhorse", response }) as any
     expect(body.type).toBe("message")
     expect(body.role).toBe("assistant")
@@ -651,11 +660,7 @@ describe("messages door translation", () => {
   })
 
   test("messages body maps a length finish to max_tokens", () => {
-    const response = LLMResponse.fromEvents([
-      LLMEvent.textDelta({ id: "t1", text: "partial" }),
-      LLMEvent.finish({ reason: { normalized: "length" }, usage: { inputTokens: 3, outputTokens: 64 } }),
-    ])
-    if (!response) throw new Error("expected a completed response")
+    const response = textResponse("partial", "length", { inputTokens: 3, outputTokens: 64 })
     const body = messagesBody({ id: "msg_x", model: "workhorse", response }) as any
     expect(body.stop_reason).toBe("max_tokens")
     expect(body.usage).toEqual({ input_tokens: 3, output_tokens: 64 })
@@ -688,10 +693,10 @@ describe("messages door translation", () => {
     const translator = new MessagesStreamTranslator({ id: "msg_s", model: "workhorse" })
     const frames = [
       translator.start(),
-      ...translator.push(LLMEvent.textDelta({ id: "t1", text: "Hello" })),
-      ...translator.push(LLMEvent.textDelta({ id: "t1", text: " world" })),
-      ...translator.push(LLMEvent.toolCall({ id: "toolu_1", name: "lookup", input: { city: "Austin" } })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 5, outputTokens: 2 } })),
+      ...translator.push(StreamEvent.textDelta({ id: "t1", text: "Hello" })),
+      ...translator.push(StreamEvent.textDelta({ id: "t1", text: " world" })),
+      ...translator.push(StreamEvent.toolCall({ id: "toolu_1", name: "lookup", input: { city: "Austin" } })),
+      ...translator.push(StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 5, outputTokens: 2 } })),
     ]
     const text = frames.join("")
     const order = [

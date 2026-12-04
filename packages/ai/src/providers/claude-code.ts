@@ -40,7 +40,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { ClaudeCodeMessages } from "../protocols/claude-code-messages.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
 import { ClaudeCodeAuth, type CredentialSources } from "./claude-code-auth.js"
 
 export const id = ProviderID.make("_claude")
@@ -86,23 +86,24 @@ export const MODELS: ReadonlyArray<ModelPreset> = [
   { id: "claude-opus-5-5", name: "Opus 5.5 (Claude Code)" },
 ]
 
-export const route = ClaudeCodeMessages.route
+export const route = ClaudeCodeMessages.api
 export const routes = [route]
 
-const configuredRoute = (input: Config) => {
+const configuredApi = (input: Config) => {
   const { baseURL, auth, accessToken, sources, ...rest } = input
-  return ClaudeCodeMessages.route.with({
-    ...rest,
-    provider: id,
-    endpoint: { baseURL: baseURL ?? AnthropicMessages.DEFAULT_BASE_URL },
+  return ClaudeCodeMessages.api.with<ProviderOptionsInput>({
+    baseURL: baseURL ?? AnthropicMessages.DEFAULT_BASE_URL,
     auth: ClaudeCodeAuth.claudeCodeAuth({ auth, accessToken, sources }),
+    metadataKey: id,
+    options: rest,
   })
 }
 
 export const configure = (input: Config = {}) => {
   return {
     id,
-    model: (modelID: string | ModelID) => configuredRoute(input).model<ProviderOptionsInput>({ id: modelID }),
+    model: (modelID: string | ModelID) =>
+      LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredApi(input) }),
     configure,
   }
 }
@@ -116,8 +117,7 @@ export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["
   configure({
     baseURL,
     accessToken,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions,
   }).model(modelID)
 

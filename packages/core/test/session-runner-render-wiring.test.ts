@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { AIError, HttpContext, LanguageModel, ai, LLMEvent, QuotaExceededError, RateLimitError } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { AIError, HttpContext, LanguageModel, ai, StreamEvent, QuotaExceededError, RateLimitError } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -370,7 +370,7 @@ describe("live step wiring", () => {
         const assistantMessageID = SessionMessage.ID.create()
         yield* insertSession(sessionID, "render-wall")
         const primary = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "primary", provider: "openai", route: OpenAIChat.route }),
+          LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
           { capabilities, cost, limit },
         )
         const model = SessionRunnerModel.resolved(primary.model, {
@@ -428,7 +428,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "render-wall-absent")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", route: OpenAIChat.route }),
+        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -484,7 +484,7 @@ describe("live step wiring", () => {
         const assistantMessageID = SessionMessage.ID.create()
         yield* insertSession(sessionID, "wall-ending")
         const primary = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "primary", provider: "openai", route: OpenAIChat.route }),
+          LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
           { capabilities, cost, limit },
         )
         const model = SessionRunnerModel.resolved(primary.model, {
@@ -561,7 +561,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "wall-ending-absent")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", route: OpenAIChat.route }),
+        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -624,7 +624,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "wall-ending-short")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", route: OpenAIChat.route }),
+        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -687,14 +687,14 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "render-apply")
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "chooser-model", provider: "test", route: OpenAIChat.route }),
+        LanguageModel.make({ id: "chooser-model", provider: "test", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const chosenModel = `test/render-wiring-choice-${sessionID}`
       yield* llm.push(
         TestLLM.complete(
           {
-            reason: { normalized: "stop" },
+            reason: "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -704,7 +704,7 @@ describe("live step wiring", () => {
               reasoningTokens: 2,
             },
           },
-          LLMEvent.toolCall({ id: "call-render", name: RenderCard.RENDER_TOOL_NAME, input: {} }),
+          StreamEvent.toolCall({ id: "call-render", name: RenderCard.RENDER_TOOL_NAME, input: {} }),
         ),
       )
       const result = yield* steps

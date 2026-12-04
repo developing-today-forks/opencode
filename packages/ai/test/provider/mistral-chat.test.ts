@@ -557,7 +557,7 @@ describe("Mistral Chat", () => {
         ["[1,2]", "array"],
         ["null", "null"],
       ] as const) {
-        const error = yield* LLMClient.generate(request).pipe(
+        const error = yield* generateResponse(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
@@ -578,7 +578,7 @@ describe("Mistral Chat", () => {
 
   it.effect("rejects scalar arguments accumulated across fragments (#2229)", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

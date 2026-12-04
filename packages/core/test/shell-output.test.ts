@@ -242,7 +242,7 @@ if (process.platform !== "win32") {
         const info = yield* shell.create({ shell: "/bin/sh", command: "true", timeout: 0 })
         yield* shell.wait(info.id)
         expect(yield* shell.output(info.id)).toEqual({ output: "", cursor: 0, size: 0, truncated: false })
-        expect((yield* shell.result(info)).capture).toEqual({ output: "(no output)", truncated: false })
+        expect((yield* shell.result(info)).capture).toEqual({ output: "", truncated: false })
       }),
     ),
   )

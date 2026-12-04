@@ -2,14 +2,18 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Headers } from "effect/http"
 import { HttpContext, ai } from "../src/effect.js"
-import { LLMClient, RequestExecutor, WebSocketTransport } from "../src/route.js"
-import { configure } from "../src/providers/openai.js"
+import { RequestExecutor } from "../src/route/executor.js"
+import { WebSocketTransport } from "../src/route/transport/index.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { protocolStream } from "./lib/response.js"
 
-const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).chat("gpt-4.1-mini")
+const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini", {
+  api: "chat-completions",
+})
 const request = ai.request({ model, prompt: "Hello" })
 
 const limited = dynamicResponse((input) =>
@@ -32,7 +36,7 @@ describe("StreamOptions.onResponse", () => {
     Effect.gen(function* () {
       const order: string[] = []
       let http: HttpContext | undefined
-      const events = yield* LLMClient.stream(request, {
+      const events = yield* protocolStream(request, {
         onResponse: (value) => {
           order.push("response")
           http = value
@@ -57,7 +61,7 @@ describe("StreamOptions.onResponse", () => {
 
   it.effect("an observer that throws cannot break the stream it observes", () =>
     Effect.gen(function* () {
-      const events = yield* LLMClient.stream(request, {
+      const events = yield* protocolStream(request, {
         onResponse: () => {
           throw new Error("observer failed")
         },
@@ -68,7 +72,7 @@ describe("StreamOptions.onResponse", () => {
 
   it.effect("is optional", () =>
     Effect.gen(function* () {
-      const events = yield* LLMClient.stream(request).pipe(Stream.runCollect, Effect.provide(limited))
+      const events = yield* protocolStream(request).pipe(Stream.runCollect, Effect.provide(limited))
       expect(events.length).toBeGreaterThan(0)
     }),
   )
@@ -79,7 +83,7 @@ describe("StreamOptions.onResponse", () => {
       const rejected = dynamicResponse((input) =>
         Effect.succeed(input.respond("{}", { status: 429, headers: { "retry-after": "5" } })),
       )
-      const error = yield* LLMClient.stream(request, { onResponse: () => void calls++ }).pipe(
+      const error = yield* protocolStream(request, { onResponse: () => void calls++ }).pipe(
         Stream.runCollect,
         Effect.provide(rejected),
         Effect.flip,
@@ -102,7 +106,7 @@ describe("StreamOptions.onRejected", () => {
           }),
         ),
       )
-      const error = yield* LLMClient.stream(request, {
+      const error = yield* protocolStream(request, {
         onRejected: (failure) => {
           seen.push(failure.reason._tag)
         },
@@ -115,7 +119,7 @@ describe("StreamOptions.onRejected", () => {
   it.effect("an observer that throws cannot break the rejection it observes", () =>
     Effect.gen(function* () {
       const rejected = dynamicResponse((input) => Effect.succeed(input.respond("{}", { status: 429 })))
-      const error = yield* LLMClient.stream(request, {
+      const error = yield* protocolStream(request, {
         onRejected: () => {
           throw new Error("observer failed")
         },
@@ -127,7 +131,7 @@ describe("StreamOptions.onRejected", () => {
   it.effect("is optional", () =>
     Effect.gen(function* () {
       const rejected = dynamicResponse((input) => Effect.succeed(input.respond("{}", { status: 429 })))
-      const error = yield* LLMClient.stream(request).pipe(Stream.runCollect, Effect.provide(rejected), Effect.flip)
+      const error = yield* protocolStream(request).pipe(Stream.runCollect, Effect.provide(rejected), Effect.flip)
       expect(error.reason._tag).toBe("RateLimit")
     }),
   )

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
-import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
+import { CodeMode, Extension, Host, Namespace, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
   Effect.runPromise(CodeMode.make({ tools: { host: { call: tool } } }).execute("return await tools.host.call({})"))
@@ -1139,7 +1139,7 @@ describe("CodeMode public contract", () => {
             {
               path: "tools.many.tool13",
               description: "Numbered tool 13",
-              signature: "tools.many.tool13({\n  id: string,\n}): Promise<string>",
+              signature: "tools.many.tool13({ id: string }): Promise<string>",
             },
           ],
           remaining: 0,

@@ -7,6 +7,7 @@ import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { EventTable } from "@opencode/core/event/sql"
+import { FileAccess } from "@opencode/core/file-access"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -81,10 +82,15 @@ it.effect("settles a step whose provider repeats a tool call id", () =>
     const assistantMessageID = SessionMessage.ID.create()
     const steps = yield* SessionStep.make.pipe(
       Effect.provide(
-        Layer.mock(Snapshot.Service)({
-          capture: () => Effect.succeed(undefined),
-          files: () => Effect.succeed([]),
-        }),
+        Layer.merge(
+          Layer.mock(Snapshot.Service)({
+            capture: () => Effect.succeed(undefined),
+            files: () => Effect.succeed([]),
+          }),
+          Layer.mock(FileAccess.Service)({
+            authorizeRead: () => Effect.die("unused"),
+          }),
+        ),
       ),
     )
     yield* db

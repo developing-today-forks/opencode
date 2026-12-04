@@ -937,7 +937,9 @@ describe("AIError details", () => {
 
     expect([failure(500, "false").retryHint, failure(500, "true").retryHint]).toEqual([false, true])
     expect([failure(200, "false").retryHint, failure(200, "true").retryHint]).toEqual([undefined, undefined])
-    expect(failure(500, "false").isRetryable).toBe(false)
+    // Fork #2225: `isRetryable` is classification only and never follows the wire header, so a failed response's
+    // `x-should-retry: false` does not suppress a retryable transport failure (upstream's version expects false here).
+    expect(failure(500, "false").isRetryable).toBe(true)
     expect(failure(200, "false").isRetryable).toBe(true)
   })
 
@@ -955,6 +957,7 @@ describe("AIError details", () => {
 // or any proxy — must neither force a never-retry class to retry nor
 // suppress a retryable one, in either header direction, for any class.
 describe("isRetryable ignores the wire x-should-retry header (#2225)", () => {
+  const isRetryable = (error: AIError) => error.isRetryable
   const http = (value: string) =>
     new HttpContext({ url: "https://example.com", status: 500, headers: { "x-should-retry": value } })
   type Make = (http?: HttpContext) => AIError["reason"]
@@ -1017,11 +1020,9 @@ describe("provider error classification: spend walls stated in text (code#8086)"
     ).toMatchObject({ _tag: "QuotaExceeded" })
     // A quota wall is not retryable on the same leg: the session walks on.
     expect(
-      isRetryable(
-        new AIError({
-          reason: classifyProviderFailure({ message: "insufficient credits", status: 400 }),
-        }),
-      ),
+      new AIError({
+        reason: classifyProviderFailure({ message: "insufficient credits", status: 400 }),
+      }).isRetryable,
     ).toBe(false)
   })
 

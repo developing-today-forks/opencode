@@ -88,7 +88,8 @@
  * test/facade-parity.test.ts -t "route proxy"` (or "codex" / "muse").
  */
 import { describe, expect, test } from "bun:test"
-import { LLMEvent, LLMResponse } from "@opencode/ai/effect"
+import { ai, StreamEvent, type TextResponse } from "@opencode/ai/effect"
+import { Effect, Stream } from "effect"
 import { applyRouteSystem } from "@opencode/core/generate"
 import {
   ChatStreamTranslator,
@@ -164,10 +165,14 @@ const expectDiffs = (door: unknown, facade: unknown, declared: ReadonlyArray<Dec
 
 // ------------------------------------------------------------ replay helpers
 
-const responseOf = (events: ReadonlyArray<LLMEvent>) => {
-  const response = LLMResponse.fromEvents([...events])
-  if (!response) throw new Error("expected a completed canonical response")
-  return response
+/** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
+const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
+  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  return {
+    message: collected.message,
+    finish: collected.finish,
+    ...(collected.usage === undefined ? {} : { usage: collected.usage }),
+  }
 }
 
 /** Parse SSE frames into projected chunk objects: the grammar a chat
@@ -197,7 +202,7 @@ const chatFramesOf = (frames: ReadonlyArray<string>) =>
  * appends Completions.DONE_FRAME after every stream
  * (packages/server/src/handlers/completions.ts), so it is part of the
  * recorded façade grammar here. */
-const facadeChatFrames = (events: ReadonlyArray<LLMEvent>, model = "workhorse") => {
+const facadeChatFrames = (events: ReadonlyArray<StreamEvent>, model = "workhorse") => {
   const translator = new ChatStreamTranslator({ id: "chatcmpl-facade", created: 1700000000, model })
   return chatFramesOf([...events.flatMap((event) => translator.push(event)), DONE_FRAME])
 }
@@ -205,7 +210,7 @@ const facadeChatFrames = (events: ReadonlyArray<LLMEvent>, model = "workhorse") 
 /** Façade responses stream: the event-type sequence, the sequence
  * numbers, the terminal response.completed payload essentials, and
  * the translator output items the #1149 store persists. */
-const facadeResponsesStream = (events: ReadonlyArray<LLMEvent>) => {
+const facadeResponsesStream = (events: ReadonlyArray<StreamEvent>) => {
   const translator = new ResponsesStreamTranslator({ id: "resp_facade", created: 1700000000, model: "muse-spark-1.3" })
   const frames = [translator.start(), ...events.flatMap((event) => translator.push(event))]
   const parsed = frames.flatMap((frame) =>
@@ -239,8 +244,8 @@ describe("door: route proxy (bin/opencode-route-proxy.mjs :18750)", () => {
   // The door test's fake leaf answer (opencode-route-proxy.test.mjs,
   // makeLeaf): content is the leaf name, usage 5/2/7.
   const leafEvents = [
-    LLMEvent.textDelta({ id: "t1", text: "LEAF-A" }),
-    LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
+    StreamEvent.textDelta({ id: "t1", text: "LEAF-A" }),
+    StreamEvent.finish({ reason: "stop", usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
   ]
 
   test("models list: identical advertised route set for the same configured routes", () => {
@@ -433,9 +438,9 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
   // (codex test: cached_input_tokens 93 surfaces as
   // prompt_tokens_details.cached_tokens, #3114).
   const turnEvents = [
-    LLMEvent.textDelta({ id: "t1", text: "Hello world" }),
-    LLMEvent.finish({
-      reason: { normalized: "stop" },
+    StreamEvent.textDelta({ id: "t1", text: "Hello world" }),
+    StreamEvent.finish({
+      reason: "stop",
       usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheReadInputTokens: 93 },
     }),
   ]
@@ -458,8 +463,8 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
     // Cache-absent variant: both sides omit prompt_tokens_details
     // entirely rather than emitting 0 (door test #3114, resumed turn).
     const noCache = responseOf([
-      LLMEvent.textDelta({ id: "t1", text: "Hello world" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }),
+      StreamEvent.textDelta({ id: "t1", text: "Hello world" }),
+      StreamEvent.finish({ reason: "stop", usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }),
     ])
     const facadeNoCache = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "gpt-5.6-luna-low", response: noCache })
     expect(facadeNoCache.usage).toEqual({ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 })
@@ -603,10 +608,10 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     usage: { input_tokens: 13, output_tokens: 9, total_tokens: 22, input_tokens_details: { cached_tokens: 4 } },
   }
   const canonicalEvents = [
-    LLMEvent.textDelta({ id: "t1", text: "Hello direct" }),
-    LLMEvent.toolCall({ id: "call_123", name: "get_weather", input: { city: "Osseo" } }),
-    LLMEvent.finish({
-      reason: { normalized: "tool-calls" },
+    StreamEvent.textDelta({ id: "t1", text: "Hello direct" }),
+    StreamEvent.toolCall({ id: "call_123", name: "get_weather", input: { city: "Osseo" } }),
+    StreamEvent.finish({
+      reason: "tool-calls",
       usage: { inputTokens: 13, outputTokens: 9, totalTokens: 22, cacheReadInputTokens: 4 },
     }),
   ]
@@ -644,8 +649,8 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     // tool-only answer carries content "". The façade emits the
     // OpenAI-canonical null for a tool-only message.
     const toolOnly = responseOf([
-      LLMEvent.toolCall({ id: "call_123", name: "get_weather", input: { city: "Osseo" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 13, outputTokens: 9, totalTokens: 22 } }),
+      StreamEvent.toolCall({ id: "call_123", name: "get_weather", input: { city: "Osseo" } }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 13, outputTokens: 9, totalTokens: 22 } }),
     ])
     const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: toolOnly })
     const door = {
@@ -695,12 +700,12 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       "[DONE]",
     ]
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "Hello " }),
-      LLMEvent.textDelta({ id: "t1", text: "stream" }),
-      LLMEvent.toolInputStart({ id: "call_9", name: "get_weather" }),
-      LLMEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '{"city":' }),
-      LLMEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '"Osseo"}' }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 11, outputTokens: 6, totalTokens: 17 } }),
+      StreamEvent.textDelta({ id: "t1", text: "Hello " }),
+      StreamEvent.textDelta({ id: "t1", text: "stream" }),
+      StreamEvent.toolInputStart({ id: "call_9", name: "get_weather" }),
+      StreamEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '{"city":' }),
+      StreamEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '"Osseo"}' }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 11, outputTokens: 6, totalTokens: 17 } }),
     ]
     expectDiffs(door, facadeChatFrames(events, "muse-spark-1.3"), [
       {
@@ -747,12 +752,12 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       "response.completed",
     ]
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "Hello " }),
-      LLMEvent.textDelta({ id: "t1", text: "stream" }),
-      LLMEvent.toolInputStart({ id: "call_9", name: "get_weather" }),
-      LLMEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '{"city":' }),
-      LLMEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '"Osseo"}' }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 11, outputTokens: 6, totalTokens: 17 } }),
+      StreamEvent.textDelta({ id: "t1", text: "Hello " }),
+      StreamEvent.textDelta({ id: "t1", text: "stream" }),
+      StreamEvent.toolInputStart({ id: "call_9", name: "get_weather" }),
+      StreamEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '{"city":' }),
+      StreamEvent.toolInputDelta({ id: "call_9", name: "get_weather", text: '"Osseo"}' }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 11, outputTokens: 6, totalTokens: 17 } }),
     ]
     const facade = facadeResponsesStream(events)
     // The full §5 sequence, in order.
@@ -818,8 +823,8 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     const translator = new ResponsesStreamTranslator({ id: "resp_x", created: CREATED, model: "m" })
     const raw = [
       translator.start(),
-      ...translator.push(LLMEvent.reasoningDelta({ id: "r1", text: "thinking" })),
-      ...translator.push(LLMEvent.finish({ reason: { normalized: "stop" } })),
+      ...translator.push(StreamEvent.reasoningDelta({ id: "r1", text: "thinking" })),
+      ...translator.push(StreamEvent.finish({ reason: "stop" })),
     ]
     const parsed = raw.flatMap((frame) =>
       frame
@@ -979,8 +984,8 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
     // name on both façade dialects — the renderers never rename; any
     // aliasing lives in Generate, keyed on the resolved target.
     const callEvents = [
-      LLMEvent.toolCall({ id: "call_9", name: "shell", input: { command: "echo hi" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
+      StreamEvent.toolCall({ id: "call_9", name: "shell", input: { command: "echo hi" } }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
     ]
     const chatBody = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: responseOf(callEvents) })
     expect(chatBody.choices[0]?.message.tool_calls?.[0]?.function.name).toBe("shell")
@@ -1016,8 +1021,8 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
     // The model's answer under the alias renders for the caller
     // under its own name, on both dialects.
     const aliasEvents = [
-      LLMEvent.toolCall({ id: "call_9", name: "run_command", input: { command: "echo hi" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
+      StreamEvent.toolCall({ id: "call_9", name: "run_command", input: { command: "echo hi" } }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
     ]
     const restored = MuseAttestation.unaliasResponse(responseOf(aliasEvents), plan)
     const chatBody = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: restored })
@@ -1292,8 +1297,8 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
       created: CREATED,
       model: parsed.value.modelLabel,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "ECHO:remember BANANA rest" }),
-        LLMEvent.finish({ reason: { normalized: "stop" }, usage: stubUsage }),
+        StreamEvent.textDelta({ id: "t1", text: "ECHO:remember BANANA rest" }),
+        StreamEvent.finish({ reason: "stop", usage: stubUsage }),
       ]),
     })
     expectDiffs(door, facade, [modelEchoDiff, ...usageDiffs])
@@ -1305,9 +1310,9 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
     // {content} with NO role; the terminal chunk carries delta {},
     // finish_reason "stop" and the usage; then [DONE].
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "ECHO:stre" }),
-      LLMEvent.textDelta({ id: "t1", text: " rest" }),
-      LLMEvent.finish({ reason: { normalized: "stop" }, usage: stubUsage }),
+      StreamEvent.textDelta({ id: "t1", text: "ECHO:stre" }),
+      StreamEvent.textDelta({ id: "t1", text: " rest" }),
+      StreamEvent.finish({ reason: "stop", usage: stubUsage }),
     ]
     const door = [
       { object: "chat.completion.chunk", delta: { content: "ECHO:stre" }, finish_reason: null },
@@ -1476,8 +1481,8 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
       created: CREATED,
       model: parsed.value.modelLabel,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "done" }),
-        LLMEvent.finish({ reason: { normalized: "stop" }, usage: stubUsage }),
+        StreamEvent.textDelta({ id: "t1", text: "done" }),
+        StreamEvent.finish({ reason: "stop", usage: stubUsage }),
       ]),
     })
     expectDiffs(door, facade, [modelEchoDiff, ...usageDiffs])
@@ -1684,8 +1689,8 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       created: CREATED,
       model: parsed.value.modelLabel,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "STUB-OK" }),
-        LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }),
+        StreamEvent.textDelta({ id: "t1", text: "STUB-OK" }),
+        StreamEvent.finish({ reason: "stop", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }),
       ]),
     })
     expectDiffs(door, facade, [modelEchoDiff])
@@ -1711,9 +1716,9 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       created: CREATED,
       model: MODEL,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "ACP-OK" }),
-        LLMEvent.finish({
-          reason: { normalized: "stop" },
+        StreamEvent.textDelta({ id: "t1", text: "ACP-OK" }),
+        StreamEvent.finish({
+          reason: "stop",
           usage: { inputTokens: 50, outputTokens: 4, totalTokens: 54, cacheReadInputTokens: 77 },
         }),
       ]),
@@ -1724,8 +1729,8 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       created: CREATED,
       model: MODEL,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "ACP-OK" }),
-        LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 50, outputTokens: 4, totalTokens: 54 } }),
+        StreamEvent.textDelta({ id: "t1", text: "ACP-OK" }),
+        StreamEvent.finish({ reason: "stop", usage: { inputTokens: 50, outputTokens: 4, totalTokens: 54 } }),
       ]),
     })
     expect(noCache.usage).toEqual({ prompt_tokens: 50, completion_tokens: 4, total_tokens: 54 })
@@ -1737,9 +1742,9 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
     // chunk carries delta {}, finish_reason "stop" and the usage
     // (incl. cached_tokens when > 0); then [DONE].
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "ACP-OK" }),
-      LLMEvent.finish({
-        reason: { normalized: "stop" },
+      StreamEvent.textDelta({ id: "t1", text: "ACP-OK" }),
+      StreamEvent.finish({
+        reason: "stop",
         usage: { inputTokens: 50, outputTokens: 4, totalTokens: 54, cacheReadInputTokens: 77 },
       }),
     ]
@@ -1842,8 +1847,8 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       created: CREATED,
       model: parsed.value.modelLabel,
       response: responseOf([
-        LLMEvent.textDelta({ id: "t1", text: "STUB-OK" }),
-        LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }),
+        StreamEvent.textDelta({ id: "t1", text: "STUB-OK" }),
+        StreamEvent.finish({ reason: "stop", usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } }),
       ]),
     })
     expectDiffs(door, facade, [modelEchoDiff])
@@ -2011,18 +2016,18 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
   // The canonical events the in-fork provider emits for the door test's
   // stub upstream answer (text "ok", finish STOP, no usage reported).
   const stubEvents = [
-    LLMEvent.textDelta({ id: "t1", text: "ok" }),
-    LLMEvent.finish({ reason: { normalized: "stop" } }),
+    StreamEvent.textDelta({ id: "t1", text: "ok" }),
+    StreamEvent.finish({ reason: "stop" }),
   ]
   // A fuller upstream answer: thought + text + one function call +
   // usage (prompt 11, candidates 7, thoughts 3, total 21 — the door
   // folds thoughts into completion_tokens: 7 + 3 = 10).
   const fullEvents = [
-    LLMEvent.reasoningDelta({ id: "r1", text: "thinking" }),
-    LLMEvent.textDelta({ id: "t1", text: "Let me check." }),
-    LLMEvent.toolCall({ id: "call_0123456789abcdef0123456789abcdef", name: "get_weather", input: { city: "Oslo" } }),
-    LLMEvent.finish({
-      reason: { normalized: "tool-calls" },
+    StreamEvent.reasoningDelta({ id: "r1", text: "thinking" }),
+    StreamEvent.textDelta({ id: "t1", text: "Let me check." }),
+    StreamEvent.toolCall({ id: "call_0123456789abcdef0123456789abcdef", name: "get_weather", input: { city: "Oslo" } }),
+    StreamEvent.finish({
+      reason: "tool-calls",
       usage: { inputTokens: 11, outputTokens: 10, reasoningTokens: 3, totalTokens: 21 },
     }),
   ]
@@ -2451,8 +2456,8 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       ],
     }
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "hello from primary" }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      StreamEvent.textDelta({ id: "t1", text: "hello from primary" }),
+      StreamEvent.finish({ reason: "stop" }),
     ]
     const parsed = parseChatRequest({ model: "design-code-flash", messages: [{ role: "user", content: "hi" }] })
     if (!parsed.ok) throw new Error(parsed.error)
@@ -2479,9 +2484,9 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       usage: { prompt_tokens: 73, completion_tokens: 112, total_tokens: 185 },
     }
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "DEPLOYED-REPOINT-OK" }),
-      LLMEvent.finish({
-        reason: { normalized: "stop" },
+      StreamEvent.textDelta({ id: "t1", text: "DEPLOYED-REPOINT-OK" }),
+      StreamEvent.finish({
+        reason: "stop",
         usage: { inputTokens: 73, outputTokens: 112, totalTokens: 185 },
       }),
     ]
@@ -2513,9 +2518,9 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       "[DONE]",
     ]
     const events = [
-      LLMEvent.textDelta({ id: "t1", text: "STREAM-OK" }),
-      LLMEvent.finish({
-        reason: { normalized: "stop" },
+      StreamEvent.textDelta({ id: "t1", text: "STREAM-OK" }),
+      StreamEvent.finish({
+        reason: "stop",
         usage: { inputTokens: 65, outputTokens: 121, totalTokens: 186 },
       }),
     ]

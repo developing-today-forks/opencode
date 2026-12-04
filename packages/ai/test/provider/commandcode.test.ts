@@ -1,12 +1,13 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, TextPart, ToolCallPart, ToolDefinition, Usage } from "../../src/effect.js"
 import { Commandcode } from "../../src/providers/commandcode.js"
 import { CommandCode } from "../../src/protocols/commandcode.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Commandcode.configure({ apiKey: "user_fixturekey" }).model("deepseek/deepseek-v4-flash")
 
@@ -30,7 +31,7 @@ it.effect("Command Code provider stays wired to the /alpha/generate protocol", (
     expect(Commandcode.id).toBe("_commandcode")
     expect(Commandcode.provider.id).toBe("_commandcode")
     expect(typeof Commandcode.model).toBe("function")
-    expect(Commandcode.route.id).toBe(CommandCode.route.id)
+    expect(Commandcode.route.name).toBe(CommandCode.api.name)
     expect(model.provider).toBe("_commandcode")
     expect(Commandcode.DEFAULT_MODEL_ID).toBe("deepseek/deepseek-v4-flash")
   }),
@@ -40,7 +41,7 @@ it.effect("Command Code route points at the CLI's own gateway endpoint, not the 
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.route.endpoint, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.commandcode.ai/alpha/generate")
   }),
 )
@@ -54,7 +55,7 @@ it.effect("a catalog-seeded hosted Provider API baseURL never reaches the wire",
     const seededRequest = ai.request({ model: seeded, prompt: "Hello" })
     const seededCompiled = yield* compileRequest(seededRequest)
     expect(
-      Endpoint.render(seeded.route.endpoint, { request: seededRequest, body: seededCompiled.body }).toString(),
+      Endpoint.render(seeded.api, { request: seededRequest, body: seededCompiled.body }).toString(),
     ).toBe("https://api.commandcode.ai/alpha/generate")
     const custom = Commandcode.model("deepseek/deepseek-v4-flash", {
       apiKey: "user_fixturekey",
@@ -63,7 +64,7 @@ it.effect("a catalog-seeded hosted Provider API baseURL never reaches the wire",
     const customRequest = ai.request({ model: custom, prompt: "Hello" })
     const customCompiled = yield* compileRequest(customRequest)
     expect(
-      Endpoint.render(custom.route.endpoint, { request: customRequest, body: customCompiled.body }).toString(),
+      Endpoint.render(custom.api, { request: customRequest, body: customCompiled.body }).toString(),
     ).toBe("http://127.0.0.1:18904/alpha/generate")
   }),
 )
@@ -152,7 +153,7 @@ it.effect("history lowers to the bundle's wire messages: tool-call parts and too
         messages: [
           Message.user("weather in Oslo?"),
           Message.assistant([
-            Message.text("checking"),
+            TextPart.make("checking"),
             ToolCallPart.make({ id: "call_1", name: "get_weather", input: { city: "Oslo" } }),
           ]),
           Message.tool({ id: "call_1", name: "get_weather", result: "sunny", resultType: "text" }),
@@ -286,7 +287,7 @@ it.effect("valid permissionMode values are forwarded and invalid ones are reject
 it.effect("Command Code stream: NDJSON deltas, a tool call, and finish become a real client tool call", () =>
   Effect.gen(function* () {
     const tricky = 'A "quoted" line\nsecond line — café ☃ MARKER-ALPHA-731'
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -317,7 +318,7 @@ it.effect("Command Code stream: NDJSON deltas, a tool call, and finish become a 
     expect(response.toolCalls[0].name).toBe("get_weather")
     // Argument fidelity: quotes, newline, and unicode survive byte-exact.
     expect(response.toolCalls[0].input).toEqual({ city: tricky })
-    expect(response.finishReason?.normalized).toBe("tool-calls")
+    expect(response.finish.reason).toBe("tool-calls")
     expect(response.usage?.inputTokens).toBe(11)
     expect(response.usage?.outputTokens).toBe(7)
     expect(response.usage?.cacheReadInputTokens).toBe(3)
@@ -327,7 +328,7 @@ it.effect("Command Code stream: NDJSON deltas, a tool call, and finish become a 
 
 it.effect("Command Code stream: parallel tool calls in one turn both emit, with distinct ids", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model, messages: [Message.user("weather in two cities?")], tools }),
     ).pipe(
       Effect.provide(
@@ -344,13 +345,13 @@ it.effect("Command Code stream: parallel tool calls in one turn both emit, with 
       ["call_1", { city: "Oslo" }],
       ["call_2", { city: "Bergen" }],
     ])
-    expect(response.finishReason?.normalized).toBe("tool-calls")
+    expect(response.finish.reason).toBe("tool-calls")
   }),
 )
 
 it.effect("Command Code stream: string-form tool input is parsed, not dropped", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -369,7 +370,7 @@ it.effect("Command Code stream: string-form tool input is parsed, not dropped", 
 
 it.effect("Command Code stream: gateway-executed calls surface as provider-executed, never as client calls", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "search the web" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "search the web" })).pipe(
       Effect.provide(
         fixedResponse(
           ndjson(
@@ -395,7 +396,7 @@ it.effect("Command Code stream: gateway-executed calls surface as provider-execu
     const resultEvent = response.events.find((event) => event.type === "tool-result")
     expect(resultEvent).toMatchObject({ id: "srv_1", name: "web_search", providerExecuted: true })
     expect(response.text).toBe("It is sunny.")
-    expect(response.finishReason?.normalized).toBe("stop")
+    expect(response.finish.reason).toBe("stop")
   }),
 )
 
@@ -408,7 +409,7 @@ it.effect(
       // the gateway interleaves Vercel-style tool-input-* bookkeeping and
       // a finish-step event around the tool-call — all of it must decode,
       // with the atomic tool-call carrying the assembled input.
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model, messages: [Message.user("weather in Oslo?")], tools }),
       ).pipe(
         Effect.provide(
@@ -452,7 +453,7 @@ it.effect(
       expect(response.toolCalls[0].id).toBe("call_00_live")
       expect(response.toolCalls[0].input).toEqual({ city: "Oslo" })
       expect(response.reasoning).toBe("The user wants the tool.")
-      expect(response.finishReason?.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
       expect(response.usage?.inputTokens).toBe(7860)
       expect(response.usage?.cacheReadInputTokens).toBe(6144)
     }),
@@ -460,7 +461,7 @@ it.effect(
 
 it.effect("Command Code stream: wire reasoningTokens and provider totalTokens reach Usage", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         fixedResponse(
           ndjson(
@@ -481,7 +482,7 @@ it.effect("Command Code stream: wire reasoningTokens and provider totalTokens re
       ),
     )
     expect(response.usage?.reasoningTokens).toBe(20)
-    expect(response.usage?.visibleOutputTokens).toBe(30)
+    expect(Usage.visibleOutputTokens(response.usage!)).toBe(30)
     // The provider total is the source of truth when present (shared.ts
     // totalTokens policy) — 999, not the 100+50 computed sum.
     expect(response.usage?.totalTokens).toBe(999)
@@ -490,7 +491,7 @@ it.effect("Command Code stream: wire reasoningTokens and provider totalTokens re
 
 it.effect("Command Code stream: an in-stream error event fails with the upstream message", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         fixedResponse(ndjson({ type: "error", error: { message: "insufficient credits", statusCode: 402 } })),
       ),
@@ -503,7 +504,7 @@ it.effect("Command Code stream: an in-stream error event fails with the upstream
 
 it.effect("Command Code stream: a content-filter finish normalizes to content-filter, never stop (#1755)", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         fixedResponse(
           ndjson(
@@ -513,41 +514,41 @@ it.effect("Command Code stream: a content-filter finish normalizes to content-fi
         ),
       ),
     )
-    expect(response.finishReason).toEqual({ normalized: "content-filter", raw: "content-filter" })
+    expect(response.finish).toEqual({ reason: "content-filter", raw: "content-filter" })
   }),
 )
 
 it.effect("Command Code stream: an error finish normalizes to error, never stop (#1755)", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(fixedResponse(ndjson({ type: "finish", finishReason: "error" }))),
     )
-    expect(response.finishReason).toEqual({ normalized: "error", raw: "error" })
+    expect(response.finish).toEqual({ reason: "error", raw: "error" })
   }),
 )
 
 it.effect("Command Code stream: an abort event then EOF finishes as error with raw abort, partial text kept (#1755)", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }, { type: "abort" }))),
     )
     expect(response.text).toBe("partial")
-    expect(response.finishReason).toEqual({ normalized: "error", raw: "abort" })
+    expect(response.finish).toEqual({ reason: "error", raw: "abort" })
   }),
 )
 
 it.effect("Command Code stream: an unrecognized finish reason normalizes to unknown, never stop (#1755)", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(fixedResponse(ndjson({ type: "finish", finishReason: "frobnicate" }))),
     )
-    expect(response.finishReason).toEqual({ normalized: "unknown", raw: "frobnicate" })
+    expect(response.finish).toEqual({ reason: "unknown", raw: "frobnicate" })
   }),
 )
 
 it.effect("Command Code stream: a stream ending before its finish event fails loudly, never as a silent stop", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }))),
       Effect.result,
     )
@@ -558,7 +559,7 @@ it.effect("Command Code stream: a stream ending before its finish event fails lo
 
 it.effect("Command Code stream: a nameless tool-call fails loudly instead of vanishing (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* ai.generate(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -578,7 +579,7 @@ it.effect("Command Code stream: a nameless tool-call fails loudly instead of van
 
 it.effect("Command Code stream: an id-less tool-call fails loudly instead of emitting an empty id (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* ai.generate(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -598,7 +599,7 @@ it.effect("Command Code stream: an id-less tool-call fails loudly instead of emi
 
 it.effect("Command Code stream: duplicate id-less tool-calls fail on the first one (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* ai.generate(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -619,7 +620,7 @@ it.effect("Command Code stream: duplicate id-less tool-calls fail on the first o
 
 it.effect("Command Code stream: a nameless tool-result fails loudly instead of emitting an empty name (#1804)", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* ai.generate(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(
@@ -639,7 +640,7 @@ it.effect("Command Code stream: a nameless tool-result fails loudly instead of e
 
 it.effect("Command Code stream: an id-less tool-result fails loudly instead of emitting an empty id (#1804)", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* ai.generate(
       ai.request({ model, messages: [Message.user("weather?")], tools }),
     ).pipe(
       Effect.provide(

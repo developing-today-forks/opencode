@@ -6,7 +6,7 @@
 // suspended (claim-preserved) state with the exact durable events a dead process leaves behind.
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -301,18 +301,23 @@ function buildExecution(
         drain: (input) => drain(input).pipe(Effect.as(SessionRunner.DrainResult.Complete())),
       }),
     )
-    const locations = Layer.effect(
+    const locLayer = Layer.mergeAll(
+      runner,
+      shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
+      extra ?? Layer.empty,
+    ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
+    const locations = Layer.succeed(
       LocationServiceMap.Service,
-      LocationServiceMap.make(
-        () =>
-          // The local execution test only needs the Session runner (and the Shell, if given) from the Location graph.
-          // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-          Layer.mergeAll(
-            runner,
-            shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
-            extra ?? Layer.empty,
-          ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
-      ),
+      LocationServiceMap.Service.of({
+        get: () => locLayer,
+        contextEffect: () => Layer.build(locLayer),
+        contextEffectOption: () => Layer.build(locLayer).pipe(Effect.map(Option.some)),
+        cachedContexts: () => Layer.build(locLayer).pipe(Effect.map((ctx) => [ctx]), Effect.orElseSucceed(() => [])),
+        invalidate: () => Effect.void,
+        reload: Effect.void,
+        keys: Effect.succeed([]),
+        has: () => Effect.succeed(true),
+      }),
     )
     return yield* Layer.buildWithScope(
       SessionRestart.layer(options).pipe(

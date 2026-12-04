@@ -46,7 +46,7 @@ test("opens a background shell's output in the menu and returns focus on the way
   await expect(panel).toHaveAttribute("data-view", "list")
 })
 
-story("indents a subagent below the one that launched it", async ({ mount, page }) => {
+test("indents a subagent below the one that launched it", async ({ mount, page }) => {
   await mount("session-activity-chips--nested-subagents")
   await page.locator('[data-slot="session-activity-chip"]').click()
   const rows = page.locator('[data-slot="session-activity-panel"] [role="menuitem"]')

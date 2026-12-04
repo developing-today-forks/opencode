@@ -1396,9 +1396,9 @@ describe("SessionRunnerLLM", () => {
   const partialThenFail = (failure: AIError, text = "Partial") =>
     TestLLM.failAfter(
       failure,
-      LLMEvent.stepStart({ index: 0 }),
-      LLMEvent.textStart({ id: `partial-${text}` }),
-      LLMEvent.textDelta({ id: `partial-${text}`, text }),
+      StreamEvent.stepStart({ index: 0 }),
+      StreamEvent.textStart({ id: `partial-${text}` }),
+      StreamEvent.textDelta({ id: `partial-${text}`, text }),
     )
   const requestedModels = (s: Scenario) => s.requests.map((request) => String(request.model.id))
 
@@ -1684,7 +1684,7 @@ describe("SessionRunnerLLM", () => {
     // The refusal shape Anthropic sends as `stop_reason: refusal`: a content-filter
     // finish with no text, reasoning or tool call before it.
     yield* s.llm.push(
-      TestLLM.complete({ reason: { normalized: "content-filter", raw: "refusal" } }),
+      TestLLM.complete({ reason: "content-filter", raw: "refusal" }),
     )
     yield* s.llm.push(TestLLM.text("from the backup target", "t1"))
     yield* s.resume
@@ -1780,9 +1780,9 @@ describe("SessionRunnerLLM", () => {
     }
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "content-filter", raw: "SAFETY" } },
-        LLMEvent.textStart({ id: "partial" }),
-        LLMEvent.textDelta({ id: "partial", text: "Partial" }),
+        { reason: "content-filter", raw: "SAFETY" },
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Partial" }),
       ),
     )
     expect((yield* s.runPrompt("Probe the benched target").pipe(Effect.flip)).message).toBe(
@@ -5060,8 +5060,8 @@ describe("SessionRunnerLLM", () => {
     s.requests.length = 0
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "length" } },
-        LLMEvent.textDelta({ id: "truncated-summary", text: "## Objective\n- Truncated summary" }),
+        { reason: "length" },
+        StreamEvent.textDelta({ id: "truncated-summary", text: "## Objective\n- Truncated summary" }),
       ),
       TestLLM.text("## Objective\n- Recovered summary", "text-room-summary"),
     )
@@ -5088,8 +5088,8 @@ describe("SessionRunnerLLM", () => {
     s.requests.length = 0
     yield* s.llm.always(
       TestLLM.complete(
-        { reason: { normalized: "length" } },
-        LLMEvent.textDelta({ id: "always-truncated", text: "## Objective\n- Truncated summary" }),
+        { reason: "length" },
+        StreamEvent.textDelta({ id: "always-truncated", text: "## Objective\n- Truncated summary" }),
       ),
     )
     const compact = yield* s.session.compact({ sessionID })
@@ -6612,7 +6612,7 @@ describe("SessionRunnerLLM", () => {
       .pipe(Effect.orDie)
     yield* s.runPrompt("Run grandchild request")
 
-    expect(s.requests[0]?.headers).toMatchObject({
+    expect(s.requests[0]?.http?.headers).toMatchObject({
       "x-opencode-session-id": sessionID,
       "x-opencode-parent-session-id": childID,
       "x-session-affinity": rootID,
@@ -6620,7 +6620,7 @@ describe("SessionRunnerLLM", () => {
       "x-parent-session-id": childID,
       "x-opencode-session": rootID,
     })
-    expect(s.requests[0]?.promptCacheKey).toBe(rootID)
+    expect(s.requests[0]?.affinity).toBe(rootID)
   })
 
   scenario("runs different sessions concurrently", function* (s) {
@@ -7995,10 +7995,10 @@ describe("SessionRunnerLLM", () => {
     yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
     const truncated = (id: string, text: string) =>
       TestLLM.complete(
-        { reason: { normalized: "length" } },
-        LLMEvent.textStart({ id }),
-        LLMEvent.textDelta({ id, text }),
-        LLMEvent.textEnd({ id }),
+        { reason: "length" },
+        StreamEvent.textStart({ id }),
+        StreamEvent.textDelta({ id, text }),
+        StreamEvent.textEnd({ id }),
       )
     yield* s.llm.push(
       truncated("partial", "Partial"),
@@ -8032,12 +8032,12 @@ describe("SessionRunnerLLM", () => {
     // response continues in the next step.
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "length" } },
-        LLMEvent.toolInputStart({ id: "call-incomplete", name: "echo" }),
-        LLMEvent.toolInputDelta({ id: "call-incomplete", name: "echo", text: '{"text":"partial' }),
-        LLMEvent.textStart({ id: "partial" }),
-        LLMEvent.textDelta({ id: "partial", text: "Partial" }),
-        LLMEvent.textEnd({ id: "partial" }),
+        { reason: "length" },
+        StreamEvent.toolInputStart({ id: "call-incomplete", name: "echo" }),
+        StreamEvent.toolInputDelta({ id: "call-incomplete", name: "echo", text: '{"text":"partial' }),
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Partial" }),
+        StreamEvent.textEnd({ id: "partial" }),
       ),
       TestLLM.text("Finished", "finished"),
     )
@@ -8063,11 +8063,11 @@ describe("SessionRunnerLLM", () => {
     yield* s.admit("Echo before moving")
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: { normalized: "length" } },
-        LLMEvent.toolCall({ id: "call-move", name: "echo", input: { text: "moving" } }),
-        LLMEvent.textStart({ id: "partial" }),
-        LLMEvent.textDelta({ id: "partial", text: "Partial" }),
-        LLMEvent.textEnd({ id: "partial" }),
+        { reason: "length" },
+        StreamEvent.toolCall({ id: "call-move", name: "echo", input: { text: "moving" } }),
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Partial" }),
+        StreamEvent.textEnd({ id: "partial" }),
       ),
       TestLLM.text("Continued", "continued-after-move"),
     )

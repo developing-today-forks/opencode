@@ -23,7 +23,7 @@
  * (route → route chains and their `triedRefs` seeding). Scenarios that live at that altitude
  * are called out in the tests that need them.
  */
-import { AIError, TransportError, isRetryable } from "@opencode/ai/effect"
+import { AIError, TransportError } from "@opencode/ai/effect"
 import { ModelRoute } from "@opencode/core/model-route"
 import { ModelRouteAutonomy } from "@opencode/core/model-route-autonomy"
 import { ModelRouteLimits } from "@opencode/core/model-route-limits"
@@ -287,7 +287,7 @@ export const driveStep = async (input: DriveInput): Promise<DriveResult> => {
       }
 
       const routeFailure =
-        isRetryable(error) || error.reason._tag === "Authentication" || error.reason._tag === "QuotaExceeded"
+        error.isRetryable || error.reason._tag === "Authentication" || error.reason._tag === "QuotaExceeded"
       if (policyFailure || routeFailure) {
         if (input.sessionID) ModelRoute.moved(definition.id, input.sessionID, target)
         break

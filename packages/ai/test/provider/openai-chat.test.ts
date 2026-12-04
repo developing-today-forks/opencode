@@ -2156,12 +2156,14 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 0, function: { arguments: "}" } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate({
-        ...request,
-        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-      }).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(
+        ai.request({
+          ...request,
+          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+        }),
+      ).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.guards["tool-call"])).toEqual([
         {
           type: "tool-call",
           id: "call_0",
@@ -2195,12 +2197,14 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 0, function: { arguments: "}" } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate({
-        ...request,
-        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-      }).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(
+        ai.request({
+          ...request,
+          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+        }),
+      ).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.guards["tool-call"])).toEqual([
         {
           type: "tool-call",
           id: "call_0",
@@ -2237,12 +2241,14 @@ describe("OpenAI Chat route", () => {
         deltaChunk({ tool_calls: [{ index: 1, id: "call_1", function: { arguments: "}" } }] }),
         deltaChunk({}, "tool_calls"),
       )
-      const response = yield* LLMClient.generate({
-        ...request,
-        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-      }).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(
+        ai.request({
+          ...request,
+          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+        }),
+      ).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter(StreamEvent.guards["tool-call"])).toEqual([
         {
           type: "tool-call",
           id: "call_0",
@@ -2626,9 +2632,12 @@ describe("OpenAI Chat route", () => {
       ) =>
         compileRequest(
           ai.request({
-            model: OpenAIChat.route
-              .with({ provider, endpoint: { baseURL }, auth: Auth.bearer("test") })
-              .model({ id, compatibility }),
+            model: LanguageModel.make({
+              id,
+              provider,
+              compatibility,
+              api: OpenAIChat.api.with({ baseURL, auth: Auth.bearer("test") }),
+            }),
             prompt: "Use a tool.",
             maxTokens: 20,
             tools: [tool],
@@ -2734,9 +2743,11 @@ describe("OpenAI Chat route", () => {
       // The gateway route keys provider metadata by its provider id, so a
       // tool call captured through opencode-go carries its signature under
       // that key; lowering must replay it opaquely, without rewriting.
-      const gatewayModel = OpenAIChat.route
-        .with({ provider: "opencode-go", endpoint: { baseURL: "https://gateway.test/v1" }, auth: Auth.bearer("test") })
-        .model({ id: "google/gemini-2.5-flash" })
+      const gatewayModel = LanguageModel.make({
+        id: "google/gemini-2.5-flash",
+        provider: "opencode-go",
+        api: OpenAIChat.api.with({ baseURL: "https://gateway.test/v1", auth: Auth.bearer("test") }),
+      })
       const prepared = yield* compileRequest(
         ai.request({
           model: gatewayModel,

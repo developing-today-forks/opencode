@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
-import { LanguageModel, LLMClient, Message } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { AnthropicMessages, CohereChat, OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
+import { AI, LanguageModel, Message } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { CohereChat } from "@opencode/ai/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
@@ -30,7 +31,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -97,7 +97,7 @@ const setup = (runtime: LanguageModel, respond: (body: string, index: number) =>
       }),
     ),
   )
-  const native = LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
   const aisdk = Layer.mock(AISDK.Service, {
     hook: {
       sdk: () => Effect.die("unused"),
@@ -110,8 +110,16 @@ const setup = (runtime: LanguageModel, respond: (body: string, index: number) =>
   return { it, bodies }
 }
 
-const chatRuntime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: OpenAIChat.route })
-const messagesRuntime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: AnthropicMessages.route })
+const chatRuntime = LanguageModel.make({
+  id: "gemini",
+  provider: "test-provider",
+  api: OpenAIChat.api.with({ baseURL: "https://example.test/v1" }),
+})
+const messagesRuntime = LanguageModel.make({
+  id: "gemini",
+  provider: "test-provider",
+  api: AnthropicMessages.api.with({ baseURL: "https://example.test/v1" }),
+})
 
 /** Runs an effect with the route ledger sink captured, always restoring the previous (unset) sink. */
 const capturing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -128,8 +136,12 @@ const capturing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 // ------------------------------------------------------------ dialect detection
 
-const resolvedWith = (route: LanguageModel["route"]): Resolved => ({
-  model: LanguageModel.make({ id: "gemini", provider: "test-provider", route }),
+const resolvedWith = (api: LanguageModel["api"]): Resolved => ({
+  model: LanguageModel.make({
+    id: "gemini",
+    provider: "test-provider",
+    api: api.with({ baseURL: "https://example.test/v1" }),
+  }),
   ref,
   capabilities: selected.capabilities,
   cost: selected.cost,
@@ -137,14 +149,14 @@ const resolvedWith = (route: LanguageModel["route"]): Resolved => ({
 })
 
 test("passthroughDialect matches only the resolved model's own door dialect", () => {
-  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.route), "chat")).toBe("chat")
-  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.route), "responses")).toBeUndefined()
-  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.route), undefined)).toBeUndefined()
-  expect(Generate.passthroughDialect(resolvedWith(OpenAIResponses.route), "responses")).toBe("responses")
-  expect(Generate.passthroughDialect(resolvedWith(OpenAIResponses.route), "chat")).toBeUndefined()
-  expect(Generate.passthroughDialect(resolvedWith(AnthropicMessages.route), "messages")).toBe("messages")
+  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.api), "chat")).toBe("chat")
+  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.api), "responses")).toBeUndefined()
+  expect(Generate.passthroughDialect(resolvedWith(OpenAIChat.api), undefined)).toBeUndefined()
+  expect(Generate.passthroughDialect(resolvedWith(OpenAIResponses.api), "responses")).toBe("responses")
+  expect(Generate.passthroughDialect(resolvedWith(OpenAIResponses.api), "chat")).toBeUndefined()
+  expect(Generate.passthroughDialect(resolvedWith(AnthropicMessages.api), "messages")).toBe("messages")
   // A protocol with its own wire shape declares no door dialect: always translate.
-  expect(Generate.passthroughDialect(resolvedWith(CohereChat.route), "chat")).toBeUndefined()
+  expect(Generate.passthroughDialect(resolvedWith(CohereChat.api), "chat")).toBeUndefined()
 })
 
 // ------------------------------------------------------------ raw body rewriting
@@ -192,7 +204,7 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
         dialect: "chat",
         rawBody: rawChat,
       })
-      expect(response.text).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
       expect(bodies).toEqual([rawChat])
     }),
   )
@@ -215,7 +227,7 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
         dialect: "responses",
         rawBody: rawChat,
       })
-      expect(response.text).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
       const sent = bodies.at(-1) ?? ""
       expect(sent).not.toBe(rawChat)
       expect(sent).not.toContain("vendor_extension")
@@ -281,7 +293,7 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
       const { value: response, attempts } = yield* capturing(
         generate.complete({ model: ref, messages: [Message.user("hi")], dialect: "chat", rawBody: rawChat }),
       )
-      expect(response.text).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
       expect(bodies).toHaveLength(2)
       expect(bodies[0]).toBe(rawChat)
       expect(bodies[1]).not.toContain("vendor_extension")
@@ -299,7 +311,7 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
       const { value: response, attempts } = yield* capturing(
         generate.complete({ model: ref, messages: [Message.user("hi")], dialect: "messages", rawBody: raw }),
       )
-      expect(response.text).toBe("OK")
+      expect(Message.text(response.message)).toBe("OK")
       expect(bodies).toEqual([raw])
       expect(attempts).toHaveLength(1)
       expect(attempts[0]?.outcome).toBe("success")

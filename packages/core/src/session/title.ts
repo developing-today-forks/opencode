@@ -1,7 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { AI, AIError, isContextOverflow, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
@@ -201,7 +201,7 @@ export const layer = Layer.effect(
         // A context-overflow rejection is request-specific, not model ill-health: the
         // runner excludes it from health accounting (runner/step.ts), so the title path
         // does too — the claim is released below instead of benching a healthy target.
-        if (!interrupted && failed && !isContextOverflow(error))
+        if (!interrupted && failed && !(error instanceof AIError && error.details.kind === "context-overflow"))
           ModelRoute.failed(
             routing.target,
             routing.policy,

@@ -1160,7 +1160,7 @@ const itClaim = testEffect(
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
-      llmClient.replace(client),
+      aiClient.replace(client),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
       SessionRunnerModel.node.replace(claimModels),
     ],

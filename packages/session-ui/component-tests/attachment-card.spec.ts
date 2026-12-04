@@ -1,9 +1,9 @@
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const fixture = sourceURL(new URL("./attachment-card.fixture.tsx", import.meta.url))
 
 // Pins the PR #2489 fix on the surface file and comment attachments share, which had no role assertion.
-story("exposes a clickable attachment card as a button and keeps the static card a div", async ({ mount, page }) => {
+test("exposes a clickable attachment card as a button and keeps the static card a div", async ({ mount, page }) => {
   await mount("components-markdown--compact-result")
   await page.evaluate(async (fixture) => {
     const { mountAttachmentCard } = await import(fixture)

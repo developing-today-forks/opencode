@@ -46,6 +46,7 @@ export {
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
+  MAX_WHOLE_FILE_BYTES,
   type MemoryDriver,
   NotFound,
   type SpawnedFileExit,

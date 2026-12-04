@@ -3597,12 +3597,12 @@ describe("ModelResolver routes", () => {
         Effect.gen(function* () {
           const resolved = yield* resolver.resolveModel(route)
           expect(String(resolved.routing?.credentialID)).toBe("cred-a")
-          expect(resolved.model.route.options?.headers).toMatchObject({ "chatgpt-account-id": "acct-a" })
+          expect(resolved.model.options?.http?.headers).toMatchObject({ "chatgpt-account-id": "acct-a" })
           const switched = yield* resolved.routing!.credentialFallback!()
           expect(String(switched?.routing?.credentialID)).toBe("cred-b")
           // The retry is built on cred-b's token AND cred-b's account header: the catalog
           // source's stale acct-a header must not survive the switch (#870).
-          expect(switched!.model.route.options?.headers).toMatchObject({ "chatgpt-account-id": "acct-b" })
+          expect(switched!.model.options?.http?.headers).toMatchObject({ "chatgpt-account-id": "acct-b" })
         }),
       integration,
     )
@@ -3651,7 +3651,7 @@ describe("ModelResolver routes", () => {
           // The leaf's catalog has no chatgpt-account-id (its credentials are key fixtures in
           // other tests, but the header rule is provider-agnostic): the switch must not invent
           // one from cred-b's accountID metadata.
-          expect(switched!.model.route.options?.headers).not.toHaveProperty("chatgpt-account-id")
+          expect(switched!.model.options?.http?.headers).not.toHaveProperty("chatgpt-account-id")
         }),
       integration,
     )

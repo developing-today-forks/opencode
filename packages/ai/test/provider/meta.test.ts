@@ -115,8 +115,8 @@ it.effect("Meta Responses ignores subscription usage SSE events and keeps termin
         },
       ),
     ].join("\n\n")
-    const response = yield* LLMClient.generate(
-      ai.request({ model: Meta.configure({ apiKey: "fixture" }).model("muse-spark-1.3"), prompt: "Hello" }),
+    const response = yield* generateResponse(
+      ai.request({ model: Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3"), prompt: "Hello" }),
       { webSocket: { execute: () => Effect.die("Meta must not execute WebSocket requests") } },
     ).pipe(
       Effect.provide(

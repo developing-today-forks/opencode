@@ -89,9 +89,8 @@
 //     error, exactly the CLI's own guard in consumeStream.
 import { readdirSync } from "node:fs"
 import { Effect, Schema } from "effect"
-import { Route } from "../route/client.js"
+import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -645,7 +644,6 @@ const step: (
       const name = event.toolName ?? ""
       const id = event.toolCallId ?? ""
       if (name) {
-        lifecycle = Lifecycle.stepStart(lifecycle, events)
         const input = event.input ?? event.args ?? {}
         events.push(
           StreamEvent.toolCall({
@@ -735,8 +733,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      providerMetadataKey: request.model.route.providerMetadataKey ?? String(request.model.provider),
+      route: `${request.model.provider}/${request.model.api.name}`,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? String(request.model.provider),
       lifecycle: Lifecycle.initial(),
       nextTextId: 0,
       nextReasoningId: 0,
@@ -753,14 +751,17 @@ export const protocol = Protocol.make({
 export const framing = Framing.lines
 export const httpTransport = HttpTransport.sseJson.with<CommandCodeBody>().with({ framing })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "_commandcode",
-  providerMetadataKey: "_commandcode",
+export const api = Api.http({
+  name: ADAPTER,
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: PATH,
   transport: httpTransport,
+}).with({
+  baseURL: DEFAULT_BASE_URL,
+  auth: Auth.none,
+  metadataKey: "_commandcode",
 })
+export const route = api
 
 export * as CommandCode from "./commandcode.js"

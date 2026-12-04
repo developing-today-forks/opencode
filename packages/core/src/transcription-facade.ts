@@ -48,6 +48,7 @@ export * as TranscriptionFacade from "./transcription-facade.js"
 import { Context, Duration, Effect, Layer, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  AI,
   AIError,
   AuthenticationError,
   Media,
@@ -56,9 +57,10 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from "@opencode/ai/effect"
-import { Transcription, TranscriptionClient, TranscriptionResponse } from "@opencode/ai/experimental"
+import { Transcription, TranscriptionResponse } from "@opencode/ai/experimental"
 import type { TranscriptionEvent, TranscriptionModel } from "@opencode/ai/experimental"
-import { configure } from "@opencode/ai/providers/openai"
+import { openai } from "@opencode/ai/providers/openai"
+import type { RequestExecutor } from "@opencode/ai/internal"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ownValue } from "./util/record.js"
 import { requestExecutor } from "./effect/app-node-platform.js"
@@ -665,17 +667,17 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Tr
 /** Provider factories by providerID: the registry holds no protocol
  * code (§3); a registration resolves to the packages/ai provider
  * factory named here. */
-const { configure: configureAssemblyAI } = await import("@opencode/ai/providers/assemblyai")
-const { configure: configureDeepgram } = await import("@opencode/ai/providers/deepgram")
-const { configure: configureElevenLabs } = await import("@opencode/ai/providers/elevenlabs")
-const { configure: configureGoogle } = await import("@opencode/ai/providers/google")
+const { assemblyai } = await import("@opencode/ai/providers/assemblyai")
+const { deepgram } = await import("@opencode/ai/providers/deepgram")
+const { elevenlabs } = await import("@opencode/ai/providers/elevenlabs")
+const { google } = await import("@opencode/ai/providers/google")
 
 const PROVIDER_FACTORIES: Readonly<Record<string, (modelID: string, apiKey: string) => TranscriptionModel>> = {
-  openai: (modelID, apiKey) => configure({ apiKey }).transcription(modelID),
-  deepgram: (modelID, apiKey) => configureDeepgram({ apiKey }).transcription(modelID),
-  google: (modelID, apiKey) => configureGoogle({ apiKey }).transcription(modelID),
-  assemblyai: (modelID, apiKey) => configureAssemblyAI({ apiKey }).transcription(modelID),
-  elevenlabs: (modelID, apiKey) => configureElevenLabs({ apiKey }).transcription(modelID),
+  openai: (modelID, apiKey) => openai({ apiKey }).model(modelID, { api: "openai-transcription" }),
+  deepgram: (modelID, apiKey) => deepgram({ apiKey }).model(modelID, { api: "deepgram-transcription" }),
+  google: (modelID, apiKey) => google({ apiKey }).model(modelID, { api: "google-transcription" }),
+  assemblyai: (modelID, apiKey) => assemblyai({ apiKey }).model(modelID, { api: "assemblyai-transcription" }),
+  elevenlabs: (modelID, apiKey) => elevenlabs({ apiKey }).model(modelID, { api: "elevenlabs-transcription" }),
 }
 
 /** A stalled provider must fail, not hang the door. Transcription of
@@ -743,10 +745,10 @@ const classifyFailure = (failure: unknown): FacadeErrorShape => {
   return shape(502, "upstream_failure", failure instanceof Error ? failure.message : String(failure))
 }
 
-export const layer = Layer.effect(
+export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const client = yield* TranscriptionClient.Service
+    const client = (yield* AI.Service).transcription
     const transcribe: Interface["transcribe"] = (input, options) =>
       Effect.gen(function* () {
         const { registration } = input
@@ -919,6 +921,6 @@ export const layer = Layer.effect(
       })
     return Service.of({ transcribe, transcribeStream })
   }),
-).pipe(Layer.provide(TranscriptionClient.layer))
+).pipe(Layer.provide(AI.layer))
 
 export const node = makeLocationNode({ service: Service, layer, deps: [requestExecutor] })

@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { Antigravity } from "../../src/providers/antigravity.js"
 import {
   Antigravity as AntigravityProtocol,
@@ -14,6 +14,7 @@ import { ANTIGRAVITY_MODEL_CATALOG } from "../fixtures/antigravity-model-catalog
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Antigravity.configure({ accessToken: "fixture-token" }).model("gemini-3.8-flash")
 
@@ -28,7 +29,7 @@ it.effect("Antigravity route points at the v1internal stream endpoint", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.route.endpoint, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
     expect(url).toBe("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")
     expect(model.provider).toBe("_antigravity")
   }),
@@ -914,7 +915,7 @@ it.effect("Antigravity history tool calls carry their ids for Claude targets onl
 
 it.effect("Antigravity stream: wrapped SSE events become text, reasoning, tool calls, usage", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "weather?" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "weather?" })).pipe(
       Effect.provide(
         fixedResponse(
           sseEvents(
@@ -946,7 +947,7 @@ it.effect("Antigravity stream: wrapped SSE events become text, reasoning, tool c
     expect(response.usage?.outputTokens).toBe(10)
     expect(response.usage?.reasoningTokens).toBe(3)
     expect(response.usage?.totalTokens).toBe(21)
-    expect(response.finishReason?.normalized).toBe("tool-calls")
+    expect(response.finish.reason).toBe("tool-calls")
   }),
 )
 
@@ -957,17 +958,17 @@ it.effect("Antigravity stream: finish reasons map like the door's finishReasonMa
       ["MAX_TOKENS", "length"],
       ["SAFETY", "content-filter"],
     ] as const) {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
         Effect.provide(fixedResponse(sseEvents(event([{ text: "x" }], { finishReason: wire })))),
       )
-      expect(response.finishReason?.normalized).toBe(expected)
+      expect(response.finish.reason).toBe(expected)
     }
   }),
 )
 
 it.effect("Antigravity upstream 429 with quota body classifies as a quota failure", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.succeed(
@@ -996,7 +997,7 @@ it.effect("Antigravity upstream 429 with quota body classifies as a quota failur
 
 it.effect("Antigravity in-stream error event fails with the upstream message", () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         fixedResponse(
           sseEvents({ error: { code: 403, message: "permission denied for project", status: "PERMISSION_DENIED" } }),
@@ -1014,7 +1015,7 @@ it.effect("Antigravity in-stream error event fails with the upstream message", (
 it.effect("Antigravity retries exactly once on a 401 with a refreshed credential", () =>
   Effect.gen(function* () {
     let calls = 0
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {

@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ToolDefinition } from "../../src/effect.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { Vibe } from "../../src/providers/vibe.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -8,6 +8,7 @@ import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, observe } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Vibe.configure({ apiKey: "fixture-key" }).model("mistral-vibe-cli-latest")
 
@@ -21,7 +22,7 @@ it.effect("Vibe provider stays wired to the Mistral Chat protocol", () =>
     expect(Vibe.id).toBe("_vibe")
     expect(Vibe.provider.id).toBe("_vibe")
     expect(typeof Vibe.model).toBe("function")
-    expect(Vibe.route.id).toBe(MistralChat.route.id)
+    expect(Vibe.route.name).toBe(MistralChat.api.name)
     expect(model.provider).toBe("_vibe")
   }),
 )
@@ -30,7 +31,7 @@ it.effect("Vibe route points at the binary's endpoint", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.route.endpoint, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.mistral.ai/v1/chat/completions")
   }),
 )
@@ -169,7 +170,7 @@ it.effect("tools lower alongside reasoning_effort high: preset default and expli
 it.effect("stream: SSE chunks become text + usage, and the only auth header is the Bearer key", () =>
   Effect.gen(function* () {
     const calls: Array<{ headers: Headers }> = []
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -208,7 +209,7 @@ it.effect("stream: SSE chunks become text + usage, and the only auth header is t
 it.effect("wire body carries the binary's attribution stamp (metadata.call_source meters Vibe usage)", () =>
   Effect.gen(function* () {
     const bodies: Array<string> = []
-    yield* LLMClient.generate(ai.request({ model, prompt: "hi" })).pipe(
+    yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -234,7 +235,7 @@ it.effect("caller-supplied metadata wins over the stamp, per key", () =>
       http: { body: { metadata: { call_type: "sub_call", session_id: "sess-1" } } },
     }).model("mistral-vibe-cli-latest")
     const bodies: Array<string> = []
-    yield* LLMClient.generate(ai.request({ model: stamped, prompt: "hi" })).pipe(
+    yield* ai.generate(ai.request({ model: stamped, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -268,7 +269,7 @@ it.effect("credential resolution feeds the auth header (keyring tier, via inject
       },
     }).model("mistral-vibe-cli-latest")
     const calls: Array<{ headers: Headers }> = []
-    const response = yield* LLMClient.generate(ai.request({ model: keyed, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model: keyed, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -291,7 +292,7 @@ it.effect("absent credential fails with the not-signed-in guidance, before any r
     const unsigned = Vibe.configure({
       sources: { env: {}, readFile: () => undefined, keyringLookup: async () => undefined },
     }).model("mistral-vibe-cli-latest")
-    const result = yield* LLMClient.generate(ai.request({ model: unsigned, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model: unsigned, prompt: "hi" })).pipe(
       Effect.provide(fixedResponse(sseEvents(chunk({ content: "unreachable" }, "stop")))),
       Effect.result,
     )
@@ -312,7 +313,7 @@ it.effect("a 401 invalidates the credential, re-resolves the rotated key, and re
     }).model("mistral-vibe-cli-latest")
     const calls: Array<{ headers: Headers }> = []
     const seen: Array<{ method: string; url: string; headers: Headers; body: string }> = []
-    const response = yield* LLMClient.generate(ai.request({ model: rotated, prompt: "hi" })).pipe(
+    const response = yield* generateResponse(ai.request({ model: rotated, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -351,7 +352,7 @@ it.effect("a second 401 is terminal - the retry happens exactly once", () =>
       },
     }).model("mistral-vibe-cli-latest")
     let calls = 0
-    const result = yield* LLMClient.generate(ai.request({ model: dead, prompt: "hi" })).pipe(
+    const result = yield* ai.generate(ai.request({ model: dead, prompt: "hi" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {

@@ -31,7 +31,7 @@
 // re-prepared (so auth re-exchanges) and retried exactly once — the
 // same shape as the antigravity protocol's transport.
 import { Effect } from "effect"
-import { StreamEvent, type LLMRequest, Message, ToolChoice, ToolEntry, type ToolDefinition } from "../schema/index.js"
+import { StreamEvent, type LLMRequest, Message, ToolEntry, type ToolDefinition } from "../schema/index.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
 import { MetaResponses } from "./meta-responses.js"
@@ -93,13 +93,11 @@ const aliasEntry = (entry: ToolEntry, active: Plan): ToolEntry => {
 
 const aliasToolChoice = (choice: LLMRequest["toolChoice"], active: Plan): LLMRequest["toolChoice"] => {
   if (choice === undefined) return undefined
-  const made = ToolChoice.make(choice)
-  if (made.type === "tool" && made.name !== undefined && active.forward.has(made.name))
-    return new ToolChoice({
-      type: "tool",
-      name: active.forward.get(made.name)!,
-      ...(made.disableParallelToolUse !== undefined ? { disableParallelToolUse: made.disableParallelToolUse } : {}),
-    })
+  if (choice.type === "tool" && active.forward.has(choice.name))
+    return {
+      ...choice,
+      name: active.forward.get(choice.name)!,
+    }
   return choice
 }
 

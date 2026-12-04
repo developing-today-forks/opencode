@@ -340,7 +340,7 @@ it.effect("forwards the request prompt cache key to Copilot provider options onl
 
     const copilot = yield* aisdk.model(model("@ai-sdk/github-copilot", { reasoningEffort: "high" }))
     const prepared = yield* compileRequest(
-      ai.request({ model: copilot, prompt: "Hello", promptCacheKey: "session-123" }),
+      ai.request({ model: copilot, prompt: "Hello", affinity: "session-123" }),
     )
     expect(prepared.body.providerOptions).toEqual({
       copilot: { reasoningEffort: "high", promptCacheKey: "session-123" },
@@ -351,7 +351,7 @@ it.effect("forwards the request prompt cache key to Copilot provider options onl
       ai.request({
         model: copilot,
         prompt: "Hello",
-        promptCacheKey: "session-123",
+        affinity: "session-123",
         providerOptions: { promptCacheKey: "explicit-key" },
       }),
     )
@@ -361,14 +361,14 @@ it.effect("forwards the request prompt cache key to Copilot provider options onl
 
     // Caching disabled for the request suppresses the key, matching the native protocols.
     const uncached = yield* compileRequest(
-      ai.request({ model: copilot, prompt: "Hello", promptCacheKey: "session-123", cache: "none" }),
+      ai.request({ model: copilot, prompt: "Hello", affinity: "session-123", cache: "none" }),
     )
     expect(uncached.body.providerOptions).toEqual({ copilot: { reasoningEffort: "high" } })
 
     // Other AI SDK packages keep their current options unchanged.
     const openai = yield* aisdk.model(model("@ai-sdk/openai", { reasoningEffort: "high" }))
     const openaiPrepared = yield* compileRequest(
-      ai.request({ model: openai, prompt: "Hello", promptCacheKey: "session-123" }),
+      ai.request({ model: openai, prompt: "Hello", affinity: "session-123" }),
     )
     expect(openaiPrepared.body.providerOptions).toEqual({
       openai: { reasoningEffort: "high", forceReasoning: true },
@@ -973,14 +973,16 @@ it.effect("names unrecorded prototype-named tool ids unknown on delta and end", 
     })
 
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
-      Effect.provide(client),
+    const events = Array.from(
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Lookup" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
     )
 
-    expect(response.events.filter(LLMEvent.is.toolInputDelta).map((e) => [e.id, e.name])).toEqual(
-      ids.map((id) => [id, "unknown"]),
-    )
-    expect(response.events.filter(LLMEvent.is.toolInputEnd).map((e) => [e.id, e.name])).toEqual(
+    expect(
+      events.flatMap((event) => (event.type === "tool-input-delta" ? [[event.id, event.name]] : [])),
+    ).toEqual(ids.map((id) => [id, "unknown"]))
+    expect(events.flatMap((event) => (event.type === "tool-input-end" ? [[event.id, event.name]] : []))).toEqual(
       ids.map((id) => [id, "unknown"]),
     )
   }),
@@ -1002,12 +1004,14 @@ it.effect("records a tool started under the id __proto__ under its real name", (
     })
 
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
-    const response = yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Lookup" })).pipe(
-      Effect.provide(client),
+    const events = Array.from(
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Lookup" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
     )
 
-    expect(response.events.find(LLMEvent.is.toolInputDelta)).toMatchObject({ id: "__proto__", name: "lookup" })
-    expect(response.events.find(LLMEvent.is.toolInputEnd)).toMatchObject({ id: "__proto__", name: "lookup" })
+    expect(events.find((event) => event.type === "tool-input-delta")).toMatchObject({ id: "__proto__", name: "lookup" })
+    expect(events.find((event) => event.type === "tool-input-end")).toMatchObject({ id: "__proto__", name: "lookup" })
   }),
 )
 

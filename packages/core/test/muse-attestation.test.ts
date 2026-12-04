@@ -16,9 +16,8 @@
  * RE-RUN (laptop): cd packages/core && bun run test test/muse-attestation.test.ts
  */
 import { describe, expect, test } from "bun:test"
-import { AIError, LLMEvent, LLMResponse, Message, ToolCallPart, ToolResultPart } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { LLMClient } from "@opencode/ai/effect"
+import { AI, AIError, Message, StreamEvent, ToolCallPart, ToolResultPart, type TextResponse } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Meta } from "@opencode/ai/providers/meta"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
@@ -85,7 +84,7 @@ describe("MuseAttestation.aliasInput / unalias", () => {
       { name: "shell", description: "Run a shell command", inputSchema: { type: "object" } },
       { name: "bash", description: "Run a bash command", inputSchema: { type: "object" } },
     ],
-    toolChoice: "shell",
+    toolChoice: { type: "tool" as const, name: "shell" },
   }
 
   test("tool definitions, history calls and tool_choice are aliased; text is untouched", () => {
@@ -106,15 +105,17 @@ describe("MuseAttestation.aliasInput / unalias", () => {
 
   test("returned calls translate back under the caller's names", () => {
     const events = [
-      LLMEvent.toolInputStart({ id: "call_9", name: "run_command" }),
-      LLMEvent.toolCall({ id: "call_9", name: "run_command", input: { command: "echo hi" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
+      StreamEvent.toolInputStart({ id: "call_9", name: "run_command" }),
+      StreamEvent.toolCall({ id: "call_9", name: "run_command", input: { command: "echo hi" } }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
     ]
     expect(MuseAttestation.unaliasEvent(events[0]!, plan)).toMatchObject({ type: "tool-input-start", name: "shell" })
-    const response = LLMResponse.fromEvents(events)
-    if (!response) throw new Error("expected a completed response")
+    const response: TextResponse = {
+      message: Message.assistant([ToolCallPart.make({ id: "call_9", name: "run_command", input: { command: "echo hi" } })]),
+      finish: { reason: "tool-calls" },
+    }
     const unaliased = MuseAttestation.unaliasResponse(response, plan)
-    expect(unaliased.toolCalls.map((call) => call.name)).toEqual(["shell"])
+    expect(Message.toolCalls(unaliased.message).map((call) => call.name)).toEqual(["shell"])
     expect(
       unaliased.message.content.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : "")),
     ).toEqual(["shell"])
@@ -130,7 +131,7 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     const bashPlan = MuseAttestation.plan(["bash"])!
     expect(bashPlan.backward.get("terminal")).toBe("bash")
     expect(bashPlan.backward.has("run_command")).toBe(false)
-    const event = LLMEvent.toolCall({ id: "call_1", name: "run_command", input: {} })
+    const event = StreamEvent.toolCall({ id: "call_1", name: "run_command", input: {} })
     expect(MuseAttestation.unaliasEvent(event, bashPlan)).toBe(event)
     // And a request with no shell/bash at all produces no plan, so
     // Generate never renames anything for it.
@@ -205,7 +206,7 @@ describe("MuseAttestation.isAttestationDenial", () => {
 
 // ------------------------------------------------------------ Generate integration
 
-const metaModel = Meta.configure({ apiKey: "fixture" }).responses("muse-spark-1.3")
+const metaModel = Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3", { api: "responses" })
 
 const providers = Layer.mock(Provider.Service, { get: () => Effect.undefined })
 const integrations = Layer.mock(Integration.Service, {
@@ -216,7 +217,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -262,7 +262,7 @@ const setup = (providerID: string, modelID: string, runtime: typeof metaModel, r
       }),
     ),
   )
-  const native = LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
   const aisdk = Layer.mock(AISDK.Service, {
     hook: {
       sdk: () => Effect.die("unused"),
@@ -313,7 +313,7 @@ const shellInput = {
     Message.user("what did it print?"),
   ],
   tools: [{ name: "shell", description: "Run a shell command", inputSchema: { type: "object", properties: { command: { type: "string" } } } }],
-  toolChoice: "shell",
+  toolChoice: { type: "tool" as const, name: "shell" },
 }
 
 {
@@ -331,7 +331,7 @@ const shellInput = {
       expect(sent.tools.map((tool) => tool.name)).toEqual(["run_command"])
       expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual(["run_command"])
       expect(sent.tool_choice.name).toBe("run_command")
-      expect(response.toolCalls.map((call) => call.name)).toEqual(["shell"])
+      expect(Message.toolCalls(response.message).map((call) => call.name)).toEqual(["shell"])
     }),
   )
 
@@ -371,7 +371,7 @@ const shellInput = {
       expect(sent.tools.map((tool) => tool.name)).toEqual(["run_command"])
       expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual(["run_command"])
       expect(sent.tool_choice.name).toBe("run_command")
-      expect(response.toolCalls.map((call) => call.name)).toEqual(["shell"])
+      expect(Message.toolCalls(response.message).map((call) => call.name)).toEqual(["shell"])
     }),
   )
 
@@ -426,7 +426,7 @@ const shellInput = {
       const response = yield* generate.complete({ model: ref, ...shellInput, dialect: "chat" })
       const sent = JSON.parse(bodies.at(-1)!) as { tools: Array<{ name: string }> }
       expect(sent.tools.map((tool) => tool.name)).toEqual(["shell"])
-      expect(response.toolCalls.map((call) => call.name)).toEqual(["shell"])
+      expect(Message.toolCalls(response.message).map((call) => call.name)).toEqual(["shell"])
     }),
   )
 }

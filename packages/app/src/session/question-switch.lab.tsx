@@ -174,6 +174,7 @@ export const ComposerChecks = {
         <SessionQuestionDockClassic
           request={composerChecksRequest}
           composer
+          onSubmit={() => {}}
           respond={(action) =>
             finish(
               action.type === "reply"

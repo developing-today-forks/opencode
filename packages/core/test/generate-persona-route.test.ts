@@ -8,14 +8,14 @@
  *   - a failed primary candidate fails over to the route's next
  *     candidate in configured order (the door's primary→fallback recipe
  *     walk), each candidate its own ledgered attempt.
- * The stack is the real one (ModelResolver + LLMClient over a fake HTTP
+ * The stack is the real one (ModelResolver + AI over a fake HTTP
  * endpoint, as in generate-passthrough.test.ts); the fake endpoint
  * fails the first leaf it is asked for and answers the second.
  */
 import { expect } from "bun:test"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AI, LanguageModel, Message } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
@@ -83,7 +83,11 @@ const aisdk = Layer.mock(AISDK.Service, {
   hook: { sdk: () => Effect.die("unused"), language: () => Effect.die("unused") },
   model: (info: Info) =>
     Effect.succeed(
-      LanguageModel.make({ id: String(info.modelID ?? info.id), provider: String(info.providerID), route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: String(info.modelID ?? info.id),
+        provider: String(info.providerID),
+        api: OpenAIChat.api.with({ baseURL: "https://example.test/v1" }),
+      }),
     ),
 } as never)
 
@@ -129,7 +133,7 @@ const setup = () => {
       }),
     ),
   )
-  const native = LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
   const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
   const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer))))
   return { it, bodies }
@@ -148,7 +152,7 @@ const personaRef = Ref.make({ providerID: ModelRoute.PROVIDER_ID, id: ID.make("d
         system: "Caller system text.",
         messages: [{ role: "user", content: "hi" }],
       })
-      expect(response.text).toBe("FALLBACK-ANSWER")
+      expect(Message.text(response.message)).toBe("FALLBACK-ANSWER")
       // Exactly two provider calls: primary (failed) then fallback.
       expect(bodies.length).toBe(2)
       for (const body of bodies) {

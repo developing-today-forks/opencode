@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { DeepSeek } from "../../src/providers/deepseek.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { deltaChunk, usageChunk } from "../lib/openai-chunks.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 // §11-G1 fixtures for the DeepSeek provider (opencode#2231, decomposed from
 // opencode#1707). Oracle: the shared OpenAI Chat behavior in
@@ -24,7 +25,7 @@ const lookup = ToolDefinition.make({
   inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 })
 
-const model = DeepSeek.configure({ apiKey: "fixture" }).model("deepseek-reasoner")
+const model = DeepSeek.deepseek({ apiKey: "fixture" }).model("deepseek-reasoner")
 
 const request = ai.request({
   id: "req_deepseek_1",
@@ -37,7 +38,7 @@ const request = ai.request({
 describe("DeepSeek provider", () => {
   it.effect("compiles the shared OpenAI Chat request shape with max_tokens and no store", () =>
     Effect.gen(function* () {
-      expect(model.route.endpoint.baseURL).toBe("https://api.deepseek.com/v1")
+      expect(model.api.baseURL).toBe("https://api.deepseek.com/v1")
       const compiled = yield* compileRequest(request)
       expect(compiled.body).toMatchObject({
         model: "deepseek-reasoner",
@@ -53,7 +54,7 @@ describe("DeepSeek provider", () => {
 
   it.effect("streams reasoning_content interleaved with tool-call deltas", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -77,7 +78,7 @@ describe("DeepSeek provider", () => {
       expect(response.reasoning).toBe("Weighing the forecast.")
       expect(response.text).toBe("")
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(response.finishReason.raw).toBe("tool_calls")
+      expect(response.finish.raw).toBe("tool_calls")
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         deepseek: { reasoningField: "reasoning_content" },
       })
@@ -97,7 +98,7 @@ describe("DeepSeek provider", () => {
         prompt_cache_miss_tokens: 7,
         completion_tokens_details: { reasoning_tokens: 4 },
       }
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ id: "req_deepseek_2", model, prompt: "Say hello." }),
       ).pipe(
         Effect.provide(

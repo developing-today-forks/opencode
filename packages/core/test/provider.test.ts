@@ -5,7 +5,7 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
 import { ConfigMigrateV1 } from "@opencode/core/v1/config/migrate"
 import { ai } from "@opencode/ai/effect"
-import { compileRequest } from "@opencode/ai/route/client"
+import { compileRequest } from "@opencode/ai/testing"
 
 describe("Provider timeouts (#972)", () => {
   test("passes valid timeouts through unchanged, including the largest honourable one", () => {

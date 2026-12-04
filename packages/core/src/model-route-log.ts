@@ -4,8 +4,8 @@ import { createHash } from "node:crypto"
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { Effect, Layer, Queue } from "effect"
-import { AIError, isRetryable, type HttpContext } from "@opencode/ai/effect"
-import { RequestExecutor, type StreamOptions } from "@opencode/ai/route"
+import { AIError, type HttpContext } from "@opencode/ai/effect"
+import { RequestExecutor, type StreamOptions } from "@opencode/ai/internal"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ModelRouteLimits } from "./model-route-limits.js"
 import { Text } from "./util/text.js"
@@ -244,7 +244,7 @@ const reasonOf = (failure: unknown) => {
  * (`@opencode/ai` isRetryable, re-exported as SessionRunnerRetry.isRetryable), so the two columns
  * cannot disagree. A failure that is not an `AIError` carries no provider classification, so it is
  * stored as not retryable instead of being guessed from the presence of a tag. */
-const observerRetryable = (failure: unknown) => (failure instanceof AIError ? isRetryable(failure) : false)
+const observerRetryable = (failure: unknown) => (failure instanceof AIError ? failure.isRetryable : false)
 
 /** Whether failed requests keep their provider error body: `experimental.routes.log`, read live. */
 let captureErrorBodies: () => boolean = () => false

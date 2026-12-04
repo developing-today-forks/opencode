@@ -53,7 +53,9 @@ export type Options = {
 const DESCRIPTION_LIMIT = 2_000
 const CHARACTERS_PER_TOKEN = 4
 // Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
+// Namespace headers still stay bounded when no explicit budget is passed.
 const INLINE_BUDGET = 0
+const NAMESPACE_BUDGET = 2_000
 
 // Keep every namespace's inventory for updates and search, but render only the namespace lines that fit the inline
 // budget, cheapest first, after pinned listings. Then select full listings one per shown namespace per round, in path
@@ -86,13 +88,11 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
       }
     })
 
-  let remaining = Math.max(
-    0,
-    budget -
-      namespaces
-        .flatMap((namespace) => namespace.selectedListings)
-        .reduce((total, listing) => total + cost(listing.line), 0),
-  )
+  const pinnedCost = namespaces
+    .flatMap((namespace) => namespace.selectedListings)
+    .reduce((total, listing) => total + cost(listing.line), 0)
+  let headerRemaining = Math.max(0, (options.budget ?? NAMESPACE_BUDGET) - pinnedCost)
+  let remaining = Math.max(0, budget - pinnedCost)
   const summaryCandidates = namespaces
     .map((namespace) => {
       // Reserve the longest line this namespace can render with: the shown count at render time can be anything from
@@ -119,9 +119,10 @@ export function summarize(inventory: Inventory, options: Options = {}): Summary 
       return 0
     })
   for (const candidate of summaryCandidates) {
-    if (candidate.cost > remaining) continue
+    if (candidate.cost > headerRemaining) continue
     candidate.namespace.inline = true
-    remaining -= candidate.cost
+    headerRemaining -= candidate.cost
+    remaining = Math.max(0, remaining - candidate.cost)
   }
 
   const active = new Set(namespaces.filter((namespace) => namespace.inline))

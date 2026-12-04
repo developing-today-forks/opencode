@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
@@ -66,7 +66,7 @@ const member = (
   id: string,
   fallback: () => Effect.Effect<SessionRunnerModel.Resolved | undefined>,
 ): SessionRunnerModel.Resolved =>
-  SessionRunnerModel.resolved(LanguageModel.make({ id, provider: "leaf", route: OpenAIChat.route }), {
+  SessionRunnerModel.resolved(LanguageModel.make({ id, provider: "leaf", api: OpenAIChat.api }), {
     capabilities,
     cost,
     limit,

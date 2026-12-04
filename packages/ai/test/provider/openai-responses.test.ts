@@ -4833,7 +4833,7 @@ describe("OpenAI Responses route", () => {
           { type: "response.output_item.done", item },
           { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
         )
-        const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+        const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
         expect(response.events.filter((event) => event.type === "tool-call" || event.type === "tool-result")).toEqual(
           [],
         )

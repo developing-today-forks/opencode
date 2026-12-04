@@ -1090,7 +1090,7 @@ export const make = Effect.gen(function* () {
             }
             if (failover && input.sessionID)
               ModelRoute.moved(input.model.routing.routeID, input.sessionID, input.model.routing.target)
-          } else if (tools.declines.length === 0 && !tools.interrupted) {
+          } else if (!policyFailure && tools.declines.length === 0 && !tools.interrupted) {
             // The turn moves on to the next member: either no further request was granted —
             // the failure cannot be retried, or the step's retry budget (the route's
             // `attempts`, two by default) is spent — or a retry WAS granted and is spent

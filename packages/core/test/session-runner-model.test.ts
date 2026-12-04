@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -11,6 +11,7 @@ import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { SessionSchema } from "@opencode/core/session/schema"
+import { SessionStore } from "@opencode/core/session/store"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Info as ConfigInfo } from "@opencode/schema/config"
 import { Npm } from "@opencode/util/npm"
@@ -22,7 +23,7 @@ const catalog = Info.make({
   package: Provider.aisdk("@ai-sdk/openai"),
   variants: [{ id: VariantID.make("high") }, { id: VariantID.make("low") }],
 })
-const runtime = LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", route: OpenAIChat.route })
+const runtime = LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", api: OpenAIChat.api })
 
 const configInfo = Schema.decodeUnknownSync(ConfigInfo, { errors: "all", onExcessProperty: "ignore" })({
   aliases: {
@@ -63,7 +64,11 @@ const agents = Layer.mock(Agent.Service, { select: () => Effect.succeed({ info: 
 const hooks = Layer.mock(PluginHooks.Service, {
   trigger: (_scope: unknown, _name: unknown, event: unknown) => Effect.succeed(event),
 } as never)
-const it = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, config, agents, hooks))))
+const store = Layer.mock(SessionStore.Service, {
+  messages: () => Effect.succeed([]),
+  lastModel: () => Effect.undefined,
+} as never)
+const it = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, config, agents, hooks, store))))
 const request = { kind: "primary" as const, agent: Agent.ID.make("build") }
 
 const session = (model: Ref) =>
@@ -137,7 +142,7 @@ const routedInfo = (() => {
 const routedConfig = Layer.mock(Config.Service)({
   entries: () => Effect.succeed([{ type: "document", info: routedInfo }]),
 })
-const itRouted = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, routedConfig, agents, hooks))))
+const itRouted = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, routedConfig, agents, hooks, store))))
 
 describe("SessionRunnerModel provider-route diagnostics (#1720)", () => {
   const declared = new Set(["mistral-plan", "openai-plan"])
@@ -244,7 +249,7 @@ describe("SessionRunnerModel requestTokens threading (#891)", () => {
     },
   })
   const itThreading = testEffect(
-    SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(mockResolver, config, agents, hooks))),
+    SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(mockResolver, config, agents, hooks, store))),
   )
 
   itThreading.effect("passes the live request size through to the resolver, and undefined when unknown", () =>
@@ -306,7 +311,7 @@ const cyclicResolver = ModelResolver.layer.pipe(
   ),
 )
 const itCyclic = testEffect(
-  SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(cyclicResolver, cyclicConfig, agents, hooks))),
+  SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(cyclicResolver, cyclicConfig, agents, hooks, store))),
 )
 const itCyclicResolver = testEffect(cyclicResolver)
 

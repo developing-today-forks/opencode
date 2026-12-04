@@ -135,6 +135,11 @@ export interface Interface {
       readonly rows?: number
     },
   ) => Effect.Effect<Info, InvalidCwdError | UnavailableError>
+  readonly write: (
+    id: Pty.ID,
+    data: string,
+    attachmentID?: string,
+  ) => Effect.Effect<void, NotFoundError | UnavailableError>
   readonly resize: (
     id: Pty.ID,
     cols: number,
@@ -256,14 +261,23 @@ const makeLayer = (options: Options = {}) =>
         return terminal
       })
 
-      // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
-      const command = (id: Pty.ID, op: string, body: object) =>
+      // Sends a terminal command that answers "ok" and optionally marks the terminal as its session's current one.
+      const command = (id: Pty.ID, op: string, body: object, select = true) =>
         Effect.gen(function* () {
           const terminal = yield* get(id)
           const response = yield* request(daemon, { op, id: fromID(id), ...body })
           if (response.type !== "ok") return yield* unexpected(response)
-          current.set(terminal.sessionID, id)
+          if (select) current.set(terminal.sessionID, id)
         })
+
+      const write = Effect.fn("PersistentPty.write")((id: Pty.ID, data: string, attachmentID?: string) =>
+        command(
+          id,
+          "write",
+          { attachment_id: attachmentID ?? null, data_base64: Buffer.from(data).toString("base64") },
+          false,
+        ),
+      )
 
       const resize = (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
         command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows })
@@ -480,6 +494,7 @@ const makeLayer = (options: Options = {}) =>
         list,
         get,
         create,
+        write,
         resize,
         control,
         input,
