@@ -3099,7 +3099,6 @@ describe("the route log and pool health time the model's response, not the step 
           new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
         ),
         recoverOverflow: Effect.sleep(WAIT_MS).pipe(Effect.as(true)),
-        recoverSignature: Effect.succeed(false),
       })
 
       expect(Exit.isSuccess(step.result) ? step.result.value._tag : undefined).toBe("Compacted")
