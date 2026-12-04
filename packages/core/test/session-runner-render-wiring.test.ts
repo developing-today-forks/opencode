@@ -181,6 +181,47 @@ describe("answer application through the plan store", () => {
     Wiring.clearSession(sessionID)
   })
 
+  test("a tier-choice refuses to overwrite unreadable plan entries (#3013)", () => {
+    const dataDir = tempDataDir()
+    const store = seedStore(dataDir)
+    const plansPath = path.join(dataDir, "plans.json")
+    fs.writeFileSync(
+      plansPath,
+      JSON.stringify({
+        version: store.version,
+        plans: [
+          ...store.plans,
+          {
+            id: "broken-plan",
+            providerID: "openai",
+            label: "Broken",
+            coverage: "subscription",
+            quotas: [],
+            status: "bogus-status",
+            createdAt: "2026-11-14T00:00:00Z",
+            updatedAt: "2026-11-14T00:00:00Z",
+          },
+        ],
+        models: store.models,
+        pools: store.pools,
+      }),
+    )
+    const before = fs.readFileSync(plansPath, "utf8")
+    const sessionID = "ses_render_wiring_tier_choice_skipped_plan"
+    Wiring.clearSession(sessionID)
+
+    expect(() =>
+      Wiring.applyToolResult({
+        sessionID,
+        result: hostResult({ tier: "frontier", model: "openai/gpt-5.1" }),
+        dataDir,
+        now: "2026-11-14T01:00:00Z",
+      }),
+    ).toThrow("broken-plan")
+    expect(fs.readFileSync(plansPath, "utf8")).toBe(before)
+    Wiring.clearSession(sessionID)
+  })
+
   test("a quota-fallback switch answer records the note and returns the switch instruction", () => {
     const dataDir = tempDataDir()
     seedStore(dataDir)
