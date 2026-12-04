@@ -2,7 +2,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Antigravity } from "../protocols/antigravity.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
 import { AntigravityAuth } from "./antigravity-auth.js"
 
 export const id = ProviderID.make("_antigravity")
@@ -28,20 +28,22 @@ export type Settings = ProviderPackage.Settings &
     readonly reasoning_effort?: string
   }
 
-const configuredRoute = (input: Config) => {
+const configuredApi = (input: Config) => {
   const { baseURL, auth, accessToken, ...rest } = input
-  return Antigravity.route.with({
-    ...rest,
-    endpoint: { baseURL: baseURL ?? Antigravity.DEFAULT_BASE_URL },
-    auth: AntigravityAuth.keyringAuth({ auth, accessToken }),
-  })
+  return {
+    api: Antigravity.api.with<ProviderOptionsInput>({
+      baseURL: baseURL ?? Antigravity.DEFAULT_BASE_URL,
+      auth: AntigravityAuth.keyringAuth({ auth, accessToken }),
+      options: rest,
+    }),
+  }
 }
 
 export const configure = (input: Config = {}) => {
-  const route = configuredRoute(input)
+  const { api } = configuredApi(input)
   return {
     id,
-    model: (modelID: string | ModelID) => route.model<ProviderOptionsInput>({ id: modelID }),
+    model: (modelID: string | ModelID) => LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api }),
     configure,
   }
 }
@@ -54,8 +56,7 @@ export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["
   configure({
     baseURL,
     accessToken,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions: {
       ...providerOptions,
       ...(reasoning_effort === undefined ? {} : { reasoning_effort }),

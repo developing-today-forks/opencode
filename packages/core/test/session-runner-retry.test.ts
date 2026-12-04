@@ -48,7 +48,7 @@ const input = (cause: AIError, proposed?: boolean) => ({
   agent: Agent.ID.make("build"),
   model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
   hook: () => Effect.void,
-  retry: proposed ?? SessionRunnerRetry.isRetryable(cause),
+  retry: proposed ?? cause.isRetryable,
 })
 
 // Decisions for `count` consecutive failures of the same cause within one step.

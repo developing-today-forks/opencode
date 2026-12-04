@@ -39,7 +39,7 @@ export async function runMini(input: MiniCommandInput) {
       const initialInput = mergeInput(
         process.stdin.isTTY
           ? undefined
-          : await readStdin(() =>
+          : await readStdin(undefined, () =>
               input.log?.("Reading stdin until EOF; redirect from /dev/null when no piped input is intended"),
             ),
         input.prompt,

@@ -11,10 +11,12 @@ import { Vibe } from "../../src/providers/vibe.js"
 // protocol routes kept the pre-rename ids, splitting provider identity
 // between the bare exported routes and the configured routes (which
 // derive their metadata key from the provider patch). Pin every
-// fleet-built provider bare route to its underscore id with a matching
-// providerMetadataKey so a future rename cannot split the set again.
+// fleet-built provider bare route to its underscore metadata key so a
+// future rename cannot split the set again. Since the upstream Api
+// rework a bare route carries no provider id of its own; the module ids
+// below are the provider ids its models get.
 describe("fleet provider bare routes", () => {
-  test("bare exported routes carry the renamed underscore provider ids and matching metadata keys", () => {
+  test("bare exported routes carry the renamed underscore metadata keys", () => {
     const cases = [
       ["claude", ClaudeCode.route, "_claude"],
       ["commandcode", Commandcode.route, "_commandcode"],
@@ -22,10 +24,7 @@ describe("fleet provider bare routes", () => {
       ["muse", MuseDirect.route, "_muse"],
       ["vibe", Vibe.route, "_vibe"],
     ] as const
-    for (const [, route, id] of cases) {
-      expect(String(route.provider)).toBe(id)
-      expect(route.providerMetadataKey).toBe(id)
-    }
+    for (const [, route, id] of cases) expect(route.metadataKey).toBe(id)
   })
 
   test("provider module ids match the bare route ids", () => {

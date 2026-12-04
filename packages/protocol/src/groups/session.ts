@@ -496,7 +496,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.prompt",
             summary: "Send message",
             description:
-              "Send a user message and start the agent unless resume is false. Returns once the message is queued, not when the agent finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events, then read the reply with GET /api/session/:sessionID/message. An archived session is unarchived.",
+              "Send a user message and start the agent unless resume is false. Returns once the message is queued, not when the agent finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events, then read the reply with GET /api/session/:sessionID/message.",
           }),
         ),
     )
@@ -533,15 +533,14 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           resume: Schema.Boolean.pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, SkillNotFoundError, SkillLoadError],
+        error: [ConflictError, SessionNotFoundError, SkillNotFoundError, SkillLoadError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "experimental.session.skill",
             summary: "Activate skill",
-            description:
-              "Activate a skill for a session by appending a skill message and resuming execution. An archived session is unarchived.",
+            description: "Activate a skill for a session by appending a skill message and resuming execution.",
           }),
         ),
     )

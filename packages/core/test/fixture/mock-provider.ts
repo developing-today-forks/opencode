@@ -14,7 +14,7 @@
  * provider quota.
  */
 import { AIError, TransportError } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 
 /** One scripted attempt outcome. Queues are consumed in order; the last outcome repeats, so a
  * wall stays a wall and a success stays a success until the test re-scripts the target. */

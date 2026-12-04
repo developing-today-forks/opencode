@@ -6,8 +6,8 @@ name: test
 # run instead, use an expression on runs-on, e.g. ${{ vars.RUNNER_UBUNTU || 'ubuntu-24.04' }},
 # or gate individual steps with if: on the runner.
 
-# Runs on manual dispatch, the nightly schedule, and release.yml's stable-release gate (workflow_call, browser suites
-# on Linux only). With no push or pull_request trigger, AFFECTED is always false here, so every run is a full run.
+# Runs on manual dispatch, the nightly schedule, and release.yml's stable-release gate (workflow_call, unit tests and
+# browser suites on Linux only). With no push or pull_request trigger, AFFECTED is always false here, so every run is a full run.
 on:
   workflow_dispatch:
     inputs:
@@ -22,7 +22,7 @@ on:
         type: boolean
         default: false
       release_gate:
-        description: Run the browser suites on Linux only
+        description: Run the unit tests and browser suites on Linux only
         type: boolean
         default: false
   # Nightly backstop: the full main tier (build + e2e included) re-runs even
@@ -82,8 +82,8 @@ jobs:
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # packages/stories hosts the component tests, but no app package depends on it.
-          bun x turbo@2.10.2 ls --affected --filter=@opencode/app --filter=@opencode/stories --output=json > affected.json
+          # packages/lab hosts the component tests, but no app package depends on it.
+          bun x turbo@2.10.2 ls --affected --filter=@opencode/app --filter=@opencode/lab --output=json > affected.json
           bun -e 'const result = await Bun.file("affected.json").json(); console.log(`app=${result.packages.count > 0}`)' >> "$GITHUB_OUTPUT"
 
   unit:
@@ -93,13 +93,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        settings:
-          - name: linux
-            # RUNNER-SWITCH: Blacksmith (commented out 2026-10-18): host: blacksmith-4vcpu-ubuntu-2404
-            host: ubuntu-24.04
-          - name: windows
-            # RUNNER-SWITCH: Blacksmith (commented out 2026-10-18): host: blacksmith-4vcpu-windows-2025
-            host: windows-2025
+        # The release gate runs Linux units only (upstream #67168): Bun crashes in the file watcher on Windows runners
+        # in about one run in five. Manual and nightly runs keep Windows.
+        # RUNNER-SWITCH: Blacksmith (commented out 2026-10-18): hosts were blacksmith-4vcpu-ubuntu-2404 / blacksmith-4vcpu-windows-2025
+        settings: ${{ fromJSON(inputs.release_gate && '[{"name":"linux","host":"ubuntu-24.04"}]' || '[{"name":"linux","host":"ubuntu-24.04"},{"name":"windows","host":"windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:
@@ -477,7 +474,7 @@ jobs:
         # Playwright splits whole spec files across shards by test count, not duration. Every app-N
         # entry must use the same total, and the entries must cover 1..total. The service worker suite
         # reuses shard 2's production build. Each component suite runs once per OS in its own leg, so the
-        # two suites' story servers and test time are not added up on one runner.
+        # two suites' Lab servers and test time are not added up on one runner.
         suite:
           - id: app-1
             shard: 1/2

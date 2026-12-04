@@ -1,6 +1,5 @@
-import { type Context, Effect, Layer, Stream } from "effect"
-import { resultEvents, type AwaitOptions, type Generation, type Observation } from "./generation.js"
-import { RequestExecutor } from "./route/executor.js"
+import { Effect, Stream } from "effect"
+import { resultEvents, wait, type AwaitOptions, type Job, type Observation, type Status } from "./generation.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError, type ProviderID } from "./schema/index.js"
 
@@ -9,12 +8,14 @@ export interface RoutedRequest<Self extends MediaRoute.MediaRequest, Event, Resp
   readonly model: MediaRoute.MediaRequest["model"] & { readonly route: MediaRoute.AnyRoute<Self, Event, Response> }
 }
 
-/** `start` and `resume` fail with `UnsupportedOperation` on inline and stream routes. */
+/** `start`, `status`, `result` and `cancel` fail with `UnsupportedOperation` on inline and stream routes. */
 export interface Interface<Req extends RoutedRequest<Req, Event, Response>, Event, Response> {
   readonly generate: (request: Req, options?: AwaitOptions) => Effect.Effect<Response, AIError>
   readonly stream: (request: Req, options?: AwaitOptions) => Stream.Stream<Event | Observation, AIError>
-  readonly start: (request: Req) => Effect.Effect<Generation<Response>, AIError>
-  readonly resume: (model: Req["model"], token: unknown) => Effect.Effect<Generation<Response>, AIError>
+  readonly start: (request: Req) => Effect.Effect<Job, AIError>
+  readonly status: (model: Req["model"], id: string) => Effect.Effect<Status, AIError>
+  readonly result: (model: Req["model"], id: string) => Effect.Effect<Response, AIError>
+  readonly cancel: (model: Req["model"], id: string) => Effect.Effect<void, AIError>
 }
 
 export interface Input<Event, Response> {
@@ -48,47 +49,47 @@ export const operations = <Req extends RoutedRequest<Req, Event, Response>, Even
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, "start"))
     return route.start(request, execute)
   }
+  const generation = `${/^[aeiou]/.test(input.modality) ? "an" : "a"} ${input.modality} generation`
+  const attach = (model: Req["model"], id: string, operation: string) => {
+    if (model.route.kind !== "queued") return Effect.fail(notQueued(input.modality, model.route, operation))
+    return model.route.attach(model, id, execute)
+  }
   return {
-    start,
-    resume: (model, token) => {
-      if (model.route.kind !== "queued") return Effect.fail(notQueued(input.modality, model.route, "resume"))
-      return model.route.resume(model, token, execute)
-    },
     generate: (request, options) => {
       const route = request.model.route
       if (route.kind !== "queued") return route.generate(request, execute)
-      return start(request).pipe(Effect.flatMap((generation) => generation.await(options)))
+      return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
     },
     stream: (request, options) => {
       const route = request.model.route
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(
-          start(request).pipe(Effect.map((generation) => resultEvents(generation, input.responseEvents, options))),
+          start(request).pipe(Effect.map((started) => resultEvents(started, input.responseEvents, options))),
         )
       return Stream.fromIterableEffect(Effect.map(route.generate(request, execute), input.responseEvents))
     },
+    start: (request) => start(request).pipe(Effect.map((started) => ({ id: started.id }))),
+    status: (model, id) => attach(model, id, "status").pipe(Effect.flatMap((route) => route.status)),
+    result: (model, id) => attach(model, id, "result").pipe(Effect.flatMap((route) => route.result)),
+    cancel: (model, id) =>
+      attach(model, id, "cancel").pipe(
+        Effect.flatMap(
+          (route) =>
+            route.cancel ??
+            Effect.fail(
+              new AIError({
+                reason: new UnsupportedOperationError({
+                  operation: `${input.modality}.cancel`,
+                  provider: model.provider,
+                  route: model.route.id,
+                  message: `${model.provider}/${model.route.id} has no way to cancel ${generation}`,
+                }),
+              }),
+            ),
+        ),
+      ),
   }
 }
-
-/** One modality's layer and service accessors over `operations`. */
-export const make = <Self, Req extends RoutedRequest<Req, Event, Response>, Event, Response>(
-  service: Context.Service<Self, Interface<Req, Event, Response>>,
-  input: Input<Event, Response>,
-) => ({
-  responseEvents: input.responseEvents,
-  layer: Layer.effect(
-    service,
-    Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
-      return service.of(operations<Req, Event, Response>(executor.execute, input))
-    }),
-  ),
-  generate: (request: Req, options?: AwaitOptions) => service.use((client) => client.generate(request, options)),
-  stream: (request: Req, options?: AwaitOptions) =>
-    Stream.unwrap(service.useSync((client) => client.stream(request, options))),
-  start: (request: Req) => service.use((client) => client.start(request)),
-  resume: (model: Req["model"], token: unknown) => service.use((client) => client.resume(model, token)),
-})
 
 export * as MediaClient from "./media-client.js"

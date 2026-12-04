@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { Speech, SpeechClient, SpeechEvent } from "../src/experimental.js"
-import { Cartesia, Deepgram, ElevenLabs, Google, OpenAI } from "../src/providers.js"
+import { AI, Usage } from "../src/effect.js"
+import { Speech, SpeechEvent } from "../src/experimental.js"
+import { Cartesia } from "../src/providers/cartesia.js"
+import { Deepgram } from "../src/providers/deepgram.js"
+import { ElevenLabs } from "../src/providers/elevenlabs.js"
+import { Google } from "../src/providers/google.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { SpeechStream } from "../src/protocols/utils/speech-stream.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, observe, type Call } from "./lib/http.js"
@@ -11,7 +16,7 @@ import { sseEvents } from "./lib/sse.js"
 // Recorded tests in test/provider cover lowering and decoding; these cover what recordings cannot.
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  SpeechClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const respond = (body: string | ReadableStream<Uint8Array>, contentType: string) =>
   layer((input) => Effect.succeed(input.respond(body, { headers: { "content-type": contentType } })))
@@ -22,23 +27,26 @@ const collect = <E, R>(stream: Stream.Stream<SpeechEvent, E, R>) =>
     Effect.map((events) => Array.from(events)),
   )
 
-const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).speech("gpt-4o-mini-tts")
-const elevenlabs = ElevenLabs.configure({ apiKey: "test", baseURL: "https://elevenlabs.test" }).speech(
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini-tts", {
+  api: "openai-speech",
+})
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model(
   "eleven_flash_v2_5",
+  { api: "elevenlabs-speech" },
 )
-const cartesia = Cartesia.configure({ apiKey: "test", baseURL: "https://cartesia.test" }).speech("sonic-3")
-const google = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-2.5-flash-preview-tts",
-)
-const google38 = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-tts",
-)
-const google38Lite = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-lite-tts",
-)
-const deepgram = Deepgram.configure({ apiKey: "test", baseURL: "https://deepgram.test" }).speech("aura-2-thalia-en")
-const deepgramVersioned = Deepgram.configure({ apiKey: "test", baseURL: "https://deepgram.test/v1" }).speech(
+const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).model("sonic-3", {
+  api: "cartesia-speech",
+})
+const googleProvider = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" })
+const google = googleProvider.model("gemini-2.5-flash-preview-tts", { api: "google-speech" })
+const google38 = googleProvider.model("gemini-3.8-flash-tts", { api: "google-speech" })
+const google38Lite = googleProvider.model("gemini-3.8-flash-lite-tts", { api: "google-speech" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("aura-2-thalia-en", {
+  api: "deepgram-speech",
+})
+const deepgramVersioned = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test/v1" }).model(
   "aura-2-thalia-en",
+  { api: "deepgram-speech" },
 )
 const voice = "JBFqnCBsd6RMkjVDRZzb"
 
@@ -366,11 +374,11 @@ describe("Speech", () => {
         "timestamps",
         "finish",
       ])
-      expect(events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)).toEqual([
+      expect(events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)).toEqual([
         { text: "H", startSeconds: 0, endSeconds: 0.1 },
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
-      const finish = events.find(SpeechEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )
@@ -450,30 +458,30 @@ describe("SpeechStream media-type tables", () => {
 
 describe("SpeechStream.headerUsage", () => {
   test("returns undefined for blank or whitespace-only header values", () => {
-    expect(SpeechStream.headerUsage("characters", "")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "   ")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "   ")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", undefined)).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "   ")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "   ")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", undefined)).toBeUndefined()
   })
 
   test("returns undefined for negative amounts", () => {
-    expect(SpeechStream.headerUsage("characters", "-5")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "-5")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "-5")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "-5")).toBeUndefined()
   })
 
   test("returns undefined for non-plain spellings instead of reinterpreting them", () => {
-    expect(SpeechStream.headerUsage("characters", "0x10")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "1e3")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "0x10")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "1e3")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "abc")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "0x10")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "1e3")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "0x10")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "1e3")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "abc")).toBeUndefined()
   })
 
   test("keeps plain values unchanged, including an authored zero", () => {
-    expect(SpeechStream.headerUsage("characters", "42")).toEqual({ type: "characters", characters: 42 })
-    expect(SpeechStream.headerUsage("characters", "0")).toEqual({ type: "characters", characters: 0 })
-    expect(SpeechStream.headerUsage("credits", "42")).toEqual({ type: "credits", credits: 42 })
-    expect(SpeechStream.headerUsage("credits", "0")).toEqual({ type: "credits", credits: 0 })
+    expect(SpeechStream.headerUsage("inputCharacters", "42")).toEqual(new Usage({ experimental: { inputCharacters: 42 } }))
+    expect(SpeechStream.headerUsage("inputCharacters", "0")).toEqual(new Usage({ experimental: { inputCharacters: 0 } }))
+    expect(SpeechStream.headerUsage("planCredits", "42")).toEqual(new Usage({ experimental: { planCredits: 42 } }))
+    expect(SpeechStream.headerUsage("planCredits", "0")).toEqual(new Usage({ experimental: { planCredits: 0 } }))
   })
 })

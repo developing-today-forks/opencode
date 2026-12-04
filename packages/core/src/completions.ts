@@ -10,13 +10,15 @@ export * as Completions from "./completions.js"
  */
 import {
   Media,
+  MediaPart,
   Message,
+  TextPart,
   ToolCallPart,
   ToolResultPart,
   type ContentPart,
   type GenerationOptionsFields,
-  type LLMEvent,
-  type LLMResponse,
+  type StreamEvent,
+  type TextResponse,
   type ToolChoice,
   type ToolDefinition,
   type ToolEntryInput,
@@ -78,13 +80,17 @@ const parseTools = (raw: unknown): ReadonlyArray<ToolEntryInput> | string => {
   return tools
 }
 
+const isToolChoiceMode = (value: string): value is ToolChoice.Mode =>
+  value === "auto" || value === "none" || value === "required"
+
 const parseToolChoice = (
   raw: unknown,
 ): { readonly choice: ToolChoice.Input | undefined } | { readonly error: string } => {
   if (raw === undefined) return { choice: undefined }
-  if (typeof raw === "string") return { choice: raw }
+  if (typeof raw === "string")
+    return isToolChoiceMode(raw) ? { choice: raw } : { error: "unsupported tool_choice" }
   if (isRecord(raw) && raw.type === "function" && isRecord(raw.function) && typeof raw.function.name === "string")
-    return { choice: raw.function.name }
+    return { choice: { type: "tool", name: raw.function.name } }
   return { error: "unsupported tool_choice" }
 }
 
@@ -139,7 +145,7 @@ export const parseChatRequest = (body: unknown): ParseResult => {
       const parts: ContentPart[] = []
       const text = entry.content === null || entry.content === undefined ? "" : textOf(entry.content)
       if (text === null) return { ok: false, error: "only text assistant content is supported by this door" }
-      if (text) parts.push(Message.text(text))
+      if (text) parts.push(TextPart.make(text))
       if (entry.tool_calls !== undefined) {
         if (!Array.isArray(entry.tool_calls)) return { ok: false, error: "tool_calls must be an array" }
         for (const call of entry.tool_calls) {
@@ -235,10 +241,10 @@ export const completionBody = (args: {
   readonly id: string
   readonly created: number
   readonly model: string
-  readonly response: LLMResponse
+  readonly response: TextResponse
 }) => {
-  const toolCalls = args.response.toolCalls
-  const text = args.response.text
+  const toolCalls = Message.toolCalls(args.response.message)
+  const text = Message.text(args.response.message)
   return {
     id: args.id,
     object: "chat.completion",
@@ -260,7 +266,7 @@ export const completionBody = (args: {
               }
             : {}),
         },
-        finish_reason: finishReason(args.response.finishReason.normalized, toolCalls.length > 0),
+        finish_reason: finishReason(args.response.finish.reason, toolCalls.length > 0),
       },
     ],
     ...(args.response.usage ? { usage: usageBody(args.response.usage) } : {}),
@@ -370,7 +376,7 @@ export class ChatStreamTranslator {
     return next
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-delta":
         return [this.chunk({ content: event.text })]
@@ -409,7 +415,7 @@ export class ChatStreamTranslator {
         ]
       }
       case "finish":
-        return [this.chunk({}, finishReason(event.reason.normalized, this.hasToolCalls), event.usage)]
+        return [this.chunk({}, finishReason(event.reason, this.hasToolCalls), event.usage)]
       default:
         return []
     }
@@ -640,9 +646,11 @@ export const parseResponsesRequest = (body: unknown): ParseResponsesResult => {
     }
   }
   let toolChoice: ToolChoice.Input | undefined
-  if (typeof body.tool_choice === "string") toolChoice = body.tool_choice
-  else if (isRecord(body.tool_choice) && body.tool_choice.type === "function" && typeof body.tool_choice.name === "string")
-    toolChoice = body.tool_choice.name
+  if (typeof body.tool_choice === "string") {
+    if (!isToolChoiceMode(body.tool_choice)) return { ok: false, error: "unsupported tool_choice" }
+    toolChoice = body.tool_choice
+  } else if (isRecord(body.tool_choice) && body.tool_choice.type === "function" && typeof body.tool_choice.name === "string")
+    toolChoice = { type: "tool", name: body.tool_choice.name }
   else if (body.tool_choice !== undefined) return { ok: false, error: "unsupported tool_choice" }
   if (isRecord(body.text) && isRecord(body.text.format) && body.text.format.type === "json_schema")
     return { ok: false, error: "structured output formats are not supported by this door" }
@@ -743,11 +751,11 @@ export const responsesBody = (args: {
   readonly id: string
   readonly created: number
   readonly model: string
-  readonly response: LLMResponse
+  readonly response: TextResponse
   readonly previousResponseId?: string
 }) => {
   const output: Array<Record<string, unknown>> = []
-  const reasoning = args.response.reasoning
+  const reasoning = Message.reasoning(args.response.message)
   if (reasoning)
     output.push({
       type: "reasoning",
@@ -755,7 +763,7 @@ export const responsesBody = (args: {
       status: "completed",
       summary: [{ type: "summary_text", text: reasoning }],
     })
-  const text = args.response.text
+  const text = Message.text(args.response.message)
   if (text)
     output.push({
       type: "message",
@@ -764,7 +772,7 @@ export const responsesBody = (args: {
       status: "completed",
       content: [{ type: "output_text", text, annotations: [] }],
     })
-  for (const call of args.response.toolCalls)
+  for (const call of Message.toolCalls(args.response.message))
     output.push({
       type: "function_call",
       id: `fc_${String(call.id)}`,
@@ -1057,7 +1065,7 @@ export class ResponsesStreamTranslator {
       .flatMap((entry) => entry.close())
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-start":
         return this.ensureTextItem()
@@ -1270,20 +1278,20 @@ const messagesStop = (normalized: string, raw: string | undefined, hasToolCalls:
   }
 }
 
-export const messagesBody = (args: { readonly id: string; readonly model: string; readonly response: LLMResponse }) => {
+export const messagesBody = (args: { readonly id: string; readonly model: string; readonly response: TextResponse }) => {
   const content: Array<Record<string, unknown>> = []
-  const reasoning = args.response.reasoning
+  const reasoning = Message.reasoning(args.response.message)
   if (reasoning) content.push({ type: "thinking", thinking: reasoning, signature: "" })
-  const text = args.response.text
+  const text = Message.text(args.response.message)
   if (text) content.push({ type: "text", text })
-  for (const call of args.response.toolCalls)
+  const toolCalls = Message.toolCalls(args.response.message)
+  for (const call of toolCalls)
     content.push({ type: "tool_use", id: String(call.id), name: call.name, input: call.input ?? {} })
-  const finish = args.response.events.find((event) => event.type === "finish")
   const stop = messagesStop(
-    args.response.finishReason.normalized,
-    args.response.finishReason.raw,
-    args.response.toolCalls.length > 0,
-    finish ? stopSequenceOf(finish.providerMetadata) : null,
+    args.response.finish.reason,
+    args.response.finish.raw,
+    toolCalls.length > 0,
+    stopSequenceOf(args.response.message.providerMetadata),
   )
   return {
     id: args.id,
@@ -1304,11 +1312,11 @@ const parseMessagesImage = (block: Record<string, unknown>): ContentPart | strin
       return "image base64 sources must carry media_type and data"
     if (!block.source.media_type.startsWith("image/"))
       return `unsupported image media_type: ${block.source.media_type}`
-    return Message.media(Media.base64(block.source.data, block.source.media_type))
+    return MediaPart.make(Media.base64(block.source.data, block.source.media_type))
   }
   if (block.source.type === "url") {
     if (typeof block.source.url !== "string") return "image url sources must carry a url"
-    return Message.media(Media.url(block.source.url))
+    return MediaPart.make(Media.url(block.source.url))
   }
   return `unsupported image source type: ${String(block.source.type)} (supported: base64, url)`
 }
@@ -1366,7 +1374,7 @@ const parseMessagesBlocks = (
   const parts: ContentPart[] = []
   const toolResults: ContentPart[] = []
   if (typeof entry.content === "string") {
-    if (entry.content) parts.push(Message.text(entry.content))
+    if (entry.content) parts.push(TextPart.make(entry.content))
     return { parts, toolResults }
   }
   if (!Array.isArray(entry.content)) return "message content must be a string or an array of blocks"
@@ -1376,7 +1384,7 @@ const parseMessagesBlocks = (
       return "content blocks must be objects with a type"
     if (block.type === "text") {
       if (typeof block.text !== "string") return "text blocks must carry text"
-      parts.push(Message.text(block.text))
+      parts.push(TextPart.make(block.text))
       continue
     }
     if (block.type === "image") {
@@ -1591,7 +1599,7 @@ export class MessagesStreamTranslator {
     return messagesFrame("content_block_stop", { index: slot.index })
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-start": {
         if (this.textBlocks.has(String(event.id))) return []
@@ -1684,8 +1692,8 @@ export class MessagesStreamTranslator {
         for (const slot of [...this.textBlocks.values(), ...this.reasoningBlocks.values(), ...this.toolBlocks.values()])
           if (!slot.closed) frames.push(this.close(slot))
         const stop = messagesStop(
-          event.reason.normalized,
-          event.reason.raw,
+          event.reason,
+          event.raw,
           this.toolBlocks.size > 0,
           stopSequenceOf(event.providerMetadata),
         )

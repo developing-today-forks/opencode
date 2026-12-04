@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMClient, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
-import { MuseDirect } from "../../src/providers/index.js"
+import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { MuseDirect } from "../../src/providers/muse-direct.js"
 import { MuseDirectAuth } from "../../src/providers/muse-direct-auth.js"
 import { MuseDirectResponses } from "../../src/protocols/muse-direct-responses.js"
 import { MetaResponses } from "../../src/protocols/meta-responses.js"
@@ -9,6 +9,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const ACCOUNT_TOKEN = "dca:test-account-token"
 const MINTED_KEY = "LLM|minted-fixture-key"
@@ -63,8 +64,8 @@ const fakeExchange = (respond: (nth: number) => unknown) => {
 type Handler = Parameters<typeof dynamicResponse>[0]
 type HandlerInput = Parameters<Handler>[0]
 
-const generate = (model: Parameters<typeof LLM.request>[0]["model"], request: Record<string, unknown>, handler: Handler) =>
-  LLMClient.generate(ai.request({ model, ...request } as Parameters<typeof LLM.request>[0]), {}).pipe(
+const generate = (model: Parameters<typeof ai.request>[0]["model"], request: Record<string, unknown>, handler: Handler) =>
+  generateResponse(ai.request({ model, ...request } as Parameters<typeof ai.request>[0]), {}).pipe(
     Effect.provide(dynamicResponse(handler)),
   )
 
@@ -73,11 +74,11 @@ it.effect("MuseDirect composes the native Meta Responses route under its own pro
     const direct = MuseDirect.configure(keySettings(MINTED_KEY))
     const model = direct.model("muse-spark-1.3-contributor")
     expect(model.provider).toBe("_muse")
-    expect(model.route.providerMetadataKey).toBe("_muse")
-    expect(model.route.endpoint.baseURL).toBe("https://api.meta.ai/v1")
-    expect(model.route.endpoint.path).toBe("/responses")
+    expect(model.api.metadataKey).toBe("_muse")
+    expect(model.api.baseURL).toBe("https://api.meta.ai/v1")
+    expect(model.api.path).toBe("/responses")
     expect(MuseDirectResponses.protocol.id).toBe("muse-direct-responses")
-    expect(model.route.body).toBe(MuseDirectResponses.protocol.body)
+    expect(model.api.protocol.body).toBe(MuseDirectResponses.protocol.body)
     expect(MuseDirectResponses.protocol.stream.event).toBe(MetaResponses.protocol.stream.event)
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello" }))
     expect(compiled.protocol).toBe("muse-direct-responses")
@@ -222,7 +223,7 @@ it.effect("aliases shell/bash outbound and unaliases the tool call inbound", () 
           ToolDefinition.make({ name: "shell", description: "Run a shell command", inputSchema: { type: "object" } }),
           ToolDefinition.make({ name: "lookup", description: "Look something up", inputSchema: { type: "object" } }),
         ],
-        toolChoice: "bash",
+        toolChoice: { type: "tool", name: "bash" },
       },
       handler,
     )

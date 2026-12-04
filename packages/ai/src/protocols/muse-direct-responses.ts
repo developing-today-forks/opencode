@@ -31,7 +31,7 @@
 // re-prepared (so auth re-exchanges) and retried exactly once — the
 // same shape as the antigravity protocol's transport.
 import { Effect } from "effect"
-import { LLMEvent, type LLMRequest, Message, ToolChoice, ToolEntry, type ToolDefinition } from "../schema/index.js"
+import { StreamEvent, type LLMRequest, Message, ToolEntry, type ToolDefinition } from "../schema/index.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
 import { MetaResponses } from "./meta-responses.js"
@@ -93,13 +93,11 @@ const aliasEntry = (entry: ToolEntry, active: Plan): ToolEntry => {
 
 const aliasToolChoice = (choice: LLMRequest["toolChoice"], active: Plan): LLMRequest["toolChoice"] => {
   if (choice === undefined) return undefined
-  const made = ToolChoice.make(choice)
-  if (made.type === "tool" && made.name !== undefined && active.forward.has(made.name))
-    return new ToolChoice({
-      type: "tool",
-      name: active.forward.get(made.name)!,
-      ...(made.disableParallelToolUse !== undefined ? { disableParallelToolUse: made.disableParallelToolUse } : {}),
-    })
+  if (choice.type === "tool" && active.forward.has(choice.name))
+    return {
+      ...choice,
+      name: active.forward.get(choice.name)!,
+    }
   return choice
 }
 
@@ -134,20 +132,20 @@ export const aliasRequest = (request: LLMRequest): LLMRequest => {
 /** The response-side transform for one streamed event: a tool event
  * carrying an aliased name is rebuilt under the caller's name; every
  * other event passes through by reference. */
-export const unaliasEvent = (event: LLMEvent, active: Plan): LLMEvent => {
+export const unaliasEvent = (event: StreamEvent, active: Plan): StreamEvent => {
   switch (event.type) {
     case "tool-input-start":
-      return active.backward.has(event.name) ? LLMEvent.toolInputStart({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolInputStart({ ...event, name: active.backward.get(event.name)! }) : event
     case "tool-input-delta":
-      return active.backward.has(event.name) ? LLMEvent.toolInputDelta({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolInputDelta({ ...event, name: active.backward.get(event.name)! }) : event
     case "tool-input-end":
-      return active.backward.has(event.name) ? LLMEvent.toolInputEnd({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolInputEnd({ ...event, name: active.backward.get(event.name)! }) : event
     case "tool-input-error":
-      return active.backward.has(event.name) ? LLMEvent.toolInputError({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolInputError({ ...event, name: active.backward.get(event.name)! }) : event
     case "tool-call":
-      return active.backward.has(event.name) ? LLMEvent.toolCall({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolCall({ ...event, name: active.backward.get(event.name)! }) : event
     case "tool-result":
-      return active.backward.has(event.name) ? LLMEvent.toolResult({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name) ? StreamEvent.toolResult({ ...event, name: active.backward.get(event.name)! }) : event
     default:
       return event
   }

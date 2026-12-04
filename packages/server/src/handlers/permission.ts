@@ -31,14 +31,14 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
     return handlers
       .handle(
         "permission.request.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const permission = yield* Permission.Service
           return yield* response(permission.list())
         }),
       )
       .handle(
         "session.permission.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const permission = yield* Permission.Service
           return {
             data: yield* permission
@@ -53,21 +53,22 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
                 agent: ctx.payload.agent,
               })
               .pipe(
-                Effect.catchTags({
-                  "Session.NotFoundError": missingSession,
-                  "Permission.ConflictError": (error) =>
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag(
+                  "Permission.AlreadyExistsError",
+                  (error) =>
                     new ConflictError({
                       resource: error.requestID,
-                      message: `Duplicate pending permission ID: ${error.requestID}`,
+                      message: `Permission request already pending: ${error.requestID}`,
                     }),
-                }),
+                ),
               ),
           }
         }),
       )
       .handle(
         "session.permission.list",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const session = yield* sessionInfo(sessions, ctx.params.sessionID)
           const requests = yield* Permission.Service.use((permission) =>
             permission.forSession(ctx.params.sessionID),
@@ -77,14 +78,14 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
       )
       .handle(
         "session.permission.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const owned = yield* requireOwnedRequest(ctx.params.sessionID, ctx.params.requestID)
           return { data: owned.request }
         }),
       )
       .handle(
         "session.permission.reply",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const owned = yield* requireOwnedRequest(ctx.params.sessionID, ctx.params.requestID)
           yield* owned.permission
             .reply({ requestID: ctx.params.requestID, reply: ctx.payload.decision, message: ctx.payload.message })
@@ -94,7 +95,7 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
       )
       .handle(
         "permission.saved.list",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const location = yield* Location.Service
           const saved = yield* PermissionSaved.Service
           return {
@@ -106,7 +107,7 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
       )
       .handle(
         "permission.saved.update",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const saved = yield* PermissionSaved.Service
           return {
             data: yield* saved
@@ -130,7 +131,7 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
       )
       .handle(
         "permission.saved.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const saved = yield* PermissionSaved.Service
           yield* saved.remove(ctx.params.id).pipe(
             Effect.catchTag(

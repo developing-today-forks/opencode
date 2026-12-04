@@ -18,7 +18,7 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
     return handlers
       .handle(
         "provider.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const providers = yield* Provider.Service
           const snapshot = yield* providers.snapshot()
           return yield* response(Effect.succeed(snapshot.available.map(withModels)))
@@ -26,7 +26,7 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
       )
       .handle(
         "provider.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const providers = yield* Provider.Service
           // get serves exactly the set list serves (#661): snapshot().available
           // excludes disabled providers and records whose models belong to a

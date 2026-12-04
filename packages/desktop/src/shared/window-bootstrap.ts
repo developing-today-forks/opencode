@@ -1,7 +1,11 @@
+export type WindowKind = "main" | "settings"
+
 // What the main process already knows when it creates a window, handed to the renderer through the
 // preload's argv so the shell can mount before the IPC port exists. Undefined means "ask over IPC".
 export type WindowBootstrap = {
   id: string
+  kind?: WindowKind
+  initialUrl?: string
   firstLaunchPending?: boolean
   /** The app runs packaged (`app.isPackaged`), as extensions' `Build.packaged` reports in both processes. */
   packaged?: boolean
@@ -44,3 +48,16 @@ export function parseWindowBootstrap(value: unknown): WindowBootstrap | undefine
   return value as WindowBootstrap
 }
 /* oxlint-enable anti-slop/no-runtime-typeof */
+export function normalizeSettingsUrl(value: string) {
+  if (!value.startsWith("/") || value.startsWith("//")) return "/settings"
+
+  try {
+    const parsed = new URL(value, "http://localhost")
+
+    if (parsed.origin !== "http://localhost" || parsed.pathname !== "/settings") return "/settings"
+
+    return `${parsed.pathname}${parsed.search}`
+  } catch {
+    return "/settings"
+  }
+}

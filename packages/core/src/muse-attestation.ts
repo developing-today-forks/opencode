@@ -61,7 +61,7 @@ export * as MuseAttestation from "./muse-attestation.js"
  * route demotion/failover sees it. That is the one remaining
  * caller-visible diff from the door, and it is why #1443 stays open.
  */
-import { AssistantMessage, LLMEvent, LLMResponse, Message, ToolChoice, ToolEntry, type AIError, type ToolEntryInput } from "@opencode/ai/effect"
+import { AssistantMessage, Message, StreamEvent, ToolEntry, type AIError, type TextResponse, type ToolEntryInput } from "@opencode/ai/effect"
 import type { CompletionInput } from "./generate.js"
 import { ownValue } from "./util/record.js"
 
@@ -119,14 +119,12 @@ const aliasEntry = (entry: ToolEntryInput, plan: Plan): ToolEntryInput => {
 }
 
 const aliasToolChoice = (choice: CompletionInput["toolChoice"], plan: Plan): CompletionInput["toolChoice"] => {
-  if (choice === undefined) return undefined
-  const made = ToolChoice.make(choice)
-  if (made.type === "tool" && made.name !== undefined && plan.forward.has(made.name))
-    return new ToolChoice({
-      type: "tool",
-      name: plan.forward.get(made.name)!,
-      ...(made.disableParallelToolUse !== undefined ? { disableParallelToolUse: made.disableParallelToolUse } : {}),
-    })
+  if (choice === undefined || typeof choice === "string") return choice
+  if (choice.type === "tool" && plan.forward.has(choice.name))
+    return {
+      ...choice,
+      name: plan.forward.get(choice.name)!,
+    }
   return choice
 }
 
@@ -157,41 +155,37 @@ export const aliasInput = (input: CompletionInput, plan: Plan): CompletionInput 
 /** The response-side transform for one streamed event: a tool event
  * carrying an aliased name is rebuilt under the caller's name; every
  * other event passes through by reference. */
-export const unaliasEvent = (event: LLMEvent, plan: Plan): LLMEvent => {
+export const unaliasEvent = (event: StreamEvent, plan: Plan): StreamEvent => {
   switch (event.type) {
     case "tool-input-start":
-      return plan.backward.has(event.name) ? LLMEvent.toolInputStart({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolInputStart({ ...event, name: plan.backward.get(event.name)! }) : event
     case "tool-input-delta":
-      return plan.backward.has(event.name) ? LLMEvent.toolInputDelta({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolInputDelta({ ...event, name: plan.backward.get(event.name)! }) : event
     case "tool-input-end":
-      return plan.backward.has(event.name) ? LLMEvent.toolInputEnd({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolInputEnd({ ...event, name: plan.backward.get(event.name)! }) : event
     case "tool-input-error":
-      return plan.backward.has(event.name) ? LLMEvent.toolInputError({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolInputError({ ...event, name: plan.backward.get(event.name)! }) : event
     case "tool-call":
-      return plan.backward.has(event.name) ? LLMEvent.toolCall({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolCall({ ...event, name: plan.backward.get(event.name)! }) : event
     case "tool-result":
-      return plan.backward.has(event.name) ? LLMEvent.toolResult({ ...event, name: plan.backward.get(event.name)! }) : event
+      return plan.backward.has(event.name) ? StreamEvent.toolResult({ ...event, name: plan.backward.get(event.name)! }) : event
     default:
       return event
   }
 }
 
 /** The response-side transform for a completed response: tool-call
- * events and the assembled message's tool-call parts are renamed back
- * under the caller's names. */
-export const unaliasResponse = (response: LLMResponse, plan: Plan): LLMResponse => {
-  const events = response.events.map((event) => unaliasEvent(event, plan))
+ * parts on the assembled assistant message are renamed back under the
+ * caller's names. */
+export const unaliasResponse = (response: TextResponse, plan: Plan): TextResponse => {
   const content = response.message.content.map((part) =>
     part.type === "tool-call" && plan.backward.has(part.name) ? { ...part, name: plan.backward.get(part.name)! } : part,
   )
-  if (events.every((event, index) => event === response.events[index]) && content.every((part, index) => part === response.message.content[index]))
-    return response
-  return new LLMResponse({
+  if (content.every((part, index) => part === response.message.content[index])) return response
+  return {
+    ...response,
     message: new AssistantMessage({ ...response.message, content }),
-    events,
-    ...(response.usage !== undefined ? { usage: response.usage } : {}),
-    finishReason: response.finishReason,
-  })
+  }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

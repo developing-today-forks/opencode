@@ -1,8 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.4.1",
+  "version": "2.4.4",
   "name": "@opencode/ai",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",
@@ -18,9 +19,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./effect": "./src/effect.ts",
+    "./apis": "./src/apis.ts",
     "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
-    "./route": "./src/route.ts",
+    "./internal": "./src/internal.ts",
+    "./internal/protocols": "./src/internal/protocols.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",
     "./providers/alibaba/chat": "./src/providers/alibaba/chat.ts",
@@ -144,7 +147,7 @@
     "./providers/zai-coding-plan/responses": "./src/providers/zai-coding-plan/responses.ts",
     "./providers/zai/chat": "./src/providers/zai/chat.ts",
     "./providers/zai/images": "./src/providers/zai/images.ts",
-    "./protocols": "./src/protocols.ts",
+    "./protocols": "./src/protocols/index.ts",
     "./protocols/alibaba-images": "./src/protocols/alibaba-images.ts",
     "./protocols/cloudflare-run-decisions": "./src/protocols/cloudflare-run-decisions.ts",
     "./protocols/cloudflare-workers-ai-images": "./src/protocols/cloudflare-workers-ai-images.ts",
@@ -183,7 +186,10 @@
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
-    "typescript": "catalog:"
+    "@valibot/to-json-schema": "1.8.0",
+    "typescript": "catalog:",
+    "valibot": "1.5.0",
+    "zod": "catalog:"
   },
   "dependencies": {
     "@aws-sdk/credential-providers": "3.1057.0",
@@ -194,7 +200,7 @@
     "@smithy/util-utf8": "4.2.2",
     "aws4fetch": "1.0.20",
     "effect": "catalog:",
-    "google-auth-library": "10.5.0"
+    "google-auth-library": "10.9.1"
   },
   "repository": {
     "type": "git",

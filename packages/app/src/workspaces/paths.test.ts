@@ -133,23 +133,31 @@ test("reports every workspace deletion condition", () => {
       sessions: [],
       status: "dirty",
     }),
-  ).toEqual({ active: true, linked: false, dirty: true })
+  ).toEqual({ active: true, linked: false, dirty: true, unchecked: false })
   expect(
     inspectWorkspaceDeletion({
       workspace: "/workspace",
       sessions: [session("/workspace/packages/app")],
       status: "dirty",
     }),
-  ).toEqual({ active: false, linked: true, dirty: true })
+  ).toEqual({ active: false, linked: true, dirty: true, unchecked: false })
   expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "dirty" })).toEqual({
     active: false,
     linked: false,
     dirty: true,
+    unchecked: false,
   })
   expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "clean" })).toEqual({
     active: false,
     linked: false,
     dirty: false,
+    unchecked: false,
+  })
+  expect(inspectWorkspaceDeletion({ workspace: "/workspace", sessions: [], status: "unchecked" })).toEqual({
+    active: false,
+    linked: false,
+    dirty: false,
+    unchecked: true,
   })
   expect(
     inspectWorkspaceDeletion({
@@ -160,7 +168,7 @@ test("reports every workspace deletion condition", () => {
       ],
       status: "clean",
     }),
-  ).toEqual({ active: false, linked: false, dirty: false })
+  ).toEqual({ active: false, linked: false, dirty: false, unchecked: false })
 })
 
 test("groups nested non-archived workspace sessions by latest activity", () => {

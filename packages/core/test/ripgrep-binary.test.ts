@@ -32,19 +32,20 @@ describe("RipgrepBinary archive integrity (#1137)", () => {
     for (const pin of pins) expect(RipgrepBinary.verifyArchive(body, pin)).toBe(false)
   })
 
-  test("every PLATFORM entry pins a 64-hex sha256, and the pin set is the upstream 15.1.0 set", () => {
+  test("every PLATFORM entry pins a 64-hex sha256, and the pin set is the upstream 16.0.0 set", () => {
     const pins = Object.values(RipgrepBinary.PLATFORM).map((entry) => entry.sha256)
-    expect(pins).toHaveLength(7)
+    expect(pins).toHaveLength(8)
     for (const pin of pins) expect(pin).toMatch(/^[0-9a-f]{64}$/)
     expect(new Set(pins)).toEqual(
       new Set([
-        "378e973289176ca0c6054054ee7f631a065874a352bf43f0fa60ef079b6ba715",
-        "2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e",
-        "64811cb24e77cac3057d6c40b63ac9becf9082eedd54ca411b475b755d334882",
-        "1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599",
-        "00d931fb5237c9696ca49308818edb76d8eb6fc132761cb2a1bd616b2df02f8e",
-        "725be85a1e8f92878a548f40ee4f6df64bc93b809586462b3c6d884e1de1e83a",
-        "124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a",
+        "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
+        "0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740",
+        "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
+        "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
+        "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+        "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
+        "13516d80b8851949e5929b27accfa07b5df2228791f93f8422a6c7a25b7b2980",
+        "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
       ]),
     )
   })

@@ -48,6 +48,7 @@ export * as TranscriptionFacade from "./transcription-facade.js"
 import { Context, Duration, Effect, Layer, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  AI,
   AIError,
   AuthenticationError,
   Media,
@@ -56,9 +57,10 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from "@opencode/ai/effect"
-import { Transcription, TranscriptionClient, TranscriptionResponse } from "@opencode/ai/experimental"
+import { Transcription, TranscriptionResponse } from "@opencode/ai/experimental"
 import type { TranscriptionEvent, TranscriptionModel } from "@opencode/ai/experimental"
-import { configure } from "@opencode/ai/providers/openai"
+import { openai } from "@opencode/ai/providers/openai"
+import type { RequestExecutor } from "@opencode/ai/internal"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ownValue } from "./util/record.js"
 import { requestExecutor } from "./effect/app-node-platform.js"
@@ -570,7 +572,7 @@ export const transcriptionBody = (
           })),
         }
       : {}),
-    ...(response.usage !== undefined ? { usage: response.usage } : {}),
+    ...(wireUsage(response.usage) !== undefined ? { usage: wireUsage(response.usage) } : {}),
     notices: [],
     provider_metadata: {
       provider: registration.providerID,
@@ -665,17 +667,17 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Tr
 /** Provider factories by providerID: the registry holds no protocol
  * code (§3); a registration resolves to the packages/ai provider
  * factory named here. */
-const { configure: configureAssemblyAI } = await import("@opencode/ai/providers/assemblyai")
-const { configure: configureDeepgram } = await import("@opencode/ai/providers/deepgram")
-const { configure: configureElevenLabs } = await import("@opencode/ai/providers/elevenlabs")
-const { configure: configureGoogle } = await import("@opencode/ai/providers/google")
+const { assemblyai } = await import("@opencode/ai/providers/assemblyai")
+const { deepgram } = await import("@opencode/ai/providers/deepgram")
+const { elevenlabs } = await import("@opencode/ai/providers/elevenlabs")
+const { google } = await import("@opencode/ai/providers/google")
 
 const PROVIDER_FACTORIES: Readonly<Record<string, (modelID: string, apiKey: string) => TranscriptionModel>> = {
-  openai: (modelID, apiKey) => configure({ apiKey }).transcription(modelID),
-  deepgram: (modelID, apiKey) => configureDeepgram({ apiKey }).transcription(modelID),
-  google: (modelID, apiKey) => configureGoogle({ apiKey }).transcription(modelID),
-  assemblyai: (modelID, apiKey) => configureAssemblyAI({ apiKey }).transcription(modelID),
-  elevenlabs: (modelID, apiKey) => configureElevenLabs({ apiKey }).transcription(modelID),
+  openai: (modelID, apiKey) => openai({ apiKey }).model(modelID, { api: "openai-transcription" }),
+  deepgram: (modelID, apiKey) => deepgram({ apiKey }).model(modelID, { api: "deepgram-transcription" }),
+  google: (modelID, apiKey) => google({ apiKey }).model(modelID, { api: "google-transcription" }),
+  assemblyai: (modelID, apiKey) => assemblyai({ apiKey }).model(modelID, { api: "assemblyai-transcription" }),
+  elevenlabs: (modelID, apiKey) => elevenlabs({ apiKey }).model(modelID, { api: "elevenlabs-transcription" }),
 }
 
 /** A stalled provider must fail, not hang the door. Transcription of
@@ -689,23 +691,48 @@ const REQUEST_TIMEOUT = "120 seconds"
  * keeps emitting is never cut off, unlike the batch total above. */
 const STREAM_IDLE_TIMEOUT = "120 seconds"
 
+// The façade's wire envelope keeps its §2.3 usage union ({ type: "tokens" | "seconds" | "characters" | "credits" })
+// across upstream's move of media usage into fields on `Usage`, so callers of the door see the same shape.
+type WireUsage =
+  | { readonly type: "tokens"; readonly input?: number; readonly output?: number; readonly total?: number }
+  | { readonly type: "seconds"; readonly seconds: number }
+  | { readonly type: "characters"; readonly characters: number }
+  | { readonly type: "credits"; readonly credits: number }
+
+const wireUsage = (usage: TranscriptionResponse["usage"]): WireUsage | undefined => {
+  if (usage === undefined) return undefined
+  if (usage.inputTokens !== undefined || usage.outputTokens !== undefined || usage.totalTokens !== undefined)
+    return {
+      type: "tokens",
+      ...(usage.inputTokens !== undefined ? { input: usage.inputTokens } : {}),
+      ...(usage.outputTokens !== undefined ? { output: usage.outputTokens } : {}),
+      ...(usage.totalTokens !== undefined ? { total: usage.totalTokens } : {}),
+    }
+  const seconds = usage.audio?.input?.seconds
+  if (seconds !== undefined) return { type: "seconds", seconds }
+  if (usage.experimental?.inputCharacters !== undefined)
+    return { type: "characters", characters: usage.experimental.inputCharacters }
+  if (usage.experimental?.planCredits !== undefined) return { type: "credits", credits: usage.experimental.planCredits }
+  return undefined
+}
+
 const usageTokens = (
   usage: TranscriptionResponse["usage"],
 ): { input: number; output: number; reasoning: number; cache: { read: number; write: number } } | undefined => {
-  if (usage === undefined) return undefined
+  const wire = wireUsage(usage)
+  if (wire === undefined) return undefined
   const zero = { output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
-  switch (usage.type) {
+  switch (wire.type) {
     case "seconds":
-    case "compute":
-      return { input: Math.round(usage.seconds), ...zero }
+      return { input: Math.round(wire.seconds), ...zero }
     case "characters":
-      return { input: usage.characters, ...zero }
+      return { input: wire.characters, ...zero }
     case "credits":
-      return { input: usage.credits, ...zero }
+      return { input: wire.credits, ...zero }
     case "tokens":
       return {
-        input: usage.input ?? 0,
-        output: usage.output ?? 0,
+        input: wire.input ?? 0,
+        output: wire.output ?? 0,
         reasoning: 0,
         cache: { read: 0, write: 0 },
       }
@@ -743,10 +770,10 @@ const classifyFailure = (failure: unknown): FacadeErrorShape => {
   return shape(502, "upstream_failure", failure instanceof Error ? failure.message : String(failure))
 }
 
-export const layer = Layer.effect(
+export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const client = yield* TranscriptionClient.Service
+    const client = (yield* AI.Service).transcription
     const transcribe: Interface["transcribe"] = (input, options) =>
       Effect.gen(function* () {
         const { registration } = input
@@ -919,6 +946,6 @@ export const layer = Layer.effect(
       })
     return Service.of({ transcribe, transcribeStream })
   }),
-).pipe(Layer.provide(TranscriptionClient.layer))
+).pipe(Layer.provide(AI.layer))
 
 export const node = makeLocationNode({ service: Service, layer, deps: [requestExecutor] })

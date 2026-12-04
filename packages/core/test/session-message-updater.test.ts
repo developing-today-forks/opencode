@@ -21,6 +21,7 @@ const makeAdapter = (existing?: SessionMessage.Assistant) => {
     getModel: () => Effect.succeed(undefined),
     getLocation: () => Effect.die(new Error("not used")),
     getCurrentAssistant: () => Effect.succeed(undefined),
+    getLatestAssistant: () => Effect.succeed(existing),
     getAssistant: () => Effect.succeed(existing),
     getShell: () => Effect.succeed(undefined),
     getCompaction: () => Effect.succeed(undefined),

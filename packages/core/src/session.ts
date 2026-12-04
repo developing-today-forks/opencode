@@ -1,8 +1,8 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
+import { AI } from "@opencode/ai/effect"
 import { DateTime, Effect, Equal, Layer, Context, Option, Stream } from "effect"
-import { LLMClient } from "@opencode/ai/effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
@@ -32,6 +32,7 @@ import {
   AlreadyExistsError,
   AttachmentError,
   BusyError,
+  ClosedError,
   CommandConflictError,
   CompactionConflictError,
   ForkEmptyError,
@@ -60,7 +61,7 @@ import {
   DestinationUnavailableError,
 } from "./session/move.js"
 import { SessionModelTransport } from "./session/model-transport.js"
-import { llmClient } from "./effect/app-node-platform.js"
+import { aiClient } from "./effect/app-node-platform.js"
 import { Snapshot } from "./snapshot.js"
 import { Session } from "./session/session.js"
 import { ModelGovernance } from "./session/model-governance.js"
@@ -126,6 +127,7 @@ export {
   AlreadyExistsError,
   AttachmentError,
   BusyError,
+  ClosedError,
   CommandConflictError,
   CompactionConflictError,
   ForkEmptyError,
@@ -294,11 +296,13 @@ export interface Interface {
   ) => ReturnType<Session.Handle["skill"]>
   readonly compact: (
     input: CompactInput,
-  ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | CompactionConflictError>
+  ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | ClosedError | CompactionConflictError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (
     sessionID: SessionSchema.ID,
     options?: { readonly resume?: boolean; readonly force?: boolean },
@@ -333,7 +337,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
     const execution = yield* SessionExecution.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const transport = yield* SessionModelTransport.Service
     const store = yield* SessionStore.Service
     const instances = yield* Instance.Service
@@ -757,7 +761,7 @@ const layer = Layer.effect(
         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
-          Effect.provideService(LLMClient.Service, llm),
+          Effect.provideService(AI.Service, llm),
           Effect.provideService(Bus.Service, bus),
         )
       }),
@@ -864,7 +868,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     Project.node,
     SessionExecution.node,
     SessionModelTransport.node,
-    llmClient,
+    aiClient,
     SessionStore.node,
     Instance.node,
     SessionInbox.node,

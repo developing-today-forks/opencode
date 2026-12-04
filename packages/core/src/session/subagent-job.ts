@@ -22,19 +22,23 @@ export function start(
   jobs: Job.Interface,
   execution: SessionExecution.Interface,
   recovery: Recovery,
-  notificationID?: Job.Background["notificationID"],
-  background = true,
+  options?: {
+    readonly notificationID?: Job.Background["notificationID"]
+    /** Restart recovery continues the child's interrupted turn. */
+    readonly continued?: boolean
+    readonly background?: boolean
+  },
 ) {
   const id = recovery.childSessionID
   return jobs.start({
     id,
     type: "subagent",
     title: recovery.description,
-    metadata: notificationID === undefined ? {} : undefined,
+    metadata: options?.notificationID === undefined ? {} : undefined,
     recovery,
-    notificationID,
-    background,
-    run: execution.resume(id).pipe(
+    notificationID: options?.notificationID,
+    background: options?.background ?? true,
+    run: execution.resume(id, { continued: options?.continued }).pipe(
       // Only an explicit caller cancel releases the child's claim. A server shutdown
       // interrupts this job but must leave the child resumable on the next start.
       Effect.onInterrupt(() =>
@@ -54,7 +58,7 @@ const make = Effect.gen(function* () {
 
   return Service.of({
     start: (recovery, options) =>
-      start(jobs, execution, recovery, undefined, options?.background ?? true).pipe(Effect.setContext(context)),
+      start(jobs, execution, recovery, { background: options?.background ?? true }).pipe(Effect.setContext(context)),
   })
 })
 

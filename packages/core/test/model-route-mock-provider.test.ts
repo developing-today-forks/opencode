@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { ModelRoute } from "@opencode/core/model-route"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { MockProvider, MockScenarios } from "./fixture/mock-provider"
@@ -44,7 +44,7 @@ describe("MockProvider wire fidelity", () => {
     const error = await failure(mock, target)
     expect(error.reason._tag).toBe("RateLimit")
     expect(error.reason.http?.status).toBe(429)
-    expect(isRetryable(error)).toBe(true)
+    expect(error.isRetryable).toBe(true)
     // The reset lives only in the message text; the runner's hint extraction must find it,
     // or the cooldown cannot be driven by the stated reset (#1806 mechanism 4). And the
     // condition itself — a spent quota window — must classify as quota in the hint even
@@ -65,7 +65,7 @@ describe("MockProvider wire fidelity", () => {
     mock.set(target, MockScenarios.quotaExceeded())
     const error = await failure(mock, target)
     expect(error.reason._tag).toBe("QuotaExceeded")
-    expect(isRetryable(error)).toBe(false)
+    expect(error.isRetryable).toBe(false)
     expect(SessionStep.isQuotaFailure(error)).toBe(true)
     expect(SessionStep.quotaFailureClassification(error)).toBe("balance-exhaustion")
   })
@@ -85,7 +85,7 @@ describe("MockProvider wire fidelity", () => {
     mock.set(target, MockScenarios.serverError())
     const error = await failure(mock, target)
     expect(error.reason._tag).toBe("ProviderInternal")
-    expect(isRetryable(error)).toBe(true)
+    expect(error.isRetryable).toBe(true)
   })
 
   test("an opendesign tier-limit answer is a rate limit on the wire and a tier limit in the hint (#2253)", async () => {

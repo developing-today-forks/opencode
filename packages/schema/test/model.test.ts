@@ -161,6 +161,7 @@ describe("Model.Compatibility", () => {
         maxTokensField: "max_completion_tokens",
         requireFinishReason: false,
         requireAssistantAfterTool: true,
+        requireSignature: false,
       }),
     ).toEqual({
       reasoningField: "vendor_reasoning",
@@ -168,6 +169,7 @@ describe("Model.Compatibility", () => {
       maxTokensField: "max_completion_tokens",
       requireFinishReason: false,
       requireAssistantAfterTool: true,
+      requireSignature: false,
     })
   })
 

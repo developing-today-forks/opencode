@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
-import { LLMEvent, LLMResponse } from "@opencode/ai/effect"
+import { ai, StreamEvent, type TextResponse } from "@opencode/ai/effect"
 import { Generate, type CompletionInput } from "@opencode/core/generate"
 import { Embeddings, type EmbedInput } from "@opencode/core/embeddings"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -13,16 +13,24 @@ import { MAX_JSON_BODY_BYTES, readBoundedJsonBody } from "../src/handlers/comple
 import { Headers, HttpServerRequest } from "effect/http"
 
 const events = [
-  LLMEvent.textDelta({ id: "t1", text: "Hello" }),
-  LLMEvent.textDelta({ id: "t1", text: " world" }),
-  LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
+  StreamEvent.textDelta({ id: "t1", text: "Hello" }),
+  StreamEvent.textDelta({ id: "t1", text: " world" }),
+  StreamEvent.finish({ reason: "stop", usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
 ]
-const response = LLMResponse.fromEvents(events)
-if (!response) throw new Error("expected a completed response")
+/** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
+const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
+  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  return {
+    message: collected.message,
+    finish: collected.finish,
+    ...(collected.usage === undefined ? {} : { usage: collected.usage }),
+  }
+}
+const response = responseOf(events)
 
 const captured: CompletionInput[] = []
 /** One-shot responses for `complete`, consumed before the default response. */
-const responseQueue: LLMResponse[] = []
+const responseQueue: TextResponse[] = []
 const fake = makeLocationNode({
   service: Generate.Service,
   layer: Layer.succeed(
@@ -675,11 +683,10 @@ it.live("rejects an unmatched function_call_output with a 400, chained or not", 
 it.live("a chained function_call_output matches the stored function_call by call_id", () =>
   Effect.gen(function* () {
     const handler = yield* setup
-    const toolResponse = LLMResponse.fromEvents([
-      LLMEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } }),
-      LLMEvent.finish({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 3, outputTokens: 4 } }),
+    const toolResponse = responseOf([
+      StreamEvent.toolCall({ id: "call_1", name: "lookup", input: { city: "Austin" } }),
+      StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 4 } }),
     ])
-    if (!toolResponse) throw new Error("expected a completed response")
     responseQueue.push(toolResponse)
     const first = yield* postResponses(handler, {
       model: "workhorse",

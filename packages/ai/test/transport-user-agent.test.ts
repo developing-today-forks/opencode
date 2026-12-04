@@ -1,8 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { ai } from "../src/effect.js"
-import { LLMClient } from "../src/route/client.js"
+import { ai, Message } from "../src/effect.js"
 import { ClaudeCode } from "../src/providers/claude-code.js"
 import { ClaudeCodeMessages } from "../src/protocols/claude-code-messages.js"
 import { testEffect } from "./lib/effect.js"
@@ -65,7 +64,7 @@ testEffect(runtimeLayer(FetchHttpClient.layer)).live(
         accessToken: "fixture-oauth-token",
         baseURL: `http://127.0.0.1:${server.port}`,
       }).model("claude-haiku-5-5")
-      const response = yield* LLMClient.generate(
+      const response = yield* ai.generate(
         ai.request({
           model,
           prompt: "Hello",
@@ -75,7 +74,7 @@ testEffect(runtimeLayer(FetchHttpClient.layer)).live(
           http: { headers: { "User-Agent": "opencode/prod/test/cli" } },
         }),
       )
-      expect(response.text).toBe("Hi")
+      expect(Message.text(response.message)).toBe("Hi")
       expect(seen).toHaveLength(1)
       expect(seen[0]!.path).toEndWith("/messages")
       expect(seen[0]!.authorization).toBe("Bearer fixture-oauth-token")

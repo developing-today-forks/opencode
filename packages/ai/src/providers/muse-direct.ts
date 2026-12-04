@@ -18,11 +18,10 @@
 import type { ProviderPackage } from "../provider-package.js"
 import { MuseDirectResponses } from "../protocols/muse-direct-responses.js"
 import { MuseDirectAuth, type CredentialSources } from "./muse-direct-auth.js"
-import { Route } from "../route/client.js"
+import { Api } from "../api.js"
 import type { RequestOptions } from "../schema/index.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Auth } from "../route/auth.js"
-import { ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
 import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
 
 export const id = ProviderID.make("_muse")
@@ -75,28 +74,31 @@ export const MODELS: ReadonlyArray<ModelPreset> = [
   { id: "muse-wonder-1.0-contributor", name: "Muse Wonder 1.0 Contributor" },
 ]
 
-const responsesRoute = Route.make({
-  id: "muse-direct-responses",
-  provider: id,
-  providerMetadataKey: "_muse",
+const responsesApi = Api.http({
+  name: "muse-direct-responses",
+  kind: "language",
   protocol: MuseDirectResponses.protocol,
-  endpoint: Endpoint.path("/responses", { baseURL }),
+  path: "/responses",
   // Meta Responses does not support WebSocket upgrades; always use HTTP/SSE.
   transport: MuseDirectResponses.transport,
+}).with<ProviderOptionsInput>({
+  baseURL,
+  metadataKey: "_muse",
   options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
 })
 
-export const routes = [responsesRoute]
-export const route = responsesRoute
+export const routes = [responsesApi]
+export const route = responsesApi
 
 export const configure = (input: LanguageModelOptions = {}) => {
   const { apiKey, auth, sources, baseURL: endpoint, ...defaults } = input
-  const configuredResponses = responsesRoute.with({
-    ...defaults,
-    endpoint: { baseURL: endpoint ?? baseURL },
+  const configuredResponses = responsesApi.with<ProviderOptionsInput>({
+    baseURL: endpoint ?? baseURL,
     auth: MuseDirectAuth.museDirectAuth({ auth, apiKey, sources }),
+    options: defaults,
   })
-  const responses = (modelID: string | ModelID) => configuredResponses.model<ProviderOptionsInput>({ id: modelID })
+  const responses = (modelID: string | ModelID) =>
+    LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredResponses })
   return { id, model: responses, responses, configure }
 }
 
@@ -112,8 +114,7 @@ function fromSettings({ apiKey, baseURL, body, headers, reasoning_effort, option
   return configure({
     apiKey,
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions: { ...providerOptions, ...(effort !== undefined ? { reasoningEffort: effort } : {}) },
   })
 }

@@ -25,7 +25,12 @@ const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied:
 
 // Runs a program through Code Mode's own fetch global and returns what it returned, or the message it threw.
 const program = async (code: string) => {
-  const codeMode = CodeModeTool.create({ tools: new Map() }, (_, tool, input, ctx) => execute(tool, input, ctx), allowAll)
+  const codeMode = CodeModeTool.create(
+    { tools: new Map() },
+    { full: false, agents: false },
+    (_, tool, input, ctx) => execute(tool, input, ctx),
+    allowAll,
+  )
   const result = await Effect.runPromise(
     codeMode.execute(
       { code: `try { return JSON.stringify(await (async () => { ${code} })()) } catch (e) { return JSON.stringify("error: " + e.message) }` },

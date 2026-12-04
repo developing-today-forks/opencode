@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolRuntime, toDefinitions } from "../../src/effect.js"
-import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, Message, StreamEvent, ToolRuntime } from "../../src/effect.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
+import { toDefinitions } from "../../src/tool.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherRuntimeTool, weatherToolName } from "../recorded-scenarios.js"
+import { generateResponse } from "../lib/response.js"
 
 // #1706/#1708 gateway-door coverage: cline-pass fronts several model families
 // behind one OpenAI Chat baseURL. These cassettes pin what the door actually
@@ -13,7 +14,7 @@ import { weatherRuntimeTool, weatherToolName } from "../recorded-scenarios.js"
 // thought-signature custody where the family replays one). Seated families
 // per the live config: GLM and Kimi (no Gemini seat on this door).
 const model = (id: string) =>
-  OpenAICompatible.configure({
+  OpenAICompatible.openaiCompatible({
     provider: "cline-pass",
     baseURL: "https://api.cline.bot/api/v1",
     apiKey: process.env.CLINE_PASS_API_KEY ?? "fixture",
@@ -55,8 +56,8 @@ for (const item of [
     recorded.effect.with("parallel tool calls", { cassette: `${item.cassette}-parallel-tools` }, () => {
       const { tools, request } = parallelRequest(item.model)
       return Effect.gen(function* () {
-        const first = yield* LLMClient.generate(request)
-        const calls = first.events.filter(LLMEvent.is.toolCall)
+        const first = yield* generateResponse(request)
+        const calls = first.events.filter(StreamEvent.guards["tool-call"])
         expect(calls.map((call) => call.input)).toEqual([{ city: "Paris" }, { city: "Tokyo" }])
 
         const results = yield* Effect.forEach(calls, (call) => ToolRuntime.dispatch(tools, call))
@@ -82,8 +83,8 @@ for (const item of [
           assistant?.role === "assistant" ? assistant.tool_calls?.map((call) => call.extra_content) : undefined,
         ).toEqual(calls.map((call) => call.providerMetadata?.["cline-pass"]?.extraContent))
 
-        const second = yield* LLMClient.generate(continuation)
-        expect(second.events.filter(LLMEvent.is.toolCall)).toHaveLength(0)
+        const second = yield* generateResponse(continuation)
+        expect(second.events.filter(StreamEvent.guards["tool-call"])).toHaveLength(0)
         expect(second.text).toMatch(/Paris/)
         expect(second.text).toMatch(/Tokyo/)
       })

@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { EmbeddingClient, Service, type Execute } from "./embedding-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -10,6 +11,7 @@ import {
   ProviderID,
   ProviderMetadata,
   ProviderOptions,
+  Usage,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -35,7 +37,7 @@ export type EmbeddingInputType = "query" | "document"
 
 export type EmbeddingOptions = Record<string, unknown>
 
-/** What an embedding model's route does; `EmbeddingRoute.make(...).model(...)` builds one from a protocol. */
+/** What an embedding model's route does; `Api.bind` builds one from an embedding API. */
 export interface EmbeddingModelRoute<Options extends EmbeddingOptions = EmbeddingOptions> {
   readonly id: string
   generate(
@@ -49,7 +51,7 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: EmbeddingModelRoute<Options>
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
   readonly providerOptions?: ProviderOptions
@@ -125,15 +127,10 @@ export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingM
   readonly inputType?: EmbeddingInputType
 }
 
-/** What embedding hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class EmbeddingUsage extends Schema.Class<EmbeddingUsage>("Embedding.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-}) {}
-
 export class EmbeddingResponse extends Schema.Class<EmbeddingResponse>("Embedding.Response")({
   /** One vector per value, in value order. */
   embeddings: Schema.Array(Schema.Array(Schema.Number)),
-  usage: Schema.optional(EmbeddingUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
@@ -153,12 +150,12 @@ const validate = Schema.decodeUnknownSync(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, Service> {
+): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(EmbeddingClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))))
 }
 
 export const Embedding = {

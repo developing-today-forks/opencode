@@ -27,7 +27,7 @@ import { MistralChat } from "../protocols/mistral-chat.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
-import { mergeJsonRecords, ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, mergeJsonRecords, ProviderID, type ModelID } from "../schema/index.js"
 import { VibeAuth, type CredentialSources } from "./vibe-auth.js"
 
 export const id = ProviderID.make("_vibe")
@@ -93,7 +93,10 @@ export const MODELS: ReadonlyArray<ModelPreset> = [
   { id: "ministral-3b-latest", name: "Ministral 3B" },
 ]
 
-export const route = MistralChat.route.with({ provider: id })
+export const route = MistralChat.api.with<ProviderOptionsInput>({
+  baseURL: MistralChat.DEFAULT_BASE_URL,
+  metadataKey: id,
+})
 export const routes = [route]
 
 /**
@@ -183,14 +186,14 @@ export const transport: Transport<MistralChat.MistralBody, HttpTransport.HttpPre
     }),
 }
 
-const configuredRoute = (input: Config) => {
+const vibeApi = { ...MistralChat.api, transport }
+
+const configuredApi = (input: Config) => {
   const { baseURL, auth, apiKey, sources, http, ...rest } = input
-  return MistralChat.route.with({
-    ...rest,
-    provider: id,
-    endpoint: { baseURL: baseURL ?? MistralChat.DEFAULT_BASE_URL },
+  return vibeApi.with<ProviderOptionsInput>({
+    baseURL: baseURL ?? MistralChat.DEFAULT_BASE_URL,
     auth: VibeAuth.vibeAuth({ auth, apiKey, sources }),
-    transport,
+    metadataKey: id,
     // The attribution stamp rides as a route-default http.body overlay,
     // UNDER caller config: route defaults merge under model/request
     // http options, and the transport overlays the merged http.body
@@ -198,7 +201,7 @@ const configuredRoute = (input: Config) => {
     // always carries the stamp, and caller-supplied metadata wins per
     // key. The pre-merge here keeps that true even when the caller
     // configured http on the provider itself.
-    http: { ...http, body: mergeJsonRecords({ metadata: ATTRIBUTION_METADATA }, http?.body) },
+    options: { ...rest, http: { ...http, body: mergeJsonRecords({ metadata: ATTRIBUTION_METADATA }, http?.body) } },
   })
 }
 
@@ -206,7 +209,11 @@ export const configure = (input: Config = {}) => {
   return {
     id,
     model: (modelID: string | ModelID) =>
-      configuredRoute(withPresetDefaults(input, String(modelID))).model<ProviderOptionsInput>({ id: modelID }),
+      LanguageModel.make<ProviderOptionsInput>({
+        id: modelID,
+        provider: id,
+        api: configuredApi(withPresetDefaults(input, String(modelID))),
+      }),
     configure,
   }
 }
@@ -220,8 +227,7 @@ export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["
   configure({
     baseURL,
     apiKey,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions,
   }).model(modelID)
 

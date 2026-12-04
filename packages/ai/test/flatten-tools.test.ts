@@ -54,7 +54,7 @@ describe("flattenTools namespace flattening (#2233)", () => {
 
   test("flattenToolRequest projects the same collision onto the request tools", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: OpenAIResponses.route }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: OpenAIResponses.api }),
       messages: [],
       tools: [
         {

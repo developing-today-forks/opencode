@@ -20,14 +20,13 @@
 // Responses are the GenerateContent SSE stream wrapped per event in
 // { response: { candidates, usageMetadata } }.
 import { Effect, Schema } from "effect"
-import { Route } from "../route/client.js"
+import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type FinishReason,
   type LLMRequest,
@@ -597,7 +596,7 @@ const lowerTool = (tool: ToolDefinition, anthropic: boolean) => ({
 })
 
 const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Antigravity", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
     required: () => ({ functionCallingConfig: { mode: "ANY" as const } }),
@@ -626,7 +625,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
     options.reasoningEffort ?? options.reasoning_effort ?? options.thinkingConfig?.thinkingLevel,
   )
   const anthropic = base.startsWith("claude")
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? String(request.model.provider)
+  const providerMetadataKey = Api.record(request.model.api).metadataKey ?? String(request.model.provider)
   const systemParts: Array<{ text: string }> = request.system.map((part) => ({ text: part.text }))
   const contents: Array<typeof Content.Type> = []
 
@@ -731,10 +730,13 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
   // The fork's toolChoice arrives already parsed, so the same check is:
   // a named choice whose name is not among the declared tools is an
   // invalid request, validated even when no tools were declared.
-  if (request.toolChoice?.name !== undefined && !flattened.tools.some((tool) => tool.name === request.toolChoice?.name))
-    return yield* ProviderShared.invalidRequest(
-      `tool_choice names function "${request.toolChoice.name}" which is not among the declared tools`,
-    )
+  if (request.toolChoice?.type === "tool") {
+    const chosen = request.toolChoice.name
+    if (!flattened.tools.some((tool) => tool.name === chosen))
+      return yield* ProviderShared.invalidRequest(
+        `tool_choice names function "${chosen}" which is not among the declared tools`,
+      )
+  }
   const generation = request
   const inner: typeof InnerRequest.Type = {
     contents,
@@ -742,7 +744,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
     tools: flattened.tools.length
       ? [{ functionDeclarations: flattened.tools.map((tool) => lowerTool(tool, base.startsWith("claude"))) }]
       : undefined,
-    toolConfig: flattened.tools.length && request.toolChoice ? yield* lowerToolConfig(request.toolChoice) : undefined,
+    toolConfig: flattened.tools.length && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: {
       maxOutputTokens: generation?.maxTokens ?? 65536,
       temperature: generation?.temperature,
@@ -768,7 +770,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
 })
 
 // =============================================================================
-// Stream parsing (the door's consumeSse, as LLMEvents)
+// Stream parsing (the door's consumeSse, as StreamEvents)
 // =============================================================================
 const mapUsage = (usage: UsageMetadata | undefined, metadataKey: string) => {
   if (!usage) return undefined
@@ -804,9 +806,9 @@ const mapFinishReason = (finishReason: string | undefined, hasToolCalls: boolean
   }
 }
 
-const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
+const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   if (state.finishReason === undefined && state.usage === undefined) return []
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   if (state.reasoningId !== undefined)
     lifecycle = Lifecycle.reasoningEnd(
@@ -827,7 +829,8 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
         : providerMetadata(state.providerMetadataKey, { thoughtSignature: state.textSignature }),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: { normalized: mapFinishReason(state.finishReason, state.hasToolCalls), raw: state.finishReason },
+    reason: mapFinishReason(state.finishReason, state.hasToolCalls),
+    raw: state.finishReason,
     usage: mapUsage(state.usage, state.providerMetadataKey),
   })
   return events
@@ -865,7 +868,7 @@ const step = (state: ParserState, event: Event) => {
   }
   if (!candidate?.content) return Effect.succeed([next, []] as const)
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = next.lifecycle
   let reasoningSignature = next.reasoningSignature
   let textSignature = next.textSignature
@@ -884,9 +887,8 @@ const step = (state: ParserState, event: Event) => {
     if ("inlineData" in rawPart) {
       const inline = rawPart.inlineData
       if (ProviderShared.isRecord(inline) && typeof inline.data === "string" && typeof inline.mimeType === "string") {
-        lifecycle = Lifecycle.stepStart(lifecycle, events)
         events.push(
-          LLMEvent.media({
+          StreamEvent.media({
             media: Media.base64(inline.data, inline.mimeType),
             providerMetadata: signature
               ? providerMetadata(state.providerMetadataKey, { thoughtSignature: signature })
@@ -982,10 +984,9 @@ const step = (state: ParserState, event: Event) => {
         textId = undefined
         textSignature = undefined
       }
-      lifecycle = Lifecycle.stepStart(lifecycle, events)
       const callSignature = signature ?? pendingSignature
       events.push(
-        LLMEvent.toolCall({
+        StreamEvent.toolCall({
           id,
           name: call.name,
           input: ProviderShared.isRecord(call.args) ? call.args : {},
@@ -1056,8 +1057,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      providerMetadataKey: request.model.route.providerMetadataKey ?? String(request.model.provider),
+      route: `${request.model.provider}/${request.model.api.name}`,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? String(request.model.provider),
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
       nextReasoningId: 0,
@@ -1068,14 +1069,17 @@ export const protocol = Protocol.make({
   },
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "_antigravity",
-  providerMetadataKey: "_antigravity",
+export const api = Api.http({
+  name: ADAPTER,
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path("/v1internal:streamGenerateContent?alt=sse", { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: "/v1internal:streamGenerateContent?alt=sse",
   transport,
+}).with({
+  baseURL: DEFAULT_BASE_URL,
+  auth: Auth.none,
+  metadataKey: "_antigravity",
 })
+export const route = api
 
 export * as Antigravity from "./antigravity.js"

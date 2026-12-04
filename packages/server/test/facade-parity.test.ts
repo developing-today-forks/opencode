@@ -28,7 +28,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
-import { LLMEvent, LLMResponse } from "@opencode/ai/effect"
+import { ai, StreamEvent, type TextResponse } from "@opencode/ai/effect"
 import { Generate, type CompletionInput } from "@opencode/core/generate"
 import { Embeddings } from "@opencode/core/embeddings"
 import { SystemOne } from "@opencode/core/systemone"
@@ -39,12 +39,20 @@ import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
 const events = [
-  LLMEvent.textDelta({ id: "t1", text: "Hello" }),
-  LLMEvent.textDelta({ id: "t1", text: " world" }),
-  LLMEvent.finish({ reason: { normalized: "stop" }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
+  StreamEvent.textDelta({ id: "t1", text: "Hello" }),
+  StreamEvent.textDelta({ id: "t1", text: " world" }),
+  StreamEvent.finish({ reason: "stop", usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }),
 ]
-const response = LLMResponse.fromEvents(events)
-if (!response) throw new Error("expected a completed response")
+/** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
+const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
+  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  return {
+    message: collected.message,
+    finish: collected.finish,
+    ...(collected.usage === undefined ? {} : { usage: collected.usage }),
+  }
+}
+const response = responseOf(events)
 
 const QUOTA_MESSAGE = "Subscription quota exhausted; resets at 2026-11-03T04:00:00Z"
 const CREDIT_MESSAGE =

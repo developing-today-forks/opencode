@@ -89,15 +89,14 @@
 //     error, exactly the CLI's own guard in consumeStream.
 import { readdirSync } from "node:fs"
 import { Effect, Schema } from "effect"
-import { Route } from "../route/client.js"
+import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type FinishReason,
   type LLMRequest,
@@ -447,7 +446,7 @@ const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLM
 })
 
 // =============================================================================
-// Stream parsing (the bundle's consumeStream, as LLMEvents)
+// Stream parsing (the bundle's consumeStream, as StreamEvents)
 // =============================================================================
 const mapUsage = (usage: typeof WireUsage.Type | undefined, metadataKey: string) => {
   if (!usage) return undefined
@@ -507,10 +506,11 @@ const mapFinishReason = (raw: string | undefined, hasToolCalls: boolean): Finish
   }
 }
 
-const finishEvents = (state: ParserState, raw: string | undefined): ReadonlyArray<LLMEvent> => {
-  const events: LLMEvent[] = []
+const finishEvents = (state: ParserState, raw: string | undefined): ReadonlyArray<StreamEvent> => {
+  const events: StreamEvent[] = []
   Lifecycle.finish(state.lifecycle, events, {
-    reason: { normalized: mapFinishReason(raw, state.hasToolCalls), raw },
+    reason: mapFinishReason(raw, state.hasToolCalls),
+    raw,
     usage: mapUsage(state.usage, state.providerMetadataKey),
   })
   return events
@@ -528,7 +528,7 @@ const serverToolOutputText = (event: Event): { text: string; isError: boolean } 
 const step: (
   state: ParserState,
   event: Event,
-) => Effect.Effect<readonly [ParserState, ReadonlyArray<LLMEvent>], AIError> = (state, event) => {
+) => Effect.Effect<readonly [ParserState, ReadonlyArray<StreamEvent>], AIError> = (state, event) => {
   // Tool-call inputs arrive as JSON values on this wire; a string form
   // is parsed through the shared tool-input parser (invalid JSON at
   // finish is a hard error there, never a silent repair).
@@ -576,7 +576,7 @@ const step: (
     )
   }
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   let textId = state.textId
   let reasoningId = state.reasoningId
@@ -644,10 +644,9 @@ const step: (
       const name = event.toolName ?? ""
       const id = event.toolCallId ?? ""
       if (name) {
-        lifecycle = Lifecycle.stepStart(lifecycle, events)
         const input = event.input ?? event.args ?? {}
         events.push(
-          LLMEvent.toolCall({
+          StreamEvent.toolCall({
             id,
             name,
             input,
@@ -664,7 +663,7 @@ const step: (
       // results, never as client executions.
       const { text, isError } = serverToolOutputText(event)
       events.push(
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: event.toolCallId ?? "",
           name: event.toolName ?? "",
           result: isError ? { type: "error", value: text } : { type: "text", value: text },
@@ -715,7 +714,7 @@ const step: (
 }
 
 const onHalt = (state: ParserState) => {
-  if (state.emittedFinish || state.sawFinish) return Effect.succeed([] as ReadonlyArray<LLMEvent>)
+  if (state.emittedFinish || state.sawFinish) return Effect.succeed([] as ReadonlyArray<StreamEvent>)
   if (state.aborted) return Effect.succeed(finishEvents(state, "abort"))
   // The bundle's consumeStream guard: a stream that ends before its
   // finish event was truncated — fail loudly instead of presenting a
@@ -734,8 +733,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      providerMetadataKey: request.model.route.providerMetadataKey ?? String(request.model.provider),
+      route: `${request.model.provider}/${request.model.api.name}`,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? String(request.model.provider),
       lifecycle: Lifecycle.initial(),
       nextTextId: 0,
       nextReasoningId: 0,
@@ -752,14 +751,17 @@ export const protocol = Protocol.make({
 export const framing = Framing.lines
 export const httpTransport = HttpTransport.sseJson.with<CommandCodeBody>().with({ framing })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "_commandcode",
-  providerMetadataKey: "_commandcode",
+export const api = Api.http({
+  name: ADAPTER,
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: PATH,
   transport: httpTransport,
+}).with({
+  baseURL: DEFAULT_BASE_URL,
+  auth: Auth.none,
+  metadataKey: "_commandcode",
 })
+export const route = api
 
 export * as CommandCode from "./commandcode.js"

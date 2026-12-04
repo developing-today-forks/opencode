@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, notInArray, or } from "drizzle-orm"
-import { Array, Context, DateTime, Effect, Layer, Option, Schema } from "effect"
+import { and, asc, eq, lte, notInArray, or } from "drizzle-orm"
+import { absurd, Array, Context, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Command,
@@ -36,6 +36,20 @@ import { SessionInboxTable, SessionMessageTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
+
+export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, throughSeq?: number) =>
+  db
+    .update(SessionInboxTable)
+    .set({ wake_on_restart: false })
+    .where(
+      and(
+        eq(SessionInboxTable.session_id, sessionID),
+        eq(SessionInboxTable.wake_on_restart, true),
+        throughSeq === undefined ? undefined : lte(SessionInboxTable.enqueued_seq, throughSeq),
+      ),
+    )
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
 
 export {
   Command,
@@ -286,8 +300,18 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
           return yield* new LifecycleConflict({ id: input.id })
-        const pending = (yield* list(db, input.sessionID)).find((item) => item.type === "compaction")
-        if (pending) return pending
+        const pending = yield* db
+          .select()
+          .from(SessionInboxTable)
+          .where(and(eq(SessionInboxTable.session_id, input.sessionID), eq(SessionInboxTable.type, "compaction")))
+          .orderBy(asc(SessionInboxTable.enqueued_seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        // A corrupt pending row is skipped like every list-shaped read skips it, so a fresh compaction is admitted.
+        const item = pending ? yield* fromRow(pending) : undefined
+        if (item?.type === "compaction") return item
+        if (item) return yield* Effect.die(new Error(`Expected pending compaction ${item.id}`))
         return yield* admit({
           id: input.id,
           sessionID: input.sessionID,
@@ -485,18 +509,18 @@ export const projectCancelled = Effect.fn("SessionInbox.projectCancelled")(funct
   yield* SessionBlob.releaseMessage(db, input.sessionID, input.id)
 })
 
-const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
+export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(function* (
   db: DatabaseService,
-  input: PendingRef & { readonly from: Delivery; readonly to: Delivery },
+  input: PendingRef & { readonly delivery: Delivery },
 ) {
   const updated = yield* db
     .update(SessionInboxTable)
-    .set({ delivery: input.to })
+    .set({ delivery: input.delivery })
     .where(
       and(
         eq(SessionInboxTable.id, input.id),
         eq(SessionInboxTable.session_id, input.sessionID),
-        eq(SessionInboxTable.delivery, input.from),
+        eq(SessionInboxTable.delivery, input.delivery === "steer" ? "queue" : "steer"),
       ),
     )
     .returning({ id: SessionInboxTable.id })
@@ -504,15 +528,6 @@ const projectDelivery = Effect.fn("SessionInbox.projectDelivery")(function* (
     .pipe(Effect.orDie)
   if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
-
-export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryChanged")(
-  (db: DatabaseService, input: PendingRef & { readonly delivery: Delivery }) =>
-    projectDelivery(db, {
-      ...input,
-      from: input.delivery === "steer" ? "queue" : "steer",
-      to: input.delivery,
-    }),
-)
 
 const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
@@ -750,9 +765,25 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
-const isPrompt = (item: Promotion): item is Prompt => item.type === "user" || item.type === "synthetic"
+const kind = (type: Promotion["type"]): "prompt" | "control" | "operation" => {
+  switch (type) {
+    case "user":
+    case "synthetic":
+      return "prompt"
+    case "compaction":
+    case "move":
+      return "control"
+    case "shell":
+    case "command":
+      return "operation"
+    default:
+      return absurd(type)
+  }
+}
 
-const isControl = (item: Promotion): item is Control => item.type === "compaction" || item.type === "move"
+const isPrompt = (item: Promotion): item is Prompt => kind(item.type) === "prompt"
+
+const isControl = (item: Promotion): item is Control => kind(item.type) === "control"
 
 /** Reads the pending inbox and plans its next boundary. */
 export const boundary = Effect.fn("SessionInbox.boundary")(function* (
@@ -831,12 +862,7 @@ const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: Ses
     return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
   })
 
-/**
- * Promotes pending input into visible messages and returns the promoted count,
- * or undefined when the runner must first handle a pending control.
- * Steered compaction takes priority over pending prompts, without crossing a move.
- * Only the "input" scope may fall through to one queued input.
- */
+/** The service's `promote`, for callers holding the database and bus. */
 export const promote = Effect.fn("SessionInbox.promote")(function* (
   db: DatabaseService,
   bus: Bus.Interface,

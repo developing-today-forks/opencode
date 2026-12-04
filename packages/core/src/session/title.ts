@@ -1,7 +1,8 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { AIError, isContextOverflowFailure, LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -9,7 +10,7 @@ import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
@@ -43,10 +44,14 @@ export const truncateFirstMessageText = (text: string) => TextBoundary.head(text
 export const truncateRecentContextText = (recent: string, budget: number) => TextBoundary.tail(recent, budget)
 
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
-const messagePrompt = (text: string) =>
-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\nReply with only the title.`
-const conversationPrompt = (text: string) =>
-  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nReply with only the title.`
+const messagePrompt = (text: string, currentTitle?: string) =>
+  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+    currentTitle
+      ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
+      : "Reply with only the title."
+  }`
+const conversationPrompt = (text: string, currentTitle: string) =>
+  `Here is the conversation so far:\n\n<conversation>\n${text}\n</conversation>\n\nCurrent title: ${truncate(currentTitle)}\nReply with only a different title.`
 export const isUntitled = (session: SessionSchema.Info) =>
   isExactRootFallback({
     title: session.title,
@@ -57,7 +62,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
@@ -124,7 +129,7 @@ export const layer = Layer.effect(
         releaseProbeClaim(input.model)
         return prepared.event.result
       }
-      const metadataKey = prepared.request.model.route.providerMetadataKey ?? prepared.request.model.provider
+      const metadataKey = Api.record(prepared.request.model.api).metadataKey ?? prepared.request.model.provider
       // The attempt clock starts when the request is ready to send, so preparation time
       // (plugin hooks) never lands in the health samples (#1486), mirroring the runner.
       const startedAt = Date.now()
@@ -145,16 +150,16 @@ export const layer = Layer.effect(
       yield* llm.stream(prepared.request, observed.options(prepared.options)).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
-          if (LLMEvent.is.textStart(event) || LLMEvent.is.textDelta(event) || LLMEvent.is.textEnd(event)) {
+          if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
             const phase = event.providerMetadata?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
-          if (LLMEvent.is.textDelta(event)) {
+          if (event.type === "text-delta") {
             if (firstTextAt === undefined) firstTextAt = Date.now()
             chunks.push({ id: event.id, text: event.text })
           }
-          if (LLMEvent.is.stepFinish(event)) {
+          if (event.type === "finish") {
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }
@@ -196,7 +201,7 @@ export const layer = Layer.effect(
         // A context-overflow rejection is request-specific, not model ill-health: the
         // runner excludes it from health accounting (runner/step.ts), so the title path
         // does too — the claim is released below instead of benching a healthy target.
-        if (!interrupted && failed && !isContextOverflowFailure(error))
+        if (!interrupted && failed && !(error instanceof AIError && error.details.kind === "context-overflow"))
           ModelRoute.failed(
             routing.target,
             routing.policy,
@@ -240,7 +245,8 @@ export const layer = Layer.effect(
       if (!session) return
       const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
       if (!firstUser) return
-      const text = !isUntitled(session)
+      const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
+      const text = currentTitle
         ? yield* store.context(session.id).pipe(
             Effect.map((messages) => {
               const original = `Original request:\n${truncateFirstMessageText(firstUser.text)}`
@@ -255,12 +261,12 @@ export const layer = Layer.effect(
                   return text ? [`Assistant: ${text}`] : []
                 })
                 .join("\n\n")
-              if (!recent) return conversationPrompt(original)
+              if (!recent) return conversationPrompt(original, currentTitle)
               const prefix = `${original}\n\nRecent conversation:\n`
-              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("").length - prefix.length
-              return conversationPrompt(`${prefix}${truncateRecentContextText(recent, budget)}`)
+              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("", currentTitle).length - prefix.length
+              return conversationPrompt(`${prefix}${truncateRecentContextText(recent, budget)}`, currentTitle)
             }),
-            Effect.orElseSucceed(() => messagePrompt(firstUser.text)),
+            Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
           )
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
@@ -297,5 +303,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, llmClient, SessionContext.node, SessionStore.node, Database.node],
+  deps: [Bus.node, aiClient, SessionContext.node, SessionStore.node, Database.node],
 })

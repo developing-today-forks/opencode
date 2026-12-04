@@ -55,8 +55,10 @@ const MigrationStatus = lazy(() => import("./migration-status").then((module) =>
 export function DesktopApp(props: { api: ElectronAPI; version: string }) {
   // A window started without a bootstrap argument has no persisted identity; it runs under an
   // empty id (no restored route, no window snapshot) and asks over IPC for the rest.
-  const windowState = { id: props.api.getWindowID() ?? "", version: props.version }
-  const initialUrl = getLastActiveUrl(windowState.id)
+  const bootstrap = props.api.getWindowBootstrap()
+  const settingsWindow = bootstrap?.kind === "settings"
+  const windowState = { id: props.api.getWindowID() ?? "", version: props.version, settingsWindow }
+  const initialUrl = settingsWindow ? (bootstrap?.initialUrl ?? "/settings") : getLastActiveUrl(windowState.id)
   const url = new URL(initialUrl, "http://localhost")
   const platform = createDesktopPlatform(props.api, windowState)
 
@@ -67,10 +69,18 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
     route: currentRoute(url.pathname, url.search),
     // The window was created with the answers the shell gate needs; only a fresh install, which has no
     // onboarding decision yet, asks over IPC and waits for the port.
-    firstLaunch: props.api.getWindowBootstrap()?.firstLaunchPending,
+    firstLaunch: bootstrap?.firstLaunchPending,
   })
 
-  const router = (routerProps: BaseRouterProps) => <DesktopMemoryRouter {...routerProps} windowID={windowState.id} />
+  const router = (routerProps: BaseRouterProps) => (
+    <DesktopMemoryRouter
+      {...routerProps}
+      windowID={windowState.id}
+      initialUrl={initialUrl}
+      persist={!settingsWindow}
+      onNavigate={settingsWindow ? props.api.onWindowNavigate : undefined}
+    />
+  )
 
   function DesktopShell() {
     const pluginServers = usePluginServers()

@@ -72,7 +72,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
       .handle("server.pair", () => pairing.issue())
       .handle(
         "server.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const request = yield* HttpServerRequest.HttpServerRequest
           const accept = request.headers.accept ?? ""
           // A GET must not redeem the one-time code unless the caller
