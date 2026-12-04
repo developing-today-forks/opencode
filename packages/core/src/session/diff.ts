@@ -1,7 +1,8 @@
 export * as SessionDiff from "./diff.js"
 
 import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm"
-import { Context, Effect, Option, Schema } from "effect"
+import { Context, Effect, Schema } from "effect"
+import path from "path"
 import { Location } from "@opencode/schema/location"
 import { Database } from "../database/database.js"
 import { LocationServiceMap } from "../location-service-map.js"
@@ -18,10 +19,19 @@ export class TurnRangeError extends Schema.TaggedError<TurnRangeError>()("Sessio
   message: Schema.String,
 }) {}
 
+export class MalformedLocationError extends Schema.TaggedError<MalformedLocationError>()(
+  "Session.MalformedLocationError",
+  {
+    sessionID: SessionSchema.ID,
+    seq: Schema.Number,
+    message: Schema.String,
+  },
+) {}
+
 // Non-throwing on purpose: the recorded location comes from persisted history,
 // which can be damaged or predate the current shape. Callers turn a failed
-// decode into the typed TurnRangeError instead of dying with a ParseError defect.
-const decodeLocation = Schema.decodeUnknownOption(Schema.fromJsonString(Location.Ref))
+// decode into the typed MalformedLocationError instead of dying with a defect.
+const decodeLocation = Schema.decodeUnknownEffect(Schema.fromJsonString(Location.Ref))
 
 /**
  * Diff the files changed by the turn containing a user message. A turn runs from
@@ -134,20 +144,28 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     .pipe(Effect.orDie)
   if (switches.some((row) => row.seq > first.seq && row.seq < final.seq))
     return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
-  const before = switches.findLast((row) => row.seq < first.seq)?.location
-  const after = switches.find((row) => row.seq > first.seq)?.previous
-  const recordedLocation = before ?? after
-  const decoded = recordedLocation === undefined ? Option.none() : decodeLocation(recordedLocation)
-  // An unreadable recorded location is rejected like a range spanning a location
-  // change: falling back to the Session's current location could diff against the
-  // wrong repository's snapshots.
-  if (recordedLocation !== undefined && Option.isNone(decoded))
-    return yield* new TurnRangeError({
+  const before = switches.findLast((row) => row.seq < first.seq)
+  const after = switches.find((row) => row.seq > first.seq)
+  const stored = before
+    ? { seq: before.seq, raw: before.location }
+    : after?.previous
+      ? { seq: after.seq, raw: after.previous }
+      : undefined
+  // A damaged or legacy row can persist a location that no longer decodes,
+  // and the AbsolutePath brand alone does not reject a relative directory.
+  // Either is a typed failure naming the row, never a defect and never a
+  // fallback: diffing against the wrong repository would be worse than failing.
+  const location = yield* Effect.gen(function* () {
+    if (!stored) return input.session.location
+    const malformed = new MalformedLocationError({
       sessionID,
-      field: "from",
-      message: `Recorded location for this turn is unreadable: ${recordedLocation}`,
+      seq: stored.seq,
+      message: `Stored location at message seq ${stored.seq} is not a valid location`,
     })
-  const location = Option.getOrUndefined(decoded) ?? input.session.location
+    const decoded = yield* decodeLocation(stored.raw).pipe(Effect.mapError(() => malformed))
+    if (!path.isAbsolute(decoded.directory)) return yield* malformed
+    return decoded
+  })
   const recorded = steps.findLast((step) => step.end)?.end
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
