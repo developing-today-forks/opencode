@@ -1216,6 +1216,34 @@ describe("HttpApiCodegen.generate", () => {
     expect(request?.url).toBe("https://example.com/base/session/a%2Fb")
   })
 
+  test("keeps a checked success schema's key-context status in the emitted Promise client", async () => {
+    const output = emitPromise(
+      compileContract(
+        api(
+          HttpApiEndpoint.post("create", "/session", {
+            success: Schema.String.check(Schema.isMinLength(1)).pipe(HttpApiSchema.status(201)),
+          }),
+        ),
+      ),
+    )
+    await using emitted = await emittedModule(output)
+    const client = emitted.module.OpenCode.make({
+      baseUrl: "https://example.com",
+      fetch: async () => Response.json("created", { status: 201 }),
+    })
+
+    expect(await client.session.create()).toBe("created")
+  })
+
+  test("does not fall back to key-context status when an ordinary annotation is explicitly undefined", () => {
+    const success = Schema.String.annotateKey({ httpApiStatus: 201 }).annotate({ httpApiStatus: undefined })
+    const output = emitPromise(
+      compileContract(api(HttpApiEndpoint.get("get", "/session", { success }))),
+    )
+
+    expect(output.files.find((file) => file.path === "client.ts")?.content).toContain("successStatus: 200")
+  })
+
   test("maps an emitted no-content response to undefined", async () => {
     const output = emitPromise(
       compileContract(
