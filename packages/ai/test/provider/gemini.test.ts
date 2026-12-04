@@ -2,10 +2,8 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import {
-  AI,
   ai,
   AIError,
-  isRetryable,
   StreamEvent,
   Media,
   Message,
@@ -13,29 +11,28 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
+  LanguageModel,
 } from "../../src/effect.js"
-import { Auth } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-2.5-flash" })
+const geminiApi = Gemini.api.with({
+  baseURL: "https://generativelanguage.test/v1beta/",
+  auth: Auth.header("x-goog-api-key", "test"),
+  metadataKey: "google",
+})
 
-const gemini3 = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-3-flash-preview" })
+const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+
+const model = geminiModel("gemini-2.5-flash")
+
+const gemini3 = geminiModel("gemini-3-flash-preview")
 
 const request = ai.request({
   model,
@@ -356,12 +353,7 @@ describe("Gemini route", () => {
       const legacy = yield* compileRequest(ai.request({ model, messages }))
       const older = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemini-1.5-flash" }),
+          model: geminiModel("gemini-1.5-flash"),
           messages,
         }),
       )
@@ -390,12 +382,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemma-3-27b-it" }),
+          model: geminiModel("gemma-3-27b-it"),
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })]),
             Message.tool({ id: "call_1", name: "lookup", result: "done", resultType: "text" }),
@@ -691,7 +678,7 @@ describe("Gemini route", () => {
 
       const interactions = yield* compileRequest(
         ai.request({
-          model: Google.configure({ apiKey: "test" }).interactions("gemini-3-flash-preview"),
+          model: Google.google({ apiKey: "test" }).model("gemini-3-flash-preview", { api: "interactions" }),
           messages,
         }),
       )
@@ -1038,7 +1025,7 @@ describe("Gemini route", () => {
           opencode: { allowance: 0.0042 },
         },
       })
-      const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({ inputTokens: 8, outputTokens: 2, cost: 0 })
     }),
@@ -1066,7 +1053,7 @@ describe("Gemini route", () => {
           },
         },
       )
-      const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({
         inputTokens: 751,
@@ -1281,7 +1268,7 @@ describe("Gemini route", () => {
 
   it.effect("rejects malformed recognized response parts", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1692,7 +1679,7 @@ describe("Gemini route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }
       for (const finishReason of [undefined, "FINISH_REASON_UNSPECIFIED"] as const) {
-        const response = yield* AI.generate(toolRequest).pipe(
+        const response = yield* ai.generate(toolRequest).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({
@@ -1858,16 +1845,18 @@ describe("Gemini route", () => {
           ),
         ),
       )
-      const blockedWithUsage = yield* AI.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { promptFeedback: { blockReason: "SAFETY" } },
-              { usageMetadata: { promptTokenCount: 7, totalTokenCount: 7 } },
+      const blockedWithUsage = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { promptFeedback: { blockReason: "SAFETY" } },
+                { usageMetadata: { promptTokenCount: 7, totalTokenCount: 7 } },
+              ),
             ),
           ),
-        ),
-      )
+        )
 
       expect(blocked.events.map((event) => event.type)).toEqual(["finish"])
       expect(blocked.events.at(-1)).toMatchObject({
@@ -1900,11 +1889,13 @@ describe("Gemini route", () => {
       ] as const
 
       for (const [raw, normalized] of reasons) {
-        const response = yield* AI.generate(request).pipe(
-          Effect.provide(
-            fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
-          ),
-        )
+        const response = yield* ai
+          .generate(request)
+          .pipe(
+            Effect.provide(
+              fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
+            ),
+          )
         expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
@@ -1917,13 +1908,13 @@ describe("Gemini route", () => {
         "MALFORMED_RESPONSE",
       ]) {
         const event = { candidates: [{ finishReason: raw, finishMessage: "Provider detail" }], responseId: "failure" }
-        const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
+        const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error).toMatchObject({
           _tag: "AI.Error",
           reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(isRetryable(error)).toBe(
+        expect(error.isRetryable).toBe(
           raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
         )
       }
@@ -1932,9 +1923,9 @@ describe("Gemini route", () => {
 
   it.effect("leaves total usage undefined when component counts are missing", () =>
     Effect.gen(function* () {
-      const response = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ usageMetadata: { thoughtsTokenCount: 1 } }))),
-      )
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ usageMetadata: { thoughtsTokenCount: 1 } }))))
 
       expect(response.usage).toMatchObject({ reasoningTokens: 1 })
       expect(response.usage?.totalTokens).toBeUndefined()
@@ -2008,10 +1999,9 @@ describe("Gemini route", () => {
 
   it.effect("fails invalid stream events", () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(request).pipe(
-        Effect.provide(fixedResponse(sseRaw("data: {not json}"))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseRaw("data: {not json}"))), Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
@@ -2052,12 +2042,7 @@ describe("Gemini route", () => {
 
 describe("Gemini response continuation", () => {
   const continuedRequest = ai.request({
-    model: Gemini.route
-      .with({
-        endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-        auth: Auth.header("x-goog-api-key", "test"),
-      })
-      .model({ id: "gemini-test" }),
+    model: geminiModel("gemini-test"),
     prompt: "Count.",
     tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
   })
@@ -2221,7 +2206,7 @@ describe("Gemini response continuation", () => {
           usageMetadata: { promptTokenCount: 32910, candidatesTokenCount: 100, totalTokenCount: 33010 },
         }),
       ])
-      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({
@@ -2258,7 +2243,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a stream dropped before any checkpoint", () =>
     Effect.gen(function* () {
       const server = scripted([{ dropped: chunks(text("Partial")) }])
-      const error = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error.reason._tag).toBe("Transport")
       expect(server.bodies).toHaveLength(1)
@@ -2280,10 +2265,12 @@ describe("Gemini response continuation", () => {
           },
         }),
       ])
-      const fiber = yield* AI.generate({
-        ...continuedRequest,
-        http: { ...continuedRequest.http, timeout: 1_000 },
-      }).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      const fiber = yield* ai
+        .generate({
+          ...continuedRequest,
+          http: { ...continuedRequest.http, timeout: 1_000 },
+        })
+        .pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(stalled)
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
@@ -2296,7 +2283,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a continuation without a token", () =>
     Effect.gen(function* () {
       const server = scripted([sseEvents(text("Partial"), continuation())])
-      const error = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput", http: { status: 200 } },
@@ -2311,7 +2298,7 @@ describe("Gemini response continuation", () => {
       const server = scripted([
         sseEvents(text("Partial", { finishReason: "MAX_TOKENS", continuationToken: "token-1" })),
       ])
-      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.finish).toEqual({ reason: "length", raw: "MAX_TOKENS" })
       expect(server.bodies).toHaveLength(1)
@@ -2346,7 +2333,7 @@ describe("Gemini response continuation", () => {
         sseEvents({ ...continuation("token-3"), usageMetadata: usage[2] }),
         sseEvents({ ...text("b", { finishReason: "STOP" }), usageMetadata: usage[3] }),
       ])
-      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({

@@ -3,12 +3,13 @@ export * as SessionStep from "./step.js"
 import {
   AI,
   AIError,
+  ContentPolicyError,
   InvalidProviderOutputError,
-  isContextOverflow,
   TransportError,
   type StreamEvent,
   type ToolCall,
 } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import {
   Cause,
@@ -86,6 +87,8 @@ interface Input {
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
+  /** Records that the step is about to stop the execution itself, so it settles as that stop rather than teardown. */
+  readonly stopReason?: (reason: "user") => Effect.Effect<void>
   /** Whether this server is handing its process daemon over to the next one (see `PersistentPty.handoffPrepared`). */
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
@@ -468,7 +471,7 @@ export const make = Effect.gen(function* () {
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
-      providerMetadataKey: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
+      providerMetadataKey: Api.record(input.model.model.api).metadataKey ?? input.model.model.provider,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
@@ -526,6 +529,7 @@ export const make = Effect.gen(function* () {
           call,
           progress: (update) => publisher.progress(call.id, update),
           cancel: cancel.effect,
+          handoff: () => input.interruption?.() !== "user" && input.handoffPrepared?.() === true,
         })
         .pipe(
           Effect.flatMap((result) =>
@@ -659,6 +663,8 @@ export const make = Effect.gen(function* () {
         // response time and speed that the route log and pool health judge the model by stop here.
         const streamedAt = performance.now()
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+        const streamDefect =
+          Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
         // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
         if (
@@ -671,7 +677,24 @@ export const make = Effect.gen(function* () {
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
-        const joined = yield* restore(Fiber.awaitAll(fibers)).pipe(Effect.exit)
+        // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
+        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest.
+        const firstFailure =
+          fibers.length === 0
+            ? Effect.never
+            : Effect.raceAll(
+                fibers.map((fiber) =>
+                  Fiber.await(fiber).pipe(
+                    Effect.flatMap((exit) => (Exit.isFailure(exit) ? Effect.void : Effect.never)),
+                  ),
+                ),
+              )
+        const joined = yield* restore(
+          Effect.raceAll([
+            Fiber.awaitAll(fibers),
+            firstFailure.pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
+          ]),
+        ).pipe(Effect.exit)
         if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
@@ -689,7 +712,8 @@ export const make = Effect.gen(function* () {
 
         if (
           !publisher.record().outputStarted &&
-          isContextOverflow(streamFailure) &&
+          streamFailure instanceof AIError &&
+          streamFailure.details.kind === "context-overflow" &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
@@ -723,6 +747,8 @@ export const make = Effect.gen(function* () {
         }
 
         const recorded = publisher.record()
+        const contentFiltered =
+          Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -732,11 +758,22 @@ export const make = Effect.gen(function* () {
                 }),
               })
             : undefined
-        const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
-        const failureError = llmFailure
-          ? toSessionError(llmFailure, { credentialMethodID: input.model.servingMethodID, model: input.model.ref })
+        const contentFilterFailure = contentFiltered
+          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
           : undefined
-        const llmError = failureError && !recorded.providerFailed ? failureError : undefined
+        const llmFailure =
+          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+        const failureError =
+          contentFiltered ??
+          (llmFailure
+            ? toSessionError(llmFailure, { credentialMethodID: input.model.servingMethodID, model: input.model.ref })
+            : undefined)
+        const llmError =
+          contentFiltered ??
+          (failureError && !recorded.providerFailed ? failureError : undefined) ??
+          // The publisher dies on an invariant violation in provider data, such as a repeated tool call id.
+          // Settle the assistant and its tools with that defect before the cause leaves the step.
+          (streamDefect !== undefined && recorded.outputStarted ? toSessionError(streamDefect) : undefined)
         // Usage and rate-limit state are recorded where the outcome is first known. The attempt
         // row itself is written via recordAttempt below, after the failover decision, so it
         // can name where the attempt failed over to; it still precedes every return past that
@@ -797,7 +834,7 @@ export const make = Effect.gen(function* () {
           ModelRoute.clearRateLimit(input.model.ref, input.model.routing?.credentialID)
         const routeFailure =
           llmFailure !== undefined &&
-          (SessionRunnerRetry.isRetryable(llmFailure) ||
+          (llmFailure.isRetryable ||
             llmFailure.reason._tag === "Authentication" ||
             llmFailure.reason._tag === "QuotaExceeded")
         // A content-policy rejection is the provider refusing this request, not the target
@@ -899,7 +936,7 @@ export const make = Effect.gen(function* () {
                 (policyFinish ? "ContentPolicy" : emptyTripped ? "EmptyCompletion" : undefined),
               // A failed request's own details win; a successful one keeps what its response said.
               quota: failureLog?.quota ?? (rateLimit.capture.snapshot && { ...rateLimit.capture.snapshot }),
-              retryable: failed ? SessionRunnerRetry.isRetryable(llmFailure) : undefined,
+              retryable: failed ? llmFailure.isRetryable : undefined,
               output_started: recorded.outputStarted,
               failed_over_to: failover?.overTo ?? continueOn?.overTo,
               first_token_ms: firstOutputAt === undefined ? undefined : firstOutputAt - requestStarted,
@@ -923,12 +960,12 @@ export const make = Effect.gen(function* () {
           })
         }
         const retry =
-          llmFailure && failureError && !isContextOverflow(llmFailure)
+          llmFailure && failureError && llmFailure.details.kind !== "context-overflow"
             ? yield* restore(
                 input.retry(
                   llmFailure,
                   failureError,
-                  SessionRunnerRetry.isRetryable(llmFailure) ||
+                  llmFailure.isRetryable ||
                     (input.model.routing !== undefined && !recorded.outputStarted && routeFailure) ||
                     (recorded.outputStarted && isInterruptedStream(llmFailure)),
                 ),
@@ -979,7 +1016,7 @@ export const make = Effect.gen(function* () {
           llmFailure &&
           failureError &&
           !policyFailure &&
-          !isContextOverflow(llmFailure) &&
+          llmFailure.details.kind !== "context-overflow" &&
           !sameTargetRetry &&
           (routeFailure || !retry?.retry || recorded.outputStarted)
         )
@@ -1204,8 +1241,9 @@ export const make = Effect.gen(function* () {
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
-        // Parsers may leave unfinished calls without an execution event.
-        if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
+        // Parsers may leave unfinished calls without an execution event. Skip when the provider already
+        // failed the step (e.g. content-filter, which also sets llmError), since tools were settled above.
+        if (!recorded.providerFailed && (llmError || Exit.isSuccess(stream))) {
           const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
           if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
           yield* publisher.failIncompleteTools()
@@ -1322,6 +1360,8 @@ export const make = Effect.gen(function* () {
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
           if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          // A decline is the user stopping the turn, not a shutdown: it must release the claim, not resume on restart.
+          if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)

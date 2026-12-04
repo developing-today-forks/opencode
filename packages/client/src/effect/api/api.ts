@@ -44,7 +44,6 @@ import type { Job } from "@opencode/schema/job"
 import type { Push } from "@opencode/schema/push"
 import type { Reference } from "@opencode/schema/reference"
 import type { Worktree } from "@opencode/schema/worktree"
-import type { Messaging } from "@opencode/schema/messaging"
 import type { Vcs } from "@opencode/schema/vcs"
 import type { WebSearch } from "@opencode/schema/websearch"
 import type { UsageLimits } from "@opencode/schema/usage-limits"
@@ -63,10 +62,6 @@ export type ServerInfoOperation<E = never> = () => Effect.Effect<ServerInfoOutpu
 export type ServerPairOutput = { readonly code: string; readonly expires_in: number }
 export type ServerPairOperation<E = never> = () => Effect.Effect<ServerPairOutput, E>
 
-export type ServerRedeemInput = { readonly code: string }
-export type ServerRedeemOutput = { readonly token: string }
-export type ServerRedeemOperation<E = never> = (input: ServerRedeemInput) => Effect.Effect<ServerRedeemOutput, E>
-
 export type ServerConnectInput = { readonly code: string }
 export type ServerConnectOutput = { readonly token: string }
 export type ServerConnectOperation<E = never> = (input: ServerConnectInput) => Effect.Effect<ServerConnectOutput, E>
@@ -74,7 +69,6 @@ export type ServerConnectOperation<E = never> = (input: ServerConnectInput) => E
 export interface ServerApi<E = never> {
   readonly info: ServerInfoOperation<E>
   readonly pair: ServerPairOperation<E>
-  readonly redeem: ServerRedeemOperation<E>
   readonly connect: ServerConnectOperation<E>
 }
 
@@ -159,7 +153,6 @@ export type SessionListOutput = {
 export type SessionListOperation<E = never> = (input?: SessionListInput) => Effect.Effect<SessionListOutput, E>
 
 export type SessionCreateInput = {
-  readonly directory?: AbsolutePath | undefined
   readonly id?: Session.ID | undefined
   readonly parentID?: Session.ID | undefined
   readonly title?: string | undefined
@@ -168,8 +161,6 @@ export type SessionCreateInput = {
   readonly location?: Location.PublicRef | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
-  readonly subagentPolicy?: Session.SubagentPolicy | undefined
-  readonly detached?: true | undefined
 }
 export type SessionCreateOutput = Session.Info
 export type SessionCreateOperation<E = never> = (input?: SessionCreateInput) => Effect.Effect<SessionCreateOutput, E>
@@ -201,30 +192,12 @@ export type SessionSwitchModelOperation<E = never> = (
   input: SessionSwitchModelInput,
 ) => Effect.Effect<SessionSwitchModelOutput, E>
 
-export type SessionRouteTargetListInput = { readonly sessionID: Session.ID }
-export type SessionRouteTargetListOutput = ReadonlyArray<{ readonly routeID: string; readonly target: Model.Ref }>
-export type SessionRouteTargetListOperation<E = never> = (
-  input: SessionRouteTargetListInput,
-) => Effect.Effect<SessionRouteTargetListOutput, E>
-
-export type SessionRouteTargetSetInput = {
-  readonly sessionID: Session.ID
-  readonly routeID: string
-  readonly target: Model.Ref | null
-}
-export type SessionRouteTargetSetOutput = ReadonlyArray<{ readonly routeID: string; readonly target: Model.Ref }>
-export type SessionRouteTargetSetOperation<E = never> = (
-  input: SessionRouteTargetSetInput,
-) => Effect.Effect<SessionRouteTargetSetOutput, E>
-
 export type SessionUpdateInput = {
   readonly sessionID: Session.ID
   readonly title?: string | undefined
   readonly metadata?: Session.Metadata | undefined
   readonly permissions?: Permission.Ruleset | undefined
-  readonly subagentPolicy?: Session.SubagentPolicy | undefined
   readonly archived?: boolean | undefined
-  readonly experimental?: { readonly archivedAt?: number | undefined } | undefined
 }
 export type SessionUpdateOutput = void
 export type SessionUpdateOperation<E = never> = (input: SessionUpdateInput) => Effect.Effect<SessionUpdateOutput, E>
@@ -253,7 +226,6 @@ export type SessionPromptOperation<E = never> = (input: SessionPromptInput) => E
 
 export type SessionCommandInput = {
   readonly sessionID: Session.ID
-  readonly id?: SessionMessage.ID | undefined
   readonly name: string
   readonly text: string
   readonly files?: ReadonlyArray<PromptInput.FileAttachment> | undefined
@@ -261,7 +233,7 @@ export type SessionCommandInput = {
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
 }
-export type SessionCommandOutput = SessionInbox.Command
+export type SessionCommandOutput = void
 export type SessionCommandOperation<E = never> = (input: SessionCommandInput) => Effect.Effect<SessionCommandOutput, E>
 
 export type SessionSyntheticInput = {
@@ -282,9 +254,8 @@ export type SessionShellInput = {
   readonly sessionID: Session.ID
   readonly id?: SessionMessage.ID | undefined
   readonly command: string
-  readonly delivery?: SessionInbox.Delivery | undefined
 }
-export type SessionShellOutput = SessionInbox.Shell
+export type SessionShellOutput = void
 export type SessionShellOperation<E = never> = (input: SessionShellInput) => Effect.Effect<SessionShellOutput, E>
 
 export type SessionCompactInput = {
@@ -367,11 +338,7 @@ export type SessionGenerateOperation<E = never> = (
   input: SessionGenerateInput,
 ) => Effect.Effect<SessionGenerateOutput, E>
 
-export type SessionInterruptInput = {
-  readonly sessionID: Session.ID
-  readonly resume?: boolean | undefined
-  readonly force?: boolean | undefined
-}
+export type SessionInterruptInput = { readonly sessionID: Session.ID; readonly resume?: boolean | undefined }
 export type SessionInterruptOutput = { readonly interrupted: boolean }
 export type SessionInterruptOperation<E = never> = (
   input: SessionInterruptInput,
@@ -453,10 +420,6 @@ export interface SessionApi<E = never> {
   readonly fork: SessionForkOperation<E>
   readonly switchAgent: SessionSwitchAgentOperation<E>
   readonly switchModel: SessionSwitchModelOperation<E>
-  readonly routeTarget: {
-    readonly list: SessionRouteTargetListOperation<E>
-    readonly set: SessionRouteTargetSetOperation<E>
-  }
   readonly update: SessionUpdateOperation<E>
   readonly move: SessionMoveOperation<E>
   readonly prompt: SessionPromptOperation<E>
@@ -591,18 +554,6 @@ export type ExperimentalSessionStatsOperation<E = never> = (
   input?: ExperimentalSessionStatsInput,
 ) => Effect.Effect<ExperimentalSessionStatsOutput, E>
 
-export type ExperimentalSessionActivityInput = { readonly since: number; readonly until?: number | undefined }
-export type ExperimentalSessionActivityOutput = {
-  readonly tools: ReadonlyArray<{ readonly name: string; readonly count: number }>
-  readonly skills: ReadonlyArray<{ readonly name: string; readonly count: number }>
-  readonly fleetShellCommands: ReadonlyArray<string>
-  readonly sessions: { readonly total: number; readonly roots: number; readonly subs: number }
-  readonly userTurns: number
-}
-export type ExperimentalSessionActivityOperation<E = never> = (
-  input: ExperimentalSessionActivityInput,
-) => Effect.Effect<ExperimentalSessionActivityOutput, E>
-
 export type ExperimentalSessionImportInput = {
   readonly info: Session.Info
   readonly messages: ReadonlyArray<SessionMessage.Info>
@@ -690,10 +641,7 @@ export type ExperimentalSessionLogOutput =
             readonly agent?: Agent.ID | undefined
             readonly model?: Model.Ref | undefined
             readonly metadata?: Session.Metadata | undefined
-            readonly fleetCtxID?: string | undefined
-            readonly subagentPolicy?: Session.SubagentPolicy | undefined
             readonly permissions?: Permission.Ruleset | undefined
-            readonly detached?: true | undefined
             readonly version: string
           }
         }
@@ -780,17 +728,6 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.subagent-policy.updated"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly subagentPolicy: Session.SubagentPolicy }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.viewed"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -807,7 +744,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly time?: number | undefined }
+          readonly data: { readonly sessionID: Session.ID }
         }
       | {
           readonly id: Event.ID
@@ -909,7 +846,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly fleetCtxID?: string | undefined }
+          readonly data: { readonly sessionID: Session.ID }
         }
       | {
           readonly id: Event.ID
@@ -920,7 +857,7 @@ export type ExperimentalSessionLogOutput =
           readonly location?:
             | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
             | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly fleetCtxID?: string | undefined }
+          readonly data: { readonly sessionID: Session.ID }
         }
       | {
           readonly id: Event.ID
@@ -933,13 +870,10 @@ export type ExperimentalSessionLogOutput =
             | undefined
           readonly data: {
             readonly sessionID: Session.ID
-            readonly fleetCtxID?: string | undefined
             readonly error: {
               readonly type: string
               readonly message: string
               readonly status?: number | undefined
-              readonly provider?: string | undefined
-              readonly model?: string | undefined
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
@@ -956,7 +890,6 @@ export type ExperimentalSessionLogOutput =
             | undefined
           readonly data: {
             readonly sessionID: Session.ID
-            readonly fleetCtxID?: string | undefined
             readonly reason: "user" | "shutdown" | "superseded" | "inactivity"
           }
         }
@@ -1102,7 +1035,6 @@ export type ExperimentalSessionLogOutput =
             }
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
-            readonly planNotices?: ReadonlyArray<string> | undefined
           }
         }
       | {
@@ -1121,8 +1053,6 @@ export type ExperimentalSessionLogOutput =
               readonly type: string
               readonly message: string
               readonly status?: number | undefined
-              readonly provider?: string | undefined
-              readonly model?: string | undefined
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
@@ -1220,7 +1150,6 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
-            readonly fleetCtxID?: string | undefined
             readonly name: string
           }
         }
@@ -1237,7 +1166,6 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
-            readonly fleetCtxID?: string | undefined
             readonly text: string
           }
         }
@@ -1254,10 +1182,25 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
-            readonly fleetCtxID?: string | undefined
             readonly input: { readonly [x: string]: unknown }
             readonly executed: boolean
             readonly native?: SessionMessage.Native | undefined
+          }
+        }
+      | {
+          readonly id: Event.ID
+          readonly created: number
+          readonly metadata?: { readonly [x: string]: unknown } | undefined
+          readonly type: "session.tool.durable"
+          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
+          readonly location?:
+            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
+            | undefined
+          readonly data: {
+            readonly sessionID: Session.ID
+            readonly assistantMessageID: SessionMessage.ID
+            readonly id: string
+            readonly data: Schema.Json
           }
         }
       | {
@@ -1273,7 +1216,6 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
-            readonly fleetCtxID?: string | undefined
             readonly content: readonly [
               (
                 | { readonly type: "text"; readonly text: string }
@@ -1312,13 +1254,10 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly id: string
-            readonly fleetCtxID?: string | undefined
             readonly error: {
               readonly type: string
               readonly message: string
               readonly status?: number | undefined
-              readonly provider?: string | undefined
-              readonly model?: string | undefined
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
@@ -1367,8 +1306,6 @@ export type ExperimentalSessionLogOutput =
               readonly type: string
               readonly message: string
               readonly status?: number | undefined
-              readonly provider?: string | undefined
-              readonly model?: string | undefined
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
@@ -1431,8 +1368,6 @@ export type ExperimentalSessionLogOutput =
               readonly type: string
               readonly message: string
               readonly status?: number | undefined
-              readonly provider?: string | undefined
-              readonly model?: string | undefined
               readonly response?: { readonly body: string } | undefined
               readonly retryAfterMs?: number | undefined
             }
@@ -1525,7 +1460,6 @@ export type ExperimentalSessionLogOperation<E = never> = (
 
 export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
-  readonly activity: ExperimentalSessionActivityOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
@@ -1646,69 +1580,6 @@ export interface ExperimentalGenerateApi<E = never> {
   readonly decisions: ExperimentalGenerateDecisionsOperation<E>
 }
 
-export type ServerCompletionsChatInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsChatOutput = unknown
-export type ServerCompletionsChatOperation<E = never> = (
-  input: ServerCompletionsChatInput,
-) => Effect.Effect<ServerCompletionsChatOutput, E>
-
-export type ServerCompletionsResponsesInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsResponsesOutput = unknown
-export type ServerCompletionsResponsesOperation<E = never> = (
-  input: ServerCompletionsResponsesInput,
-) => Effect.Effect<ServerCompletionsResponsesOutput, E>
-
-export type ServerCompletionsEmbeddingsInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsEmbeddingsOutput = unknown
-export type ServerCompletionsEmbeddingsOperation<E = never> = (
-  input: ServerCompletionsEmbeddingsInput,
-) => Effect.Effect<ServerCompletionsEmbeddingsOutput, E>
-
-export type ServerCompletionsTranscriptionsInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsTranscriptionsOutput = unknown
-export type ServerCompletionsTranscriptionsOperation<E = never> = (
-  input: ServerCompletionsTranscriptionsInput,
-) => Effect.Effect<ServerCompletionsTranscriptionsOutput, E>
-
-export type ServerCompletionsMessagesInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsMessagesOutput = unknown
-export type ServerCompletionsMessagesOperation<E = never> = (
-  input: ServerCompletionsMessagesInput,
-) => Effect.Effect<ServerCompletionsMessagesOutput, E>
-
-export type ServerCompletionsSystemoneInput = { readonly payload: { readonly [x: string]: unknown } }
-export type ServerCompletionsSystemoneOutput = unknown
-export type ServerCompletionsSystemoneOperation<E = never> = (
-  input: ServerCompletionsSystemoneInput,
-) => Effect.Effect<ServerCompletionsSystemoneOutput, E>
-
-export type ServerCompletionsModelsOutput = unknown
-export type ServerCompletionsModelsOperation<E = never> = () => Effect.Effect<ServerCompletionsModelsOutput, E>
-
-export type ServerCompletionsModelInput = { readonly id: string }
-export type ServerCompletionsModelOutput = unknown
-export type ServerCompletionsModelOperation<E = never> = (
-  input: ServerCompletionsModelInput,
-) => Effect.Effect<ServerCompletionsModelOutput, E>
-
-export type ServerCompletionsModelRefInput = { readonly provider: string; readonly model: string }
-export type ServerCompletionsModelRefOutput = unknown
-export type ServerCompletionsModelRefOperation<E = never> = (
-  input: ServerCompletionsModelRefInput,
-) => Effect.Effect<ServerCompletionsModelRefOutput, E>
-
-export interface ServerCompletionsApi<E = never> {
-  readonly chat: ServerCompletionsChatOperation<E>
-  readonly responses: ServerCompletionsResponsesOperation<E>
-  readonly embeddings: ServerCompletionsEmbeddingsOperation<E>
-  readonly transcriptions: ServerCompletionsTranscriptionsOperation<E>
-  readonly messages: ServerCompletionsMessagesOperation<E>
-  readonly systemone: ServerCompletionsSystemoneOperation<E>
-  readonly models: ServerCompletionsModelsOperation<E>
-  readonly model: ServerCompletionsModelOperation<E>
-  readonly modelRef: ServerCompletionsModelRefOperation<E>
-}
-
 export type ExperimentalVoiceModelsOutput = {
   readonly models: ReadonlyArray<{
     readonly model: string
@@ -1744,76 +1615,14 @@ export interface ExperimentalVoiceApi<E = never> {
 }
 
 export type ProviderListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
-export type ProviderListOutput = {
-  readonly location: Location.PublicRef
-  readonly data: ReadonlyArray<{
-    readonly id: Provider.ID
-    readonly canonical?: Provider.ID | undefined
-    readonly integrationID?: Integration.ID | undefined
-    readonly instanceOf?: Provider.ID | undefined
-    readonly name: string
-    readonly activation: "auto" | "enabled" | "disabled"
-    readonly package: string
-    readonly compatibility?:
-      | {
-          readonly reasoningField?: Model.ReasoningField | undefined
-          readonly requireReasoning?: boolean | undefined
-          readonly maxTokensField?: Model.MaxTokensField | undefined
-          readonly supportsStore?: boolean | undefined
-          readonly supportsStrictMode?: boolean | undefined
-          readonly zaiToolStream?: boolean | undefined
-          readonly requireFinishReason?: boolean | undefined
-          readonly requireAssistantAfterTool?: boolean | undefined
-          readonly supportsPromptCacheKey?: boolean | undefined
-          readonly streamUsage?: boolean | undefined
-          readonly cacheFormat?: ("anthropic" | "alibaba") | undefined
-          readonly mediaInput?: Model.MediaInput | undefined
-        }
-      | undefined
-    readonly settings?: Provider.Settings | undefined
-    readonly headers?: { readonly [x: string]: string } | undefined
-    readonly body?: { readonly [x: string]: any } | undefined
-    readonly models: ReadonlyArray<Model.Info>
-  }>
-}
+export type ProviderListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Provider.Info> }
 export type ProviderListOperation<E = never> = (input?: ProviderListInput) => Effect.Effect<ProviderListOutput, E>
 
 export type ProviderGetInput = {
   readonly providerID: Provider.ID
   readonly location?: { readonly directory?: string | undefined } | undefined
 }
-export type ProviderGetOutput = {
-  readonly location: Location.PublicRef
-  readonly data: {
-    readonly id: Provider.ID
-    readonly canonical?: Provider.ID | undefined
-    readonly integrationID?: Integration.ID | undefined
-    readonly instanceOf?: Provider.ID | undefined
-    readonly name: string
-    readonly activation: "auto" | "enabled" | "disabled"
-    readonly package: string
-    readonly compatibility?:
-      | {
-          readonly reasoningField?: Model.ReasoningField | undefined
-          readonly requireReasoning?: boolean | undefined
-          readonly maxTokensField?: Model.MaxTokensField | undefined
-          readonly supportsStore?: boolean | undefined
-          readonly supportsStrictMode?: boolean | undefined
-          readonly zaiToolStream?: boolean | undefined
-          readonly requireFinishReason?: boolean | undefined
-          readonly requireAssistantAfterTool?: boolean | undefined
-          readonly supportsPromptCacheKey?: boolean | undefined
-          readonly streamUsage?: boolean | undefined
-          readonly cacheFormat?: ("anthropic" | "alibaba") | undefined
-          readonly mediaInput?: Model.MediaInput | undefined
-        }
-      | undefined
-    readonly settings?: Provider.Settings | undefined
-    readonly headers?: { readonly [x: string]: string } | undefined
-    readonly body?: { readonly [x: string]: any } | undefined
-    readonly models: ReadonlyArray<Model.Info>
-  }
-}
+export type ProviderGetOutput = { readonly location: Location.PublicRef; readonly data: Provider.Info }
 export type ProviderGetOperation<E = never> = (input: ProviderGetInput) => Effect.Effect<ProviderGetOutput, E>
 
 export interface ProviderApi<E = never> {
@@ -2118,305 +1927,6 @@ export interface CredentialApi<E = never> {
   readonly remove: CredentialRemoveOperation<E>
 }
 
-export type ExperimentalCredentialProviderQuotaInput = { readonly providerID: string }
-export type ExperimentalCredentialProviderQuotaOutput = {
-  readonly providerId: string
-  readonly providerName: string
-  readonly ok: boolean
-  readonly configured: boolean
-  readonly usage: {
-    readonly windows: {
-      readonly [x: string]: {
-        readonly usedPercent: number | null
-        readonly remainingPercent: number | null
-        readonly windowSeconds: number | null
-        readonly resetAfterSeconds: number | null
-        readonly resetAt: number | null
-        readonly resetAtFormatted: string | null
-        readonly resetAfterFormatted: string | null
-        readonly valueLabel?: string | undefined
-      }
-    }
-  } | null
-  readonly fetchedAt: number
-  readonly error?: string | undefined
-}
-export type ExperimentalCredentialProviderQuotaOperation<E = never> = (
-  input: ExperimentalCredentialProviderQuotaInput,
-) => Effect.Effect<ExperimentalCredentialProviderQuotaOutput, E>
-
-export interface ExperimentalCredentialApi<E = never> {
-  readonly providerQuota: ExperimentalCredentialProviderQuotaOperation<E>
-}
-
-export type RouteOverrideListOutput = ReadonlyArray<{
-  readonly id: string
-  readonly action: "avoid" | "prefer" | "allow-over-budget"
-  readonly providers: ReadonlyArray<string>
-  readonly models: ReadonlyArray<string>
-  readonly routes: ReadonlyArray<string>
-  readonly fixed: boolean
-  readonly factor?: number | undefined
-  readonly weight?: number | undefined
-  readonly schedule?:
-    | {
-        readonly daysOfWeek?: ReadonlyArray<number> | undefined
-        readonly daysOfMonth?: ReadonlyArray<number> | undefined
-        readonly start?: string | undefined
-        readonly end?: string | undefined
-        readonly timezone?: string | undefined
-        readonly dates?: ReadonlyArray<string> | undefined
-        readonly excludeDates?: ReadonlyArray<string> | undefined
-        readonly excludeWindows?: ReadonlyArray<string> | undefined
-        readonly from?: number | undefined
-        readonly until?: number | undefined
-      }
-    | undefined
-  readonly until?: number | undefined
-  readonly text: string
-  readonly source: "user" | "interpreter"
-  readonly createdAt: number
-  readonly summary?: string | undefined
-  readonly origin?: { readonly key: string; readonly option: string } | undefined
-}>
-export type RouteOverrideListOperation<E = never> = () => Effect.Effect<RouteOverrideListOutput, E>
-
-export type RouteOverrideAddInput = {
-  readonly id: string
-  readonly action: "avoid" | "prefer" | "allow-over-budget"
-  readonly providers: ReadonlyArray<string>
-  readonly models: ReadonlyArray<string>
-  readonly routes: ReadonlyArray<string>
-  readonly fixed: boolean
-  readonly factor?: number | undefined
-  readonly weight?: number | undefined
-  readonly schedule?:
-    | {
-        readonly daysOfWeek?: ReadonlyArray<number> | undefined
-        readonly daysOfMonth?: ReadonlyArray<number> | undefined
-        readonly start?: string | undefined
-        readonly end?: string | undefined
-        readonly timezone?: string | undefined
-        readonly dates?: ReadonlyArray<string> | undefined
-        readonly excludeDates?: ReadonlyArray<string> | undefined
-        readonly excludeWindows?: ReadonlyArray<string> | undefined
-        readonly from?: number | undefined
-        readonly until?: number | undefined
-      }
-    | undefined
-  readonly until?: number | undefined
-  readonly text: string
-  readonly source: "user" | "interpreter"
-  readonly createdAt: number
-  readonly summary?: string | undefined
-  readonly origin?: { readonly key: string; readonly option: string } | undefined
-}
-export type RouteOverrideAddOutput = ReadonlyArray<{
-  readonly id: string
-  readonly action: "avoid" | "prefer" | "allow-over-budget"
-  readonly providers: ReadonlyArray<string>
-  readonly models: ReadonlyArray<string>
-  readonly routes: ReadonlyArray<string>
-  readonly fixed: boolean
-  readonly factor?: number | undefined
-  readonly weight?: number | undefined
-  readonly schedule?:
-    | {
-        readonly daysOfWeek?: ReadonlyArray<number> | undefined
-        readonly daysOfMonth?: ReadonlyArray<number> | undefined
-        readonly start?: string | undefined
-        readonly end?: string | undefined
-        readonly timezone?: string | undefined
-        readonly dates?: ReadonlyArray<string> | undefined
-        readonly excludeDates?: ReadonlyArray<string> | undefined
-        readonly excludeWindows?: ReadonlyArray<string> | undefined
-        readonly from?: number | undefined
-        readonly until?: number | undefined
-      }
-    | undefined
-  readonly until?: number | undefined
-  readonly text: string
-  readonly source: "user" | "interpreter"
-  readonly createdAt: number
-  readonly summary?: string | undefined
-  readonly origin?: { readonly key: string; readonly option: string } | undefined
-}>
-export type RouteOverrideAddOperation<E = never> = (
-  input: RouteOverrideAddInput,
-) => Effect.Effect<RouteOverrideAddOutput, E>
-
-export type RouteOverrideRemoveInput = { readonly overrideID: string }
-export type RouteOverrideRemoveOutput = void
-export type RouteOverrideRemoveOperation<E = never> = (
-  input: RouteOverrideRemoveInput,
-) => Effect.Effect<RouteOverrideRemoveOutput, E>
-
-export type RouteAttemptListInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly provider?: string | undefined
-  readonly model?: string | undefined
-  readonly session?: string | undefined
-  readonly route?: string | undefined
-  readonly limit?: number | undefined
-  readonly cursor?: string | undefined
-}
-export type RouteAttemptListOutput = {
-  readonly data: ReadonlyArray<{
-    readonly id: number
-    readonly timeStarted: number
-    readonly timeEnded: number
-    readonly sessionID?: string | undefined
-    readonly routeID: string
-    readonly providerID: string
-    readonly modelID: string
-    readonly variant?: string | undefined
-    readonly outcome: string
-    readonly errorTag?: string | undefined
-    readonly errorCode?: string | undefined
-    readonly errorStatus?: number | undefined
-    readonly errorMessage?: string | undefined
-    readonly retryable?: boolean | undefined
-    readonly outputStarted: boolean
-    readonly hedged?: boolean | undefined
-    readonly firstTokenMs?: number | undefined
-    readonly responseMs?: number | undefined
-    readonly tokensPerSecond?: number | undefined
-    readonly tokensInput?: number | undefined
-    readonly tokensOutput?: number | undefined
-    readonly tokensReasoning?: number | undefined
-    readonly tokensCacheRead?: number | undefined
-    readonly tokensCacheWrite?: number | undefined
-    readonly costUsd?: number | undefined
-    readonly cacheSavingsUsd?: number | undefined
-  }>
-  readonly cursor: { readonly next?: string | undefined }
-}
-export type RouteAttemptListOperation<E = never> = (
-  input?: RouteAttemptListInput,
-) => Effect.Effect<RouteAttemptListOutput, E>
-
-export type RouteAttemptStatsInput = { readonly since?: number | undefined; readonly until?: number | undefined }
-export type RouteAttemptStatsOutput = {
-  readonly targets: ReadonlyArray<{
-    readonly providerID: string
-    readonly modelID: string
-    readonly attempts: number
-    readonly avgFirstTokenMs: number | null
-    readonly avgTokensPerSecond: number | null
-    readonly successes: number
-    readonly failures: number
-    readonly policyRejections: number
-    readonly timeouts: number
-    readonly tokensInput: number
-    readonly tokensOutput: number
-    readonly tokensReasoning: number
-    readonly tokensCacheRead: number
-    readonly tokensCacheWrite: number
-    readonly costUsd: number
-    readonly cacheSavingsUsd: number
-    readonly sessions: number
-    readonly first: number | null
-    readonly last: number | null
-    readonly lastSuccess: number | null
-    readonly lastFailure: number | null
-  }>
-  readonly hedges: ReadonlyArray<{
-    readonly providerID: string
-    readonly modelID: string
-    readonly hedges: number
-    readonly wins: number
-  }>
-  readonly errors: ReadonlyArray<{
-    readonly providerID: string
-    readonly modelID: string
-    readonly tag: string | null
-    readonly code: string | null
-    readonly status: number | null
-    readonly count: number
-    readonly lastTime: number
-    readonly lastMessage: string | null
-  }>
-  readonly coverage: {
-    readonly attempts: number
-    readonly providers: number
-    readonly models: number
-    readonly sessions: number
-    readonly routes: number
-    readonly first: number | null
-    readonly last: number | null
-  }
-}
-export type RouteAttemptStatsOperation<E = never> = (
-  input?: RouteAttemptStatsInput,
-) => Effect.Effect<RouteAttemptStatsOutput, E>
-
-export type RouteAttemptRollupInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly bucket?: "none" | "day" | "hour" | "hourOfDay" | "dayOfWeek" | undefined
-  readonly group?: string | undefined
-  readonly clock?: "local" | "utc" | undefined
-}
-export type RouteAttemptRollupOutput = ReadonlyArray<{
-  readonly bucket: string | number | null
-  readonly providerID?: string | undefined
-  readonly modelID?: string | undefined
-  readonly variant?: string | null | undefined
-  readonly credentialKey?: string | null | undefined
-  readonly attempts: number
-  readonly successes: number
-  readonly tokensInput: number
-  readonly tokensOutput: number
-  readonly tokensReasoning: number
-  readonly tokensCacheRead: number
-  readonly tokensCacheWrite: number
-  readonly tokensCombined: number
-  readonly costUsd: number
-  readonly costRows: number
-  readonly credentialRows: number
-  readonly first: number | null
-  readonly last: number | null
-}>
-export type RouteAttemptRollupOperation<E = never> = (
-  input?: RouteAttemptRollupInput,
-) => Effect.Effect<RouteAttemptRollupOutput, E>
-
-export type RouteDecisionListInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly route?: string | undefined
-  readonly limit?: number | undefined
-}
-export type RouteDecisionListOutput = ReadonlyArray<{
-  readonly id: number
-  readonly time: number
-  readonly sessionID?: string | undefined
-  readonly routeID: string
-  readonly selection: string
-  readonly candidates: ReadonlyArray<string>
-  readonly chosen?: string | undefined
-  readonly reason: string
-  readonly detail?: unknown | undefined
-}>
-export type RouteDecisionListOperation<E = never> = (
-  input?: RouteDecisionListInput,
-) => Effect.Effect<RouteDecisionListOutput, E>
-
-export interface RouteApi<E = never> {
-  readonly override: {
-    readonly list: RouteOverrideListOperation<E>
-    readonly add: RouteOverrideAddOperation<E>
-    readonly remove: RouteOverrideRemoveOperation<E>
-  }
-  readonly attempt: {
-    readonly list: RouteAttemptListOperation<E>
-    readonly stats: RouteAttemptStatsOperation<E>
-    readonly rollup: RouteAttemptRollupOperation<E>
-  }
-  readonly decision: { readonly list: RouteDecisionListOperation<E> }
-}
-
 export type ProjectListInput = { readonly archived?: boolean | undefined }
 export type ProjectListOutput = ReadonlyArray<Project.Info>
 export type ProjectListOperation<E = never> = (input?: ProjectListInput) => Effect.Effect<ProjectListOutput, E>
@@ -2525,8 +2035,6 @@ export interface PermissionApi<E = never> {
 export type FileListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path?: string | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
 }
 export type FileListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<FileSystem.Entry> }
 export type FileListOperation<E = never> = (input?: FileListInput) => Effect.Effect<FileListOutput, E>
@@ -2621,7 +2129,6 @@ export type EventSubscribeInput = {
         | "session.renamed"
         | "session.metadata.updated"
         | "session.permissions"
-        | "session.subagent-policy.updated"
         | "session.viewed"
         | "session.archived"
         | "session.unarchived"
@@ -2656,6 +2163,7 @@ export type EventSubscribeInput = {
         | "session.tool.input.delta"
         | "session.tool.input.ended"
         | "session.tool.called"
+        | "session.tool.durable"
         | "session.tool.progress"
         | "session.tool.success"
         | "session.tool.failed"
@@ -2668,7 +2176,6 @@ export type EventSubscribeInput = {
         | "session.revert.cleared"
         | "session.revert.committed"
         | "filesystem.changed"
-        | "filesystem.watcher-degraded"
         | "reference.updated"
         | "permission.asked"
         | "permission.replied"
@@ -2694,7 +2201,6 @@ export type EventSubscribeInput = {
         | "form.replied"
         | "form.cancelled"
         | "websearch.updated"
-        | "messaging.message.created"
         | "experimental.push.updated"
         | "artifact.updated"
         | "session.status"
@@ -2712,7 +2218,6 @@ export type EventSubscribeInput = {
         | `${"rpc."}${string}`
       >
     | undefined
-  readonly "last-event-id"?: string | undefined
 }
 export type EventSubscribeOutput = OpenCodeEvent
 export type EventSubscribeOperation<E = never> = (input?: EventSubscribeInput) => Stream.Stream<EventSubscribeOutput, E>
@@ -3044,6 +2549,12 @@ export type ExperimentalAutomationResumeOperation<E = never> = (
   input: ExperimentalAutomationResumeInput,
 ) => Effect.Effect<ExperimentalAutomationResumeOutput, E>
 
+export type ExperimentalAutomationRunInput = { readonly automationID: Automation.ID }
+export type ExperimentalAutomationRunOutput = Automation.Info
+export type ExperimentalAutomationRunOperation<E = never> = (
+  input: ExperimentalAutomationRunInput,
+) => Effect.Effect<ExperimentalAutomationRunOutput, E>
+
 export type ExperimentalAutomationDeleteInput = { readonly automationID: Automation.ID }
 export type ExperimentalAutomationDeleteOutput = void
 export type ExperimentalAutomationDeleteOperation<E = never> = (
@@ -3144,6 +2655,7 @@ export type ExperimentalMachineListOutput = ReadonlyArray<{
         readonly type: "online"
         readonly os: string
         readonly arch: string
+        readonly version?: string
         readonly connection?:
           | { readonly type: "websocket" }
           | { readonly type: "iroh"; readonly route?: { readonly path: "direct" | "relayed"; readonly rtt: number } }
@@ -3178,25 +2690,21 @@ export type ExperimentalMachineRemoveOperation<E = never> = (
   input: ExperimentalMachineRemoveInput,
 ) => Effect.Effect<ExperimentalMachineRemoveOutput, E>
 
-export type ExperimentalRouteAttributionInput = { readonly session: string }
-export type ExperimentalRouteAttributionOutput = ReadonlyArray<{
-  readonly messageID: string
-  readonly providerID: string
-  readonly modelID: string
-  readonly variant: string | null
-  readonly routeID: string | null
-  readonly selection: { readonly mode: string; readonly reason: string } | null
-  readonly failover: {
-    readonly providerID: string
-    readonly modelID: string
-    readonly variant: string | null
-    readonly errorTag: string | null
-    readonly errorMessage: string | null
-  } | null
-}>
-export type ExperimentalRouteAttributionOperation<E = never> = (
-  input: ExperimentalRouteAttributionInput,
-) => Effect.Effect<ExperimentalRouteAttributionOutput, E>
+export type ExperimentalMachineUpdateInput = {
+  readonly name: string
+  readonly version?: string | undefined
+  readonly mode?: ("drain" | "force") | undefined
+}
+export type ExperimentalMachineUpdateOutput = {
+  readonly machine: string
+  readonly version: string
+  readonly state: "downloading" | "draining" | "restarting" | "up-to-date"
+  readonly runningProcesses?: number
+  readonly activeForwards?: number
+}
+export type ExperimentalMachineUpdateOperation<E = never> = (
+  input: ExperimentalMachineUpdateInput,
+) => Effect.Effect<ExperimentalMachineUpdateOutput, E>
 
 export type ExperimentalPushGetOutput = Push.Info
 export type ExperimentalPushGetOperation<E = never> = () => Effect.Effect<ExperimentalPushGetOutput, E>
@@ -3359,6 +2867,7 @@ export interface ExperimentalApi<E = never> {
     readonly get: ExperimentalAutomationGetOperation<E>
     readonly pause: ExperimentalAutomationPauseOperation<E>
     readonly resume: ExperimentalAutomationResumeOperation<E>
+    readonly run: ExperimentalAutomationRunOperation<E>
     readonly delete: ExperimentalAutomationDeleteOperation<E>
   }
   readonly artifacts: {
@@ -3374,8 +2883,8 @@ export interface ExperimentalApi<E = never> {
     readonly list: ExperimentalMachineListOperation<E>
     readonly add: ExperimentalMachineAddOperation<E>
     readonly remove: ExperimentalMachineRemoveOperation<E>
+    readonly update: ExperimentalMachineUpdateOperation<E>
   }
-  readonly route: { readonly attribution: ExperimentalRouteAttributionOperation<E> }
   readonly push: {
     readonly get: ExperimentalPushGetOperation<E>
     readonly device: {
@@ -3501,230 +3010,6 @@ export interface WorktreeApi<E = never> {
   readonly refresh: WorktreeRefreshOperation<E>
 }
 
-export type MessagingSendInput = {
-  readonly as?: string | undefined
-  readonly topic?: string | undefined
-  readonly to?: string | undefined
-  readonly text: string
-  readonly type?: string | undefined
-  readonly meta?: { readonly [x: string]: Schema.Json } | undefined
-  readonly reply?: number | undefined
-  readonly force?: boolean | undefined
-  readonly deliver?: Messaging.Delivery | undefined
-}
-export type MessagingSendOutput = Messaging.SendResult
-export type MessagingSendOperation<E = never> = (input: MessagingSendInput) => Effect.Effect<MessagingSendOutput, E>
-
-export type MessagingUserInput = {
-  readonly as: string
-  readonly text: string
-  readonly title?: string | undefined
-  readonly root?: "hidden" | "visible" | "wake" | undefined
-}
-export type MessagingUserOutput = Messaging.SendResult
-export type MessagingUserOperation<E = never> = (input: MessagingUserInput) => Effect.Effect<MessagingUserOutput, E>
-
-export type MessagingQueryInput = {
-  readonly as?: string | undefined
-  readonly topics?: ReadonlyArray<string> | undefined
-  readonly query?: string | undefined
-  readonly match?: Messaging.MatchMode | undefined
-  readonly from?: ReadonlyArray<string> | undefined
-  readonly types?: ReadonlyArray<string> | undefined
-  readonly kinds?: ReadonlyArray<string> | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly after?: number | undefined
-  readonly before?: number | undefined
-  readonly hidden?: Messaging.HiddenMode | undefined
-  readonly hiddenBy?: ReadonlyArray<string> | undefined
-  readonly hiddenFrom?: ReadonlyArray<string> | undefined
-  readonly hiddenSince?: string | undefined
-  readonly hiddenUntil?: string | undefined
-  readonly unread?: boolean | undefined
-  readonly inbox?: boolean | undefined
-  readonly limit?: number | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly markRead?: boolean | undefined
-  readonly wait?: number | undefined
-}
-export type MessagingQueryOutput = Messaging.QueryResult
-export type MessagingQueryOperation<E = never> = (input?: MessagingQueryInput) => Effect.Effect<MessagingQueryOutput, E>
-
-export type MessagingInspectInput = { readonly as?: string | undefined; readonly topic: string; readonly seq: number }
-export type MessagingInspectOutput = Messaging.Message
-export type MessagingInspectOperation<E = never> = (
-  input: MessagingInspectInput,
-) => Effect.Effect<MessagingInspectOutput, E>
-
-export type MessagingVisibilityInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly action: "hide" | "restore"
-  readonly seqs?: ReadonlyArray<number> | undefined
-  readonly for?: ReadonlyArray<string> | undefined
-  readonly reason?: string | undefined
-}
-export type MessagingVisibilityOutput = Messaging.VisibilityResult
-export type MessagingVisibilityOperation<E = never> = (
-  input: MessagingVisibilityInput,
-) => Effect.Effect<MessagingVisibilityOutput, E>
-
-export type MessagingSettingsInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly mode?: Messaging.WriteMode | undefined
-  readonly writers?: ReadonlyArray<Messaging.Writer> | undefined
-  readonly description?: string | undefined
-}
-export type MessagingSettingsOutput = Messaging.Topic
-export type MessagingSettingsOperation<E = never> = (
-  input: MessagingSettingsInput,
-) => Effect.Effect<MessagingSettingsOutput, E>
-
-export type MessagingSubscribeInput = {
-  readonly as: string
-  readonly topic: string
-  readonly delivery?: Messaging.Delivery | undefined
-  readonly remove?: boolean | undefined
-}
-export type MessagingSubscribeOutput = Messaging.Topic
-export type MessagingSubscribeOperation<E = never> = (
-  input: MessagingSubscribeInput,
-) => Effect.Effect<MessagingSubscribeOutput, E>
-
-export type MessagingTopicInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly expand?: number | undefined
-}
-export type MessagingTopicOutput = Messaging.Topic
-export type MessagingTopicOperation<E = never> = (input: MessagingTopicInput) => Effect.Effect<MessagingTopicOutput, E>
-
-export type MessagingTopicsInput = {
-  readonly as?: string | undefined
-  readonly topics?: ReadonlyArray<string> | undefined
-  readonly sessions?: ReadonlyArray<string> | undefined
-  readonly role?: "any" | "reader" | "writer" | "subscriber" | undefined
-  readonly kinds?: ReadonlyArray<string> | undefined
-  readonly search?: string | undefined
-  readonly standard?: boolean | undefined
-  readonly sort?: "created" | "last" | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly expand?: number | undefined
-}
-export type MessagingTopicsOutput = Messaging.TopicList
-export type MessagingTopicsOperation<E = never> = (
-  input?: MessagingTopicsInput,
-) => Effect.Effect<MessagingTopicsOutput, E>
-
-export type MessagingChainInput = {
-  readonly session: string
-  readonly depth?: "self" | "parent" | "all" | undefined
-  readonly detail?: "brief" | "full" | undefined
-  readonly expand?: number | undefined
-}
-export type MessagingChainOutput = Messaging.Chain
-export type MessagingChainOperation<E = never> = (input: MessagingChainInput) => Effect.Effect<MessagingChainOutput, E>
-
-export type MessagingSessionsInput = {
-  readonly as?: string | undefined
-  readonly ids?: ReadonlyArray<string> | undefined
-  readonly parent?: string | undefined
-  readonly ancestor?: string | undefined
-  readonly project?: string | undefined
-  readonly directory?: string | undefined
-  readonly agent?: string | undefined
-  readonly search?: string | undefined
-  readonly active?: boolean | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly sort?: "created" | "updated" | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly detail?: "brief" | "full" | undefined
-  readonly expand?: number | undefined
-}
-export type MessagingSessionsOutput = Messaging.SessionList
-export type MessagingSessionsOperation<E = never> = (
-  input?: MessagingSessionsInput,
-) => Effect.Effect<MessagingSessionsOutput, E>
-
-export type MessagingLogInput = {
-  readonly as?: string | undefined
-  readonly sessions: ReadonlyArray<string>
-  readonly op?: "head" | "tail" | "grep" | "search" | "pull" | undefined
-  readonly include?: ReadonlyArray<Messaging.LogPart> | undefined
-  readonly query?: string | undefined
-  readonly match?: Messaging.MatchMode | undefined
-  readonly context?: number | undefined
-  readonly scope?: "all" | "context" | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly chars?: number | undefined
-}
-export type MessagingLogOutput = Messaging.Log
-export type MessagingLogOperation<E = never> = (input: MessagingLogInput) => Effect.Effect<MessagingLogOutput, E>
-
-export type MessagingVarsInput = {
-  readonly as?: string | undefined
-  readonly values?: boolean | undefined
-  readonly render?: string | undefined
-}
-export type MessagingVarsOutput = Messaging.Vars
-export type MessagingVarsOperation<E = never> = (input?: MessagingVarsInput) => Effect.Effect<MessagingVarsOutput, E>
-
-export type MessagingSetVarInput = {
-  readonly as?: string | undefined
-  readonly scope?: string | undefined
-  readonly name: string
-  readonly value?: string | undefined
-}
-export type MessagingSetVarOutput = void
-export type MessagingSetVarOperation<E = never> = (
-  input: MessagingSetVarInput,
-) => Effect.Effect<MessagingSetVarOutput, E>
-
-export type MessagingModelStatusOutput = Messaging.ModelStatus
-export type MessagingModelStatusOperation<E = never> = () => Effect.Effect<MessagingModelStatusOutput, E>
-
-export type MessagingModelConfigureInput = {
-  readonly tier?: string | undefined
-  readonly url?: string | undefined
-  readonly path?: string | undefined
-  readonly start?: boolean | undefined
-}
-export type MessagingModelConfigureOutput = Messaging.ModelStatus
-export type MessagingModelConfigureOperation<E = never> = (
-  input?: MessagingModelConfigureInput,
-) => Effect.Effect<MessagingModelConfigureOutput, E>
-
-export interface MessagingApi<E = never> {
-  readonly send: MessagingSendOperation<E>
-  readonly user: MessagingUserOperation<E>
-  readonly query: MessagingQueryOperation<E>
-  readonly inspect: MessagingInspectOperation<E>
-  readonly visibility: MessagingVisibilityOperation<E>
-  readonly settings: MessagingSettingsOperation<E>
-  readonly subscribe: MessagingSubscribeOperation<E>
-  readonly topic: MessagingTopicOperation<E>
-  readonly topics: MessagingTopicsOperation<E>
-  readonly chain: MessagingChainOperation<E>
-  readonly sessions: MessagingSessionsOperation<E>
-  readonly log: MessagingLogOperation<E>
-  readonly vars: MessagingVarsOperation<E>
-  readonly setVar: MessagingSetVarOperation<E>
-  readonly model: {
-    readonly status: MessagingModelStatusOperation<E>
-    readonly configure: MessagingModelConfigureOperation<E>
-  }
-}
-
 export type VcsInitInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly provider?: string | undefined
@@ -3740,10 +3025,7 @@ export type VcsBaseInput = { readonly location?: { readonly directory?: string |
 export type VcsBaseOutput = { readonly location: Location.PublicRef; readonly data: Vcs.Base | null }
 export type VcsBaseOperation<E = never> = (input?: VcsBaseInput) => Effect.Effect<VcsBaseOutput, E>
 
-export type VcsStatusInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly limit?: number | undefined
-}
+export type VcsStatusInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type VcsStatusOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Vcs.FileStatus> }
 export type VcsStatusOperation<E = never> = (input?: VcsStatusInput) => Effect.Effect<VcsStatusOutput, E>
 
@@ -3893,7 +3175,7 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly providers?: { readonly [x: string]: Config.ProviderPatch | null } | undefined
+  readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
@@ -4147,7 +3429,6 @@ export interface AppApi<E = never> {
     readonly voice: ExperimentalVoiceApi<E>
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
-    readonly credential: ExperimentalCredentialApi<E>
     readonly file: ExperimentalFileApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
@@ -4156,12 +3437,10 @@ export interface AppApi<E = never> {
   }
   readonly message: MessageApi<E>
   readonly model: ModelApi<E>
-  readonly "server.completions": ServerCompletionsApi<E>
   readonly provider: ProviderApi<E>
   readonly integration: IntegrationApi<E>
   readonly mcp: McpApi<E>
   readonly credential: CredentialApi<E>
-  readonly route: RouteApi<E>
   readonly project: ProjectApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
@@ -4174,7 +3453,6 @@ export interface AppApi<E = never> {
   readonly shell: ShellApi<E>
   readonly reference: ReferenceApi<E>
   readonly worktree: WorktreeApi<E>
-  readonly messaging: MessagingApi<E>
   readonly vcs: VcsApi<E>
   readonly debug: DebugApi<E>
   readonly websearch: WebsearchApi<E>

@@ -25,6 +25,7 @@ import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Messaging } from "@opencode/core/messaging"
 import { MessagingEmbedding } from "@opencode/core/messaging/embedding"
@@ -147,6 +148,7 @@ export const makePluginTestLayer = (
       Integration.node,
       Job.node,
       KV.node,
+      Machines.node,
       Mcp.node,
       Messaging.node,
       MessagingEmbedding.node,

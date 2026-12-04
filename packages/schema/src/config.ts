@@ -167,6 +167,11 @@ export interface ProviderPatch extends Schema.Schema.Type<typeof ProviderPatch> 
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
   providers: Schema.Record(Schema.String, Schema.NullOr(ProviderPatch)).pipe(optional),
+  agents: Schema.Struct({
+    title: Schema.Struct({
+      model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+    }).pipe(optional),
+  }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

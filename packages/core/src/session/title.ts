@@ -2,6 +2,7 @@ export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { AI, AIError, isContextOverflow, Message, SystemPart } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -128,7 +129,7 @@ export const layer = Layer.effect(
         releaseProbeClaim(input.model)
         return prepared.event.result
       }
-      const metadataKey = prepared.request.model.route.providerMetadataKey ?? prepared.request.model.provider
+      const metadataKey = Api.record(prepared.request.model.api).metadataKey ?? prepared.request.model.provider
       // The attempt clock starts when the request is ready to send, so preparation time
       // (plugin hooks) never lands in the health samples (#1486), mirroring the runner.
       const startedAt = Date.now()

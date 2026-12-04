@@ -62,6 +62,7 @@ import { Ripgrep } from "../ripgrep.js"
 import { Messaging } from "../messaging.js"
 import { MessagingEmbedding } from "../messaging/embedding.js"
 import { MessagingVars } from "../messaging/vars.js"
+import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
@@ -185,6 +186,7 @@ const nodes = [
   Reference.node,
   WebSearch.node,
   Ripgrep.node,
+  RipgrepBinary.node,
   Automation.node,
   Session.node,
   SessionCompaction.node,

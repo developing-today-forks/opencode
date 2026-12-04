@@ -53,14 +53,15 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
                 agent: ctx.payload.agent,
               })
               .pipe(
-                Effect.catchTags({
-                  "Session.NotFoundError": missingSession,
-                  "Permission.ConflictError": (error) =>
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag(
+                  "Permission.AlreadyExistsError",
+                  (error) =>
                     new ConflictError({
                       resource: error.requestID,
-                      message: `Duplicate pending permission ID: ${error.requestID}`,
+                      message: `Permission request already pending: ${error.requestID}`,
                     }),
-                }),
+                ),
               ),
           }
         }),

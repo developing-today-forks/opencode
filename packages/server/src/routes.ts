@@ -194,7 +194,6 @@ function makeRoutes(
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
     MessagingEmbedding.node.replace(MessagingEmbedding.configured({ autostart: options.embedding?.autostart })),
-    PushList.node.replace(PushList.configured(options.experimental?.push)),
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),

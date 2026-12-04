@@ -3,6 +3,7 @@ export * as Config from "./config.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
+import { isRecord } from "@opencode/util/record"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
@@ -613,27 +614,26 @@ export const layer = (options?: Options) =>
       const writePatch = Effect.fnUntraced(function* (filepath: string, patch: Patch) {
         const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
         const updated = yield* Effect.try({
-          try: () => {
-            const formattingOptions = { tabSize: 2, insertSpaces: true }
-            let result = text
-            if (patch.shell !== undefined)
-              result = applyEdits(result, modify(result, ["shell"], patch.shell ?? undefined, { formattingOptions }))
+          try: () =>
             // Provider definitions persist as plain config data. API keys are
             // never part of a patch: they live in the credential store under
             // the provider's own integration ID.
-            for (const [providerID, provider] of Object.entries(patch.providers ?? {}))
-              result = applyEdits(
-                result,
-                modify(result, ["providers", providerID], provider ?? undefined, { formattingOptions }),
-              )
-            return result
-          },
+            Object.entries(patch.providers ?? {}).reduce(
+              (result, [providerID, provider]) =>
+                editConfigJson(result, ["providers", providerID], provider ?? undefined),
+              applyPatch(text, patch),
+            ),
           catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
         })
         // Atomic replace via the shared #1345 contract: a crash mid-write never
         // leaves the user config truncated, a symlinked config keeps its link
         // and its mode, and a fresh file is created at 0o600 (#998).
         yield* fs.writeAtomic(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
+        // Reload before returning so the caller observes its own update.
+        yield* reload().pipe(
+          Effect.provide(context),
+          Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause })),
+        )
       })
 
       const update = Effect.fn("Config.update")(
@@ -641,17 +641,12 @@ export const layer = (options?: Options) =>
           // When an explicit config file is configured (OPENCODE_CONFIG), it is
           // the runtime-writable layer: patches land there, so the global config
           // file can stay a deliberate, tracked default (developing-today/code#4544).
-          if (initial.explicit) {
-            yield* writePatch(initial.explicit, patch)
-            yield* requestReload
-            return
-          }
+          if (initial.explicit) return yield* writePatch(initial.explicit, patch)
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
           yield* writePatch(filepath, patch)
-          yield* requestReload
         },
         (effect) => updateLock.withPermit(effect),
       )
@@ -718,3 +713,44 @@ export function configured(options?: Options) {
 }
 
 export const node = configured()
+
+function applyPatch(text: string, patch: Patch) {
+  const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
+  if (patch.agents?.title?.model === undefined) return withShell
+  return applyTitleModelPatch(withShell, patch.agents.title.model)
+}
+
+function applyTitleModelPatch(text: string, model: string | null) {
+  if (model !== null) return editConfigJson(text, ["agents", "title", "model"], model)
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  if (!isRecord(parsed)) return text
+  const nativeTitle = isRecord(parsed.agents) && isRecord(parsed.agents.title) ? parsed.agents.title : undefined
+  const withoutModel =
+    nativeTitle && "model" in nativeTitle ? editConfigJson(text, ["agents", "title", "model"], undefined) : text
+  // Keep an explicit empty native `agents.title` when legacy V1 keys exist so ConfigNormalize clears
+  // the title model without deleting `small_model` or `agent.title.model` for V1 installs.
+  if (hasLegacyTitleModel(parsed))
+    return nativeTitle ? withoutModel : editConfigJson(withoutModel, ["agents", "title"], {})
+  return nativeTitle ? pruneEmptyObjectPath(withoutModel, ["agents", "title"]) : withoutModel
+}
+
+function hasLegacyTitleModel(parsed: Record<string, unknown>) {
+  if (typeof parsed.small_model === "string") return true
+  return isRecord(parsed.agent) && isRecord(parsed.agent.title) && parsed.agent.title.model !== undefined
+}
+
+function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  if (!isRecord(parsed)) return text
+  const root = parsed[rootKey]
+  if (!isRecord(root)) return text
+  const child = root[childKey]
+  const emptyChild = isRecord(child) && Object.keys(child).length === 0
+  const withoutChild = emptyChild ? editConfigJson(text, [rootKey, childKey], undefined) : text
+  const remaining = Object.keys(root).filter((key) => key !== childKey || !emptyChild)
+  return remaining.length === 0 ? editConfigJson(withoutChild, [rootKey], undefined) : withoutChild
+}
+
+function editConfigJson(text: string, jsonPath: string[], value: unknown) {
+  return applyEdits(text, modify(text, jsonPath, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }))
+}

@@ -77,19 +77,6 @@ export const isContextOverflowMessage = (message: string) =>
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
-/** Whether a failure is an `AIError` the provider rejected because the request exceeds the model's context window. */
-export const isContextOverflow = (error: unknown) =>
-  error instanceof AIError &&
-  error.reason._tag === "InvalidRequest" &&
-  error.reason.classification === "context-overflow"
-
-/**
- * Whether a failure is an `AIError` that may succeed when sent again: rate limits, provider-side failures, transport
- * failures that did not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to
- * repeat.
- */
-export const isRetryable = (error: unknown) => error instanceof AIError && error.isRetryable
-
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
   "insufficient_quota",
@@ -143,6 +130,8 @@ const CONTENT_POLICY_CODES = new Set([
   "blocklist",
   "image_safety",
   "content_blocked",
+  // NewAPI-based proxies report their word filter as HTTP 500 with this `error.code`.
+  "sensitive_words_detected",
 ])
 // OpenCode Zen replaces upstream codes outside its allow-list but keeps the original
 // as a `[code]` label at the start of the rewritten message.

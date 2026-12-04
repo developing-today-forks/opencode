@@ -9,7 +9,8 @@ import { FileAccess } from "../../file-access.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
-import { Environments } from "../../environment/environments.js"
+import { Environments } from "../../environments.js"
+import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
@@ -101,6 +102,14 @@ const layer = Layer.effect(
     const pty = yield* PersistentPty.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
+
+    // Completes an assistant whose step never published a terminal, so its row cannot stay open.
+    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
+      bus.publish(SessionEvent.Step.Failed, {
+        sessionID,
+        assistantMessageID,
+        error: { type: "aborted", message: "Step interrupted" },
+      })
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
@@ -261,7 +270,13 @@ const layer = Layer.effect(
         if (next._tag !== "Ready") return next
         // Promoted input starts a new response; only a tool-driven step continuation keeps the link.
         if (next.promoted > 0) stepContinuation = undefined
-        const completed: StepResult = yield* runStep(next.context, step, input.interruption, stepContinuation)
+        const completed: StepResult = yield* runStep(
+          next.context,
+          step,
+          input.interruption,
+          input.stopReason,
+          stepContinuation,
+        )
         continuing = completed.needsContinuation
         stepContinuation = completed.continuation
         step++
@@ -284,6 +299,7 @@ const layer = Layer.effect(
       first: SessionContext.Loaded,
       step: number,
       interruption: DrainInput["interruption"],
+      stopReason: DrainInput["stopReason"],
       continuation?: SessionStep.ContinuationLink,
     ) {
       const sessionID = first.session.id
@@ -455,6 +471,7 @@ const layer = Layer.effect(
           steps.attempt({
             isLocationClosed: lifecycle.isClosed,
             interruption,
+            stopReason,
             handoffPrepared: pty.handoffPrepared,
             sessionID,
             assistantMessageID,
@@ -500,11 +517,19 @@ const layer = Layer.effect(
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
-            yield* retry.wait({
-              decision: outcome.decision,
-              error: outcome.error,
-              assistantMessageID,
-            })
+            yield* retry
+              .wait({
+                decision: outcome.decision,
+                error: outcome.error,
+                assistantMessageID,
+              })
+              .pipe(
+                Effect.onInterrupt(() =>
+                  outcome.freshAssistant || interruption?.() === "shutdown"
+                    ? Effect.void
+                    : settleAssistant(sessionID, assistantMessageID),
+                ),
+              )
             if (outcome.freshAssistant) {
               assistantMessageID = SessionMessage.ID.create()
               continuationOf = undefined
@@ -657,6 +682,7 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
+        yield* settleAssistant(sessionID, message.id)
       }
     })
 

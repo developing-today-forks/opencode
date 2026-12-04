@@ -7,8 +7,6 @@ import { ClientApi } from "../../contract"
 import type {
   ServerInfoOutput,
   ServerPairOutput,
-  ServerRedeemInput,
-  ServerRedeemOutput,
   ServerConnectInput,
   ServerConnectOutput,
   LocationGetInput,
@@ -41,10 +39,6 @@ import type {
   SessionSwitchAgentOutput,
   SessionSwitchModelInput,
   SessionSwitchModelOutput,
-  SessionRouteTargetListInput,
-  SessionRouteTargetListOutput,
-  SessionRouteTargetSetInput,
-  SessionRouteTargetSetOutput,
   SessionUpdateInput,
   SessionUpdateOutput,
   SessionMoveInput,
@@ -99,8 +93,6 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
-  ExperimentalSessionActivityInput,
-  ExperimentalSessionActivityOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -133,23 +125,6 @@ import type {
   ExperimentalGenerateVideoGetOutput,
   ExperimentalGenerateDecisionsInput,
   ExperimentalGenerateDecisionsOutput,
-  ServerCompletionsChatInput,
-  ServerCompletionsChatOutput,
-  ServerCompletionsResponsesInput,
-  ServerCompletionsResponsesOutput,
-  ServerCompletionsEmbeddingsInput,
-  ServerCompletionsEmbeddingsOutput,
-  ServerCompletionsTranscriptionsInput,
-  ServerCompletionsTranscriptionsOutput,
-  ServerCompletionsMessagesInput,
-  ServerCompletionsMessagesOutput,
-  ServerCompletionsSystemoneInput,
-  ServerCompletionsSystemoneOutput,
-  ServerCompletionsModelsOutput,
-  ServerCompletionsModelInput,
-  ServerCompletionsModelOutput,
-  ServerCompletionsModelRefInput,
-  ServerCompletionsModelRefOutput,
   ExperimentalVoiceModelsOutput,
   ExperimentalVoiceSessionInput,
   ExperimentalVoiceSessionOutput,
@@ -204,21 +179,6 @@ import type {
   CredentialActivateOutput,
   CredentialRemoveInput,
   CredentialRemoveOutput,
-  ExperimentalCredentialProviderQuotaInput,
-  ExperimentalCredentialProviderQuotaOutput,
-  RouteOverrideListOutput,
-  RouteOverrideAddInput,
-  RouteOverrideAddOutput,
-  RouteOverrideRemoveInput,
-  RouteOverrideRemoveOutput,
-  RouteAttemptListInput,
-  RouteAttemptListOutput,
-  RouteAttemptStatsInput,
-  RouteAttemptStatsOutput,
-  RouteAttemptRollupInput,
-  RouteAttemptRollupOutput,
-  RouteDecisionListInput,
-  RouteDecisionListOutput,
   ProjectListInput,
   ProjectListOutput,
   ProjectUpdateInput,
@@ -310,6 +270,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -333,8 +295,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
-  ExperimentalRouteAttributionInput,
-  ExperimentalRouteAttributionOutput,
+  ExperimentalMachineUpdateInput,
+  ExperimentalMachineUpdateOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -381,37 +343,6 @@ import type {
   WorktreeRemoveOutput,
   WorktreeRefreshInput,
   WorktreeRefreshOutput,
-  MessagingSendInput,
-  MessagingSendOutput,
-  MessagingUserInput,
-  MessagingUserOutput,
-  MessagingQueryInput,
-  MessagingQueryOutput,
-  MessagingInspectInput,
-  MessagingInspectOutput,
-  MessagingVisibilityInput,
-  MessagingVisibilityOutput,
-  MessagingSettingsInput,
-  MessagingSettingsOutput,
-  MessagingSubscribeInput,
-  MessagingSubscribeOutput,
-  MessagingTopicInput,
-  MessagingTopicOutput,
-  MessagingTopicsInput,
-  MessagingTopicsOutput,
-  MessagingChainInput,
-  MessagingChainOutput,
-  MessagingSessionsInput,
-  MessagingSessionsOutput,
-  MessagingLogInput,
-  MessagingLogOutput,
-  MessagingVarsInput,
-  MessagingVarsOutput,
-  MessagingSetVarInput,
-  MessagingSetVarOutput,
-  MessagingModelStatusOutput,
-  MessagingModelConfigureInput,
-  MessagingModelConfigureOutput,
   VcsInitInput,
   VcsInitOutput,
   VcsGetInput,
@@ -478,11 +409,6 @@ const EndpointServerInfo = (raw: RawClient["server.server"]) => () =>
 const EndpointServerPair = (raw: RawClient["server.server"]) => () =>
   preserveEffect<ServerPairOutput>()(raw["server.pair"]({}).pipe(Effect.mapError(mapClientError)))
 
-const EndpointServerRedeem = (raw: RawClient["server.server"]) => (input: ServerRedeemInput) =>
-  preserveEffect<ServerRedeemOutput>()(
-    raw["server.redeem"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
 const EndpointServerConnect = (raw: RawClient["server.server"]) => (input: ServerConnectInput) =>
   preserveEffect<ServerConnectOutput>()(
     raw["server.connect"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
@@ -491,7 +417,6 @@ const EndpointServerConnect = (raw: RawClient["server.server"]) => (input: Serve
 const adaptGroupServer = (raw: RawClient["server.server"]) => ({
   info: EndpointServerInfo(raw),
   pair: EndpointServerPair(raw),
-  redeem: EndpointServerRedeem(raw),
   connect: EndpointServerConnect(raw),
 })
 
@@ -578,7 +503,6 @@ const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: Sessi
 const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: SessionCreateInput) =>
   preserveEffect<SessionCreateOutput>()(
     raw["session.create"]({
-      query: { directory: input?.["directory"] },
       payload: {
         id: input?.["id"],
         parentID: input?.["parentID"],
@@ -588,8 +512,6 @@ const EndpointSessionCreate = (raw: RawClient["server.session"]) => (input?: Ses
         location: input?.["location"],
         metadata: input?.["metadata"],
         permissions: input?.["permissions"],
-        subagentPolicy: input?.["subagentPolicy"],
-        detached: input?.["detached"],
       },
     }).pipe(
       Effect.mapError(mapClientError),
@@ -640,25 +562,6 @@ const EndpointSessionSwitchModel = (raw: RawClient["server.session"]) => (input:
     ),
   )
 
-const EndpointSessionRouteTargetList = (raw: RawClient["server.session"]) => (input: SessionRouteTargetListInput) =>
-  preserveEffect<SessionRouteTargetListOutput>()(
-    raw["session.routeTarget.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointSessionRouteTargetSet = (raw: RawClient["server.session"]) => (input: SessionRouteTargetSetInput) =>
-  preserveEffect<SessionRouteTargetSetOutput>()(
-    raw["session.routeTarget.set"]({
-      params: { sessionID: input["sessionID"] },
-      payload: { routeID: input["routeID"], target: input["target"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
 const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: SessionUpdateInput) =>
   preserveEffect<SessionUpdateOutput>()(
     raw["session.update"]({
@@ -667,9 +570,7 @@ const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: Sess
         title: input["title"],
         metadata: input["metadata"],
         permissions: input["permissions"],
-        subagentPolicy: input["subagentPolicy"],
         archived: input["archived"],
-        experimental: input["experimental"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )
@@ -707,7 +608,6 @@ const EndpointSessionCommand = (raw: RawClient["server.session"]) => (input: Ses
     raw["session.command"]({
       params: { sessionID: input["sessionID"] },
       payload: {
-        id: input["id"],
         name: input["name"],
         text: input["text"],
         files: input["files"],
@@ -715,10 +615,7 @@ const EndpointSessionCommand = (raw: RawClient["server.session"]) => (input: Ses
         skills: input["skills"],
         delivery: input["delivery"],
       },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointSessionSynthetic = (raw: RawClient["server.session"]) => (input: SessionSyntheticInput) =>
@@ -743,11 +640,8 @@ const EndpointSessionShell = (raw: RawClient["server.session"]) => (input: Sessi
   preserveEffect<SessionShellOutput>()(
     raw["session.shell"]({
       params: { sessionID: input["sessionID"] },
-      payload: { id: input["id"], command: input["command"], delivery: input["delivery"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
+      payload: { id: input["id"], command: input["command"] },
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointSessionCompact = (raw: RawClient["server.session"]) => (input: SessionCompactInput) =>
@@ -834,10 +728,9 @@ const EndpointSessionGenerate = (raw: RawClient["server.session"]) => (input: Se
 
 const EndpointSessionInterrupt = (raw: RawClient["server.session"]) => (input: SessionInterruptInput) =>
   preserveEffect<SessionInterruptOutput>()(
-    raw["session.interrupt"]({
-      params: { sessionID: input["sessionID"] },
-      query: { resume: input["resume"], force: input["force"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    raw["session.interrupt"]({ params: { sessionID: input["sessionID"] }, query: { resume: input["resume"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointSessionBackground = (raw: RawClient["server.session"]) => (input: SessionBackgroundInput) =>
@@ -920,7 +813,6 @@ const adaptGroupSession = (raw: RawClient["server.session"]) => ({
   fork: EndpointSessionFork(raw),
   switchAgent: EndpointSessionSwitchAgent(raw),
   switchModel: EndpointSessionSwitchModel(raw),
-  routeTarget: { list: EndpointSessionRouteTargetList(raw), set: EndpointSessionRouteTargetSet(raw) },
   update: EndpointSessionUpdate(raw),
   move: EndpointSessionMove(raw),
   prompt: EndpointSessionPrompt(raw),
@@ -967,15 +859,6 @@ const EndpointExperimentalSessionStats =
           tools: input?.["tools"],
         },
       }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalSessionActivity =
-  (raw: RawClient["server.session"]) => (input: ExperimentalSessionActivityInput) =>
-    preserveEffect<ExperimentalSessionActivityOutput>()(
-      raw["session.activity"]({ query: { since: input["since"], until: input["until"] } }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),
@@ -1055,7 +938,6 @@ const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (in
 
 const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
-  activity: EndpointExperimentalSessionActivity(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
@@ -1170,89 +1052,6 @@ const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
   image: EndpointExperimentalGenerateImage(raw),
   video: { create: EndpointExperimentalGenerateVideoCreate(raw), get: EndpointExperimentalGenerateVideoGet(raw) },
   decisions: EndpointExperimentalGenerateDecisions(raw),
-})
-
-type ServerCompletionsChatRequest = Parameters<RawClient["server.completions"]["completions.chat"]>[0]
-const EndpointServerCompletionsChat = (raw: RawClient["server.completions"]) => (input: ServerCompletionsChatInput) =>
-  preserveEffect<ServerCompletionsChatOutput>()(
-    raw["completions.chat"]({ payload: input["payload"] } as ServerCompletionsChatRequest).pipe(
-      Effect.mapError(mapClientError),
-    ),
-  )
-
-type ServerCompletionsResponsesRequest = Parameters<RawClient["server.completions"]["completions.responses"]>[0]
-const EndpointServerCompletionsResponses =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsResponsesInput) =>
-    preserveEffect<ServerCompletionsResponsesOutput>()(
-      raw["completions.responses"]({ payload: input["payload"] } as ServerCompletionsResponsesRequest).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-type ServerCompletionsEmbeddingsRequest = Parameters<RawClient["server.completions"]["completions.embeddings"]>[0]
-const EndpointServerCompletionsEmbeddings =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsEmbeddingsInput) =>
-    preserveEffect<ServerCompletionsEmbeddingsOutput>()(
-      raw["completions.embeddings"]({ payload: input["payload"] } as ServerCompletionsEmbeddingsRequest).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-type ServerCompletionsTranscriptionsRequest = Parameters<
-  RawClient["server.completions"]["completions.transcriptions"]
->[0]
-const EndpointServerCompletionsTranscriptions =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsTranscriptionsInput) =>
-    preserveEffect<ServerCompletionsTranscriptionsOutput>()(
-      raw["completions.transcriptions"]({ payload: input["payload"] } as ServerCompletionsTranscriptionsRequest).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-type ServerCompletionsMessagesRequest = Parameters<RawClient["server.completions"]["completions.messages"]>[0]
-const EndpointServerCompletionsMessages =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsMessagesInput) =>
-    preserveEffect<ServerCompletionsMessagesOutput>()(
-      raw["completions.messages"]({ payload: input["payload"] } as ServerCompletionsMessagesRequest).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-type ServerCompletionsSystemoneRequest = Parameters<RawClient["server.completions"]["completions.systemone"]>[0]
-const EndpointServerCompletionsSystemone =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsSystemoneInput) =>
-    preserveEffect<ServerCompletionsSystemoneOutput>()(
-      raw["completions.systemone"]({ payload: input["payload"] } as ServerCompletionsSystemoneRequest).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-const EndpointServerCompletionsModels = (raw: RawClient["server.completions"]) => () =>
-  preserveEffect<ServerCompletionsModelsOutput>()(raw["completions.models"]({}).pipe(Effect.mapError(mapClientError)))
-
-const EndpointServerCompletionsModel = (raw: RawClient["server.completions"]) => (input: ServerCompletionsModelInput) =>
-  preserveEffect<ServerCompletionsModelOutput>()(
-    raw["completions.model"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointServerCompletionsModelRef =
-  (raw: RawClient["server.completions"]) => (input: ServerCompletionsModelRefInput) =>
-    preserveEffect<ServerCompletionsModelRefOutput>()(
-      raw["completions.modelRef"]({ params: { provider: input["provider"], model: input["model"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-const adaptGroupServerCompletions = (raw: RawClient["server.completions"]) => ({
-  chat: EndpointServerCompletionsChat(raw),
-  responses: EndpointServerCompletionsResponses(raw),
-  embeddings: EndpointServerCompletionsEmbeddings(raw),
-  transcriptions: EndpointServerCompletionsTranscriptions(raw),
-  messages: EndpointServerCompletionsMessages(raw),
-  systemone: EndpointServerCompletionsSystemone(raw),
-  models: EndpointServerCompletionsModels(raw),
-  model: EndpointServerCompletionsModel(raw),
-  modelRef: EndpointServerCompletionsModelRef(raw),
 })
 
 const EndpointExperimentalVoiceModels = (raw: RawClient["server.voice"]) => () =>
@@ -1533,122 +1332,6 @@ const adaptGroupCredential = (raw: RawClient["server.credential"]) => ({
   remove: EndpointCredentialRemove(raw),
 })
 
-const EndpointExperimentalCredentialProviderQuota =
-  (raw: RawClient["server.credential"]) => (input: ExperimentalCredentialProviderQuotaInput) =>
-    preserveEffect<ExperimentalCredentialProviderQuotaOutput>()(
-      raw["credential.providerQuota"]({ params: { providerID: input["providerID"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const adaptGroupExperimentalCredential = (raw: RawClient["server.credential"]) => ({
-  providerQuota: EndpointExperimentalCredentialProviderQuota(raw),
-})
-
-const EndpointRouteOverrideList = (raw: RawClient["server.route"]) => () =>
-  preserveEffect<RouteOverrideListOutput>()(
-    raw["route.override.list"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointRouteOverrideAdd = (raw: RawClient["server.route"]) => (input: RouteOverrideAddInput) =>
-  preserveEffect<RouteOverrideAddOutput>()(
-    raw["route.override.add"]({
-      payload: {
-        id: input["id"],
-        action: input["action"],
-        providers: input["providers"],
-        models: input["models"],
-        routes: input["routes"],
-        fixed: input["fixed"],
-        factor: input["factor"],
-        weight: input["weight"],
-        schedule: input["schedule"],
-        until: input["until"],
-        text: input["text"],
-        source: input["source"],
-        createdAt: input["createdAt"],
-        summary: input["summary"],
-        origin: input["origin"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointRouteOverrideRemove = (raw: RawClient["server.route"]) => (input: RouteOverrideRemoveInput) =>
-  preserveEffect<RouteOverrideRemoveOutput>()(
-    raw["route.override.remove"]({ params: { overrideID: input["overrideID"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointRouteAttemptList = (raw: RawClient["server.route"]) => (input?: RouteAttemptListInput) =>
-  preserveEffect<RouteAttemptListOutput>()(
-    raw["route.attempt.list"]({
-      query: {
-        since: input?.["since"],
-        until: input?.["until"],
-        provider: input?.["provider"],
-        model: input?.["model"],
-        session: input?.["session"],
-        route: input?.["route"],
-        limit: input?.["limit"],
-        cursor: input?.["cursor"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointRouteAttemptStats = (raw: RawClient["server.route"]) => (input?: RouteAttemptStatsInput) =>
-  preserveEffect<RouteAttemptStatsOutput>()(
-    raw["route.attempt.stats"]({ query: { since: input?.["since"], until: input?.["until"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointRouteAttemptRollup = (raw: RawClient["server.route"]) => (input?: RouteAttemptRollupInput) =>
-  preserveEffect<RouteAttemptRollupOutput>()(
-    raw["route.attempt.rollup"]({
-      query: {
-        since: input?.["since"],
-        until: input?.["until"],
-        bucket: input?.["bucket"],
-        group: input?.["group"],
-        clock: input?.["clock"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointRouteDecisionList = (raw: RawClient["server.route"]) => (input?: RouteDecisionListInput) =>
-  preserveEffect<RouteDecisionListOutput>()(
-    raw["route.decision.list"]({
-      query: { since: input?.["since"], until: input?.["until"], route: input?.["route"], limit: input?.["limit"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const adaptGroupRoute = (raw: RawClient["server.route"]) => ({
-  override: {
-    list: EndpointRouteOverrideList(raw),
-    add: EndpointRouteOverrideAdd(raw),
-    remove: EndpointRouteOverrideRemove(raw),
-  },
-  attempt: {
-    list: EndpointRouteAttemptList(raw),
-    stats: EndpointRouteAttemptStats(raw),
-    rollup: EndpointRouteAttemptRollup(raw),
-  },
-  decision: { list: EndpointRouteDecisionList(raw) },
-})
-
 const EndpointProjectList = (raw: RawClient["server.project"]) => (input?: ProjectListInput) =>
   preserveEffect<ProjectListOutput>()(
     raw["project.list"]({ query: { archived: input?.["archived"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1761,14 +1444,9 @@ const adaptGroupPermission = (raw: RawClient["server.permission"]) => ({
 
 const EndpointFileList = (raw: RawClient["server.fs"]) => (input?: FileListInput) =>
   preserveEffect<FileListOutput>()(
-    raw["fs.list"]({
-      query: {
-        location: input?.["location"],
-        path: input?.["path"],
-        limit: input?.["limit"],
-        offset: input?.["offset"],
-      },
-    }).pipe(Effect.mapError(mapClientError)),
+    raw["fs.list"]({ query: { location: input?.["location"], path: input?.["path"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointFileFind = (raw: RawClient["server.fs"]) => (input: FileFindInput) =>
@@ -1827,10 +1505,7 @@ const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall
 const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
   preserveStream<EventSubscribeOutput>()(
     Stream.unwrap(
-      raw["event.subscribe"]({
-        query: { types: input?.["types"] },
-        headers: { "last-event-id": input?.["last-event-id"] },
-      }).pipe(
+      raw["event.subscribe"]({ query: { types: input?.["types"] } }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
       ),
@@ -2105,6 +1780,15 @@ const EndpointExperimentalAutomationResume =
       ),
     )
 
+const EndpointExperimentalAutomationRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationRunInput) =>
+    preserveEffect<ExperimentalAutomationRunOutput>()(
+      raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalAutomationDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationDeleteInput) =>
     preserveEffect<ExperimentalAutomationDeleteOutput>()(
@@ -2213,10 +1897,13 @@ const EndpointExperimentalMachineRemove =
       raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
-const EndpointExperimentalRouteAttribution =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalRouteAttributionInput) =>
-    preserveEffect<ExperimentalRouteAttributionOutput>()(
-      raw["route.attribution"]({ query: { session: input["session"] } }).pipe(
+const EndpointExperimentalMachineUpdate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineUpdateInput) =>
+    preserveEffect<ExperimentalMachineUpdateOutput>()(
+      raw["machine.update"]({
+        params: { name: input["name"] },
+        payload: { version: input["version"], mode: input["mode"] },
+      }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),
@@ -2372,6 +2059,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalAutomationGet(raw),
     pause: EndpointExperimentalAutomationPause(raw),
     resume: EndpointExperimentalAutomationResume(raw),
+    run: EndpointExperimentalAutomationRun(raw),
     delete: EndpointExperimentalAutomationDelete(raw),
   },
   artifacts: {
@@ -2387,8 +2075,8 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     list: EndpointExperimentalMachineList(raw),
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
+    update: EndpointExperimentalMachineUpdate(raw),
   },
-  route: { attribution: EndpointExperimentalRouteAttribution(raw) },
   push: {
     get: EndpointExperimentalPushGet(raw),
     device: {
@@ -2499,267 +2187,6 @@ const adaptGroupWorktree = (raw: RawClient["server.worktree"]) => ({
   refresh: EndpointWorktreeRefresh(raw),
 })
 
-const EndpointMessagingSend = (raw: RawClient["server.messaging"]) => (input: MessagingSendInput) =>
-  preserveEffect<MessagingSendOutput>()(
-    raw["messaging.send"]({
-      payload: {
-        as: input["as"],
-        topic: input["topic"],
-        to: input["to"],
-        text: input["text"],
-        type: input["type"],
-        meta: input["meta"],
-        reply: input["reply"],
-        force: input["force"],
-        deliver: input["deliver"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingUser = (raw: RawClient["server.messaging"]) => (input: MessagingUserInput) =>
-  preserveEffect<MessagingUserOutput>()(
-    raw["messaging.user"]({
-      payload: { as: input["as"], text: input["text"], title: input["title"], root: input["root"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingQuery = (raw: RawClient["server.messaging"]) => (input?: MessagingQueryInput) =>
-  preserveEffect<MessagingQueryOutput>()(
-    raw["messaging.query"]({
-      payload: {
-        as: input?.["as"],
-        topics: input?.["topics"],
-        query: input?.["query"],
-        match: input?.["match"],
-        from: input?.["from"],
-        types: input?.["types"],
-        kinds: input?.["kinds"],
-        since: input?.["since"],
-        until: input?.["until"],
-        after: input?.["after"],
-        before: input?.["before"],
-        hidden: input?.["hidden"],
-        hiddenBy: input?.["hiddenBy"],
-        hiddenFrom: input?.["hiddenFrom"],
-        hiddenSince: input?.["hiddenSince"],
-        hiddenUntil: input?.["hiddenUntil"],
-        unread: input?.["unread"],
-        inbox: input?.["inbox"],
-        limit: input?.["limit"],
-        order: input?.["order"],
-        markRead: input?.["markRead"],
-        wait: input?.["wait"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingInspect = (raw: RawClient["server.messaging"]) => (input: MessagingInspectInput) =>
-  preserveEffect<MessagingInspectOutput>()(
-    raw["messaging.inspect"]({ payload: { as: input["as"], topic: input["topic"], seq: input["seq"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingVisibility = (raw: RawClient["server.messaging"]) => (input: MessagingVisibilityInput) =>
-  preserveEffect<MessagingVisibilityOutput>()(
-    raw["messaging.visibility"]({
-      payload: {
-        as: input["as"],
-        topic: input["topic"],
-        action: input["action"],
-        seqs: input["seqs"],
-        for: input["for"],
-        reason: input["reason"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingSettings = (raw: RawClient["server.messaging"]) => (input: MessagingSettingsInput) =>
-  preserveEffect<MessagingSettingsOutput>()(
-    raw["messaging.settings"]({
-      payload: {
-        as: input["as"],
-        topic: input["topic"],
-        mode: input["mode"],
-        writers: input["writers"],
-        description: input["description"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingSubscribe = (raw: RawClient["server.messaging"]) => (input: MessagingSubscribeInput) =>
-  preserveEffect<MessagingSubscribeOutput>()(
-    raw["messaging.subscribe"]({
-      payload: { as: input["as"], topic: input["topic"], delivery: input["delivery"], remove: input["remove"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingTopic = (raw: RawClient["server.messaging"]) => (input: MessagingTopicInput) =>
-  preserveEffect<MessagingTopicOutput>()(
-    raw["messaging.topic"]({ payload: { as: input["as"], topic: input["topic"], expand: input["expand"] } }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingTopics = (raw: RawClient["server.messaging"]) => (input?: MessagingTopicsInput) =>
-  preserveEffect<MessagingTopicsOutput>()(
-    raw["messaging.topics"]({
-      payload: {
-        as: input?.["as"],
-        topics: input?.["topics"],
-        sessions: input?.["sessions"],
-        role: input?.["role"],
-        kinds: input?.["kinds"],
-        search: input?.["search"],
-        standard: input?.["standard"],
-        sort: input?.["sort"],
-        order: input?.["order"],
-        limit: input?.["limit"],
-        offset: input?.["offset"],
-        expand: input?.["expand"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingChain = (raw: RawClient["server.messaging"]) => (input: MessagingChainInput) =>
-  preserveEffect<MessagingChainOutput>()(
-    raw["messaging.chain"]({
-      payload: { session: input["session"], depth: input["depth"], detail: input["detail"], expand: input["expand"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingSessions = (raw: RawClient["server.messaging"]) => (input?: MessagingSessionsInput) =>
-  preserveEffect<MessagingSessionsOutput>()(
-    raw["messaging.sessions"]({
-      payload: {
-        as: input?.["as"],
-        ids: input?.["ids"],
-        parent: input?.["parent"],
-        ancestor: input?.["ancestor"],
-        project: input?.["project"],
-        directory: input?.["directory"],
-        agent: input?.["agent"],
-        search: input?.["search"],
-        active: input?.["active"],
-        since: input?.["since"],
-        until: input?.["until"],
-        sort: input?.["sort"],
-        order: input?.["order"],
-        limit: input?.["limit"],
-        offset: input?.["offset"],
-        detail: input?.["detail"],
-        expand: input?.["expand"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingLog = (raw: RawClient["server.messaging"]) => (input: MessagingLogInput) =>
-  preserveEffect<MessagingLogOutput>()(
-    raw["messaging.log"]({
-      payload: {
-        as: input["as"],
-        sessions: input["sessions"],
-        op: input["op"],
-        include: input["include"],
-        query: input["query"],
-        match: input["match"],
-        context: input["context"],
-        scope: input["scope"],
-        since: input["since"],
-        until: input["until"],
-        limit: input["limit"],
-        offset: input["offset"],
-        chars: input["chars"],
-      },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingVars = (raw: RawClient["server.messaging"]) => (input?: MessagingVarsInput) =>
-  preserveEffect<MessagingVarsOutput>()(
-    raw["messaging.vars"]({
-      payload: { as: input?.["as"], values: input?.["values"], render: input?.["render"] },
-    }).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingSetVar = (raw: RawClient["server.messaging"]) => (input: MessagingSetVarInput) =>
-  preserveEffect<MessagingSetVarOutput>()(
-    raw["messaging.setVar"]({
-      payload: { as: input["as"], scope: input["scope"], name: input["name"], value: input["value"] },
-    }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointMessagingModelStatus = (raw: RawClient["server.messaging"]) => () =>
-  preserveEffect<MessagingModelStatusOutput>()(
-    raw["messaging.model.status"]({}).pipe(
-      Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
-    ),
-  )
-
-const EndpointMessagingModelConfigure =
-  (raw: RawClient["server.messaging"]) => (input?: MessagingModelConfigureInput) =>
-    preserveEffect<MessagingModelConfigureOutput>()(
-      raw["messaging.model.configure"]({
-        payload: { tier: input?.["tier"], url: input?.["url"], path: input?.["path"], start: input?.["start"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const adaptGroupMessaging = (raw: RawClient["server.messaging"]) => ({
-  send: EndpointMessagingSend(raw),
-  user: EndpointMessagingUser(raw),
-  query: EndpointMessagingQuery(raw),
-  inspect: EndpointMessagingInspect(raw),
-  visibility: EndpointMessagingVisibility(raw),
-  settings: EndpointMessagingSettings(raw),
-  subscribe: EndpointMessagingSubscribe(raw),
-  topic: EndpointMessagingTopic(raw),
-  topics: EndpointMessagingTopics(raw),
-  chain: EndpointMessagingChain(raw),
-  sessions: EndpointMessagingSessions(raw),
-  log: EndpointMessagingLog(raw),
-  vars: EndpointMessagingVars(raw),
-  setVar: EndpointMessagingSetVar(raw),
-  model: { status: EndpointMessagingModelStatus(raw), configure: EndpointMessagingModelConfigure(raw) },
-})
-
 const EndpointVcsInit = (raw: RawClient["server.vcs"]) => (input?: VcsInitInput) =>
   preserveEffect<VcsInitOutput>()(
     raw["vcs.init"]({ query: { location: input?.["location"], provider: input?.["provider"] } }).pipe(
@@ -2779,9 +2206,7 @@ const EndpointVcsBase = (raw: RawClient["server.vcs"]) => (input?: VcsBaseInput)
 
 const EndpointVcsStatus = (raw: RawClient["server.vcs"]) => (input?: VcsStatusInput) =>
   preserveEffect<VcsStatusOutput>()(
-    raw["vcs.status"]({ query: { location: input?.["location"], limit: input?.["limit"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    raw["vcs.status"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
 const EndpointVcsBranchList = (raw: RawClient["server.vcs"]) => (input?: VcsBranchListInput) =>
@@ -2889,7 +2314,7 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
-    raw["config.update"]({ payload: { shell: input?.["shell"], providers: input?.["providers"] } }).pipe(
+    raw["config.update"]({ payload: { shell: input?.["shell"], agents: input?.["agents"] } }).pipe(
       Effect.mapError(mapClientError),
     ),
   )
@@ -2912,7 +2337,6 @@ const adaptClient = (raw: RawClient) => {
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
       mcp: adaptGroupExperimentalMcp(raw["server.mcp"]),
-      credential: adaptGroupExperimentalCredential(raw["server.credential"]),
       file: adaptGroupExperimentalFile(raw["server.fs"]),
       migration: adaptGroupExperimentalMigration(raw["server.migration"]),
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
@@ -2921,12 +2345,10 @@ const adaptClient = (raw: RawClient) => {
     },
     message: adaptGroupMessage(raw["server.message"]),
     model: adaptGroupModel(raw["server.model"]),
-    "server.completions": adaptGroupServerCompletions(raw["server.completions"]),
     provider: adaptGroupProvider(raw["server.provider"]),
     integration: adaptGroupIntegration(raw["server.integration"]),
     mcp: adaptGroupMcp(raw["server.mcp"]),
     credential: adaptGroupCredential(raw["server.credential"]),
-    route: adaptGroupRoute(raw["server.route"]),
     project: adaptGroupProject(raw["server.project"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
@@ -2939,7 +2361,6 @@ const adaptClient = (raw: RawClient) => {
     shell: adaptGroupShell(raw["server.shell"]),
     reference: adaptGroupReference(raw["server.reference"]),
     worktree: adaptGroupWorktree(raw["server.worktree"]),
-    messaging: adaptGroupMessaging(raw["server.messaging"]),
     vcs: adaptGroupVcs(raw["server.vcs"]),
     debug: adaptGroupDebug(raw["server.debug"]),
     websearch: adaptGroupWebsearch(raw["server.websearch"]),

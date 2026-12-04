@@ -14,6 +14,7 @@ import { Automation } from "../automation.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
+import { Form } from "../form.js"
 import { Bus } from "../bus.js"
 import { Integration } from "../integration.js"
 import { IntegrationConnection } from "../integration/connection.js"
@@ -81,6 +82,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const messaging = yield* Messaging.Service
   const embedding = yield* MessagingEmbedding.Service
   const environment = yield* Environment.Service
+  const forms = yield* Form.Service
   const location = yield* Location.Service
   const reference = yield* Reference.Service
   const rpc = yield* Rpc.Service
@@ -132,6 +134,25 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           request?.sessionID === input.sessionID
             ? Effect.succeed(request)
             : Effect.fail(new Error(`Permission request not found: ${input.requestID}`)),
+        ),
+      )
+
+  // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
+  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+    Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+      Effect.flatMap(sessions.get),
+      Effect.flatMap((session) =>
+        isCurrentLocation(session.location)
+          ? use(forms)
+          : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
+      ),
+    )
+  const ownedForm = (forms: Form.Interface, sessionID: string, formID: Form.ID) =>
+    forms
+      .get(formID)
+      .pipe(
+        Effect.flatMap((info) =>
+          info.sessionID === sessionID ? Effect.succeed(info) : Effect.fail(new Form.NotFoundError({ id: formID })),
         ),
       )
 
@@ -712,6 +733,37 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
       wait: (input) => sessions.wait(input.sessionID),
       context: (input) => sessions.context(input.sessionID),
+      form: {
+        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        create: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            forms.create({
+              id: input.id,
+              sessionID: input.sessionID,
+              title: input.title,
+              metadata: input.metadata,
+              fields: input.fields,
+            }),
+          ),
+        get: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.flatMap((info) => forms.state(info.id).pipe(Effect.map((state) => ({ ...info, state })))),
+            ),
+          ),
+        reply: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.reply({ id: input.formID, answer: input.answer })),
+            ),
+          ),
+        cancel: (input) =>
+          sessionForms(input.sessionID, (forms) =>
+            ownedForm(forms, input.sessionID, input.formID).pipe(
+              Effect.andThen(forms.cancel(input.formID, { message: input.message })),
+            ),
+          ),
+      },
       instructions: {
         entry: {
           list: Effect.fn(function* (input) {
@@ -751,6 +803,7 @@ export const requirements = LayerNode.group([
   Messaging.node,
   MessagingEmbedding.node,
   Environment.node,
+  Form.node,
   Location.node,
   Reference.node,
   Rpc.node,
