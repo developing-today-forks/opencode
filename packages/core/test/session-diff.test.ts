@@ -252,25 +252,66 @@ describe("Session.diff", () => {
             files: after ? yield* snapshot.files({ from: before, to: after }) : undefined,
           })
 
-          // A damaged or legacy location-switched row: its recorded location has a
-          // non-string directory, which Location.Ref cannot decode. Production
-          // writers validate the shape, so this can only exist as persisted
-          // damage — insert it in exactly the persisted form the diff read path
-          // consumes.
+          // A location-switched row before this turn selects the stored
+          // repository for its snapshots. Start with a valid absolute path as
+          // the control case, then mutate the persisted record to cover damaged
+          // history that must fail at the SessionDiff boundary.
           yield* database.db
             .run(
               sql`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data)
-                  VALUES (${SessionMessage.ID.create()}, ${created.id}, 'location-switched', -1, ${Date.now()}, ${Date.now()}, ${JSON.stringify({ location: { directory: 42 } })})`,
+                  VALUES (${SessionMessage.ID.create()}, ${created.id}, 'location-switched', -1, ${Date.now()}, ${Date.now()}, ${JSON.stringify({ location: { directory } })})`,
+            )
+            .pipe(Effect.orDie)
+
+          // Oracle control: valid stored location history continues to diff.
+          expect(yield* sessions.diff({ sessionID: created.id, context: 0 })).toContainEqual(
+            expect.objectContaining({ file: "first.txt", status: "modified" }),
+          )
+
+          yield* database.db
+            .run(
+              sql`UPDATE session_message SET data = ${JSON.stringify({ location: { directory: "relative" } })} WHERE session_id = ${created.id} AND type = 'location-switched' AND seq = -1`,
+            )
+            .pipe(Effect.orDie)
+          expect(yield* sessions.diff({ sessionID: created.id, context: 0 }).pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: -1,
+          })
+
+          // The first switch after this turn supplies previous.location; a
+          // relative value there is rejected with that switch's sequence.
+          yield* database.db
+            .run(
+              sql`UPDATE session_message SET seq = 100000, data = ${JSON.stringify({
+                location: { directory },
+                previous: { location: { directory: "relative" } },
+              })} WHERE session_id = ${created.id} AND type = 'location-switched' AND seq = -1`,
+            )
+            .pipe(Effect.orDie)
+          expect(yield* sessions.diff({ sessionID: created.id, context: 0 }).pipe(Effect.flip)).toMatchObject({
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: 100000,
+          })
+
+          // Schema-invalid JSON remains a typed boundary error as well.
+          yield* database.db
+            .run(
+              sql`UPDATE session_message SET data = ${JSON.stringify({
+                location: { directory },
+                previous: { location: { directory: 42 } },
+              })} WHERE session_id = ${created.id} AND type = 'location-switched' AND seq = 100000`,
             )
             .pipe(Effect.orDie)
 
           // Oracle: SessionDiff.turn's declared error channel. A range spanning a
-          // location change already fails as the typed TurnRangeError rather than
-          // diffing wrongly; an unreadable recorded location must fail the same
-          // typed way, never as an untyped defect that kills the read.
+          // malformed stored location must fail as a typed, session-scoped error
+          // naming the affected row, never as a defect or a diff of another repo.
           expect(yield* sessions.diff({ sessionID: created.id, context: 0 }).pipe(Effect.flip)).toMatchObject({
-            _tag: "Session.TurnRangeError",
-            field: "from",
+            _tag: "Session.MalformedLocationError",
+            sessionID: created.id,
+            seq: 100000,
           })
         }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
       }),
