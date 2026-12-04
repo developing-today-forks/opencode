@@ -272,7 +272,7 @@ export const applyToolResult = (input: {
 }): Applied | undefined => {
   const now = input.now ?? new Date().toISOString()
   const wall = offeredWall(input.sessionID)
-  const store = ModelPlan.readStore(input.dataDir)
+  const { store, skipped } = ModelPlan.readStoreDetailed(input.dataDir)
   const currentTier =
     wall === undefined
       ? undefined
@@ -282,9 +282,19 @@ export const applyToolResult = (input: {
     ...(currentTier !== undefined ? { currentTier } : {}),
   })
   if (answer.type === "none") return undefined
-  clearWall(input.sessionID)
   if (answer.type === "chat") return { answer }
   if (answer.type === "tier-choice") {
+    // The tier-choice writes the tolerated store back to plans.json. Refuse
+    // while any entries were skipped so an unrelated choice cannot erase them.
+    if (skipped.length > 0) {
+      const skippedText = skipped
+        .map((entry) => `${entry.kind}${entry.id === undefined ? "" : ` \"${entry.id}\"`}`)
+        .join(", ")
+      throw new Error(
+        `plans.json has ${skipped.length} unreadable entries (${skippedText}) that this tier choice would drop. Fix or remove them in plans.json before choosing a tier.`,
+      )
+    }
+    clearWall(input.sessionID)
     const applied = SessionRunnerRenderCard.applyTierChoice(store, answer.choice, now)
     ModelPlan.writeStore(applied.store, input.dataDir)
     ModelPlan.addNote(applied.note, now, input.dataDir)
@@ -295,6 +305,7 @@ export const applyToolResult = (input: {
     recordPending(input.sessionID, { modelChoice: answer.choice })
     return { answer, note: applied.note, modelChoice: answer.choice }
   }
+  clearWall(input.sessionID)
   const effectiveWall: SessionRunnerRenderCard.QuotaWall = wall ?? {
     providerID: answer.choice.provider,
     modelID: "",
