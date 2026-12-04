@@ -17,7 +17,7 @@ Returns: nothing
 
 ## DELETE /api/session/{sessionID}/inbox/{inboxID}
 
-Cancel an inbox item that has not yet been delivered. Unavailable items are a no-op.
+Cancel an inbox item that has not yet been delivered. Unknown or already-settled items conflict (409), matching steer/queue.
 
 Returns: nothing
 
@@ -29,10 +29,16 @@ Returns: nothing
 - `Prompt.FileSource`: `{ type: "inline" } | { type: "uri"; uri: string }`
 - `Prompt.Mention`: `{ start: number; end: number; text: string }`
 - `Prompt.SkillAttachment`: `{ id: string; name: string; text?: string; mention?: Prompt.Mention }`
+- `PromptInput.FileAttachment`: `{ uri: string; source?: Prompt.FileSource; name?: string; description?: string; mention?: Prompt.Mention }`
+- `PromptInput.SkillAttachment`: `{ id: string; mention?: Prompt.Mention }`
+- `Session.Inbox.Command`: `{ id: string; sessionID: string; time: { created }; type: "command"; payload: Session.Inbox.CommandPayload; delivery: "steer" | "queue" }`
+- `Session.Inbox.CommandPayload`: `{ command: string; text: string; files?: PromptInput.FileAttachment[]; agents?: Prompt.AgentAttachment[]; skills?: PromptInput.SkillAttachment[] }`
 - `Session.Inbox.Compaction`: `{ id: string; sessionID: string; time: { created }; type: "compaction"; payload: unknown; delivery: "steer" | "queue" }`
-- `Session.Inbox.Info`: `Session.Inbox.User | Session.Inbox.Synthetic | Session.Inbox.Compaction | Session.Inbox.Move`
+- `Session.Inbox.Info`: `Session.Inbox.User | Session.Inbox.Synthetic | Session.Inbox.Compaction | Session.Inbox.Move | Session.Inbox.Shell | Session.Inbox.Command`
 - `Session.Inbox.Move`: `{ id: string; sessionID: string; time: { created }; type: "move"; delivery: "steer" | "queue"; payload: Session.Inbox.MovePayload }`
 - `Session.Inbox.MovePayload`: `{ projectID: string; subpath?: string; location: Location.PublicRef }`
+- `Session.Inbox.Shell`: `{ id: string; sessionID: string; time: { created }; type: "shell"; payload: Session.Inbox.ShellPayload; delivery: "steer" | "queue" }`
+- `Session.Inbox.ShellPayload`: `{ command: string }`
 - `Session.Inbox.Synthetic`: `{ id: string; sessionID: string; time: { created }; type: "synthetic"; payload: Session.Inbox.SyntheticPayload; delivery: "steer" | "queue" }`
 - `Session.Inbox.SyntheticPayload`: `{ text: string; description?: string; metadata?: Record<string, unknown> }`
 - `Session.Inbox.User`: `{ id: string; sessionID: string; time: { created }; type: "user"; payload: Session.Inbox.UserPayload; delivery: "steer" | "queue" }`

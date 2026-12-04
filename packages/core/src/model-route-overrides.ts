@@ -31,6 +31,12 @@ export interface Override {
   readonly text: string
   readonly source: "user" | "interpreter"
   readonly createdAt: number
+  /** The sentence interpreter's human summary for this override, kept so the server read
+   * surface can carry it (OpenChamber's settings UI groups and labels rules by it). */
+  readonly summary?: string
+  /** The clarifying question key and chosen option behind this override, kept so undoing
+   * the rule can record the choice as corrected against the route-feedback log. */
+  readonly origin?: { readonly key: string; readonly option: string }
 }
 
 const ACTIONS: readonly Action[] = ["avoid", "prefer", "allow-over-budget"]
@@ -102,6 +108,16 @@ export const parse = (value: unknown): Override[] => {
     const text = field(item, "text")
     const source = field(item, "source")
     const createdAt = field(item, "createdAt")
+    const summary = field(item, "summary")
+    const rawOrigin = field(item, "origin")
+    // A summary/origin that is present but malformed is a broken decoration, not a reason to
+    // drop a routing instruction: only well-formed values are carried, the rest are omitted.
+    const originKey = field(rawOrigin, "key")
+    const originOption = field(rawOrigin, "option")
+    const origin =
+      typeof originKey === "string" && typeof originOption === "string"
+        ? { key: originKey, option: originOption }
+        : undefined
     return [
       {
         id,
@@ -117,6 +133,8 @@ export const parse = (value: unknown): Override[] => {
         text: typeof text === "string" ? text : "",
         source: source === "interpreter" ? "interpreter" : "user",
         createdAt: typeof createdAt === "number" ? createdAt : 0,
+        ...(typeof summary === "string" ? { summary } : {}),
+        ...(origin !== undefined ? { origin } : {}),
       },
     ]
   })

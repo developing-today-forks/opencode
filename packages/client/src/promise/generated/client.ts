@@ -2734,6 +2734,8 @@ export function make(options: ClientOptions) {
                 text: input["text"],
                 source: input["source"],
                 createdAt: input["createdAt"],
+                summary: input["summary"],
+                origin: input["origin"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401],
