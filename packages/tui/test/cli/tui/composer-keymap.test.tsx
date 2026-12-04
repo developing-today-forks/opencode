@@ -242,6 +242,11 @@ test("the subagent filter keeps nested matches under their own parent", async ()
     expect(row("└─ Build: Reviewer")).toBe(row("Build: Planner") + 1)
     expect(row("Build: Archivist")).toBeGreaterThan(-1)
     expect(row("Worker")).toBe(-1)
+  } finally {
+    composer.app.renderer.destroy()
+  }
+})
+
 test("a closed composer does not list subagents", async () => {
   const [open, setOpen] = createSignal(false)
   const composer = await renderComposer("subagents", {}, false, undefined, open)
