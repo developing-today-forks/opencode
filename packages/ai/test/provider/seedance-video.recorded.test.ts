@@ -27,7 +27,7 @@ describe("Seedance Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "4 seconds",
+          duration: 4,
           sound: false,
         })
         const observed: Array<VideoStatus> = []
@@ -44,7 +44,7 @@ describe("Seedance Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].expiresAt).toBeGreaterThan(0)
-        expect(response.usage?.type).toBe("tokens")
+        expect(response.usage?.video?.output?.tokens).toBeGreaterThan(0)
         expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },

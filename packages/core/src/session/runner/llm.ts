@@ -26,6 +26,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
@@ -99,6 +100,7 @@ const layer = Layer.effect(
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
     const pty = yield* PersistentPty.Service
+    const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
@@ -399,6 +401,7 @@ const layer = Layer.effect(
         }
       }
       let recoverOverflow = true
+      let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
       // The route member a ContinueOn outcome chose: the next step loads on it rather than resolving again.
@@ -501,6 +504,11 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
+            recoverSignature: Effect.sync(() => {
+              if (!recoverSignature) return false
+              signatures.reject(loaded.model)
+              return true
+            }),
           }),
         )
         retryAttempt = undefined
@@ -619,6 +627,9 @@ const layer = Layer.effect(
             continuationOf = undefined
             continuationIndex = 0
           }),
+          RequireSignature: Effect.fnUntraced(function* () {
+            recoverSignature = false
+          }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
           }),
@@ -710,6 +721,7 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
     ToolOutput.node,

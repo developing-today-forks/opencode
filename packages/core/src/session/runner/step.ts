@@ -6,6 +6,7 @@ import {
   ContentPolicyError,
   InvalidProviderOutputError,
   TransportError,
+  type LLMRequest,
   type StreamEvent,
   type ToolCall,
 } from "@opencode/ai/effect"
@@ -76,6 +77,7 @@ export type Outcome = Data.TaggedEnum<{
    * directs the next step to render the quota fallback card, instead of the
    * turn dying on the bare error. */
   QuotaWall: { readonly wall: SessionRunnerRenderCard.QuotaWall; readonly error: SessionError.Error }
+  RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
@@ -126,6 +128,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
+  /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
+  readonly recoverSignature: Effect.Effect<boolean>
 }
 
 type Attempt = (input: Input) => Effect.Effect<Outcome, AIError | StepFailedError, Scope.Scope>
@@ -466,12 +470,13 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
+    const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
-      providerMetadataKey: Api.record(input.model.model.api).metadataKey ?? input.model.model.provider,
+      providerMetadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
@@ -744,6 +749,44 @@ export const make = Effect.gen(function* () {
             continuationOfMessageID: input.continuation?.of,
           })
           return Outcome.Compacted()
+        }
+
+        if (
+          !publisher.record().outputStarted &&
+          streamFailure instanceof AIError &&
+          streamFailure.details.kind === "invalid-reasoning" &&
+          sendsEmptySignature(input.prepared.request, providerMetadataKey) &&
+          (yield* restore(input.recoverSignature))
+        ) {
+          yield* Effect.logWarning("provider rejected thinking with an empty signature; requiring signatures", {
+            sessionID: input.sessionID,
+            provider: input.model.ref.providerID,
+            model: input.model.ref.id,
+          })
+          // Every attempt lands in the route ledger, as the compaction recovery above does.
+          ModelRouteLog.record({
+            kind: "attempt",
+            row: {
+              time_started: wallStarted,
+              time_ended: Date.now(),
+              session_id: input.sessionID,
+              assistant_message_id: input.assistantMessageID,
+              route_id: input.model.routing?.routeID ?? "",
+              provider_id: input.model.ref.providerID,
+              model_id: input.model.ref.id,
+              variant: input.model.ref.variant,
+              credential_id: input.model.servingCredentialID ?? input.model.routing?.credentialID,
+              outcome: "failure",
+              error_tag: "InvalidReasoning",
+              error_message: streamFailure.message,
+              retryable: true,
+              output_started: false,
+              response_ms: streamedAt - requestStarted,
+              continuation_index: input.continuation?.index,
+            },
+            continuationOfMessageID: input.continuation?.of,
+          })
+          return Outcome.RequireSignature()
         }
 
         const recorded = publisher.record()
@@ -1585,6 +1628,18 @@ export const isTierLimitFailure = (failure: AIError): boolean => {
   const reason = failure.reason as { code?: string; message?: string; body?: string }
   return reason.code === "tier_limit_exceeded" || TIER_LIMIT_TEXT.test(`${reason.message ?? ""} ${reason.body ?? ""}`)
 }
+
+// Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
+const sendsEmptySignature = (request: LLMRequest, key: string) =>
+  request.model.compatibility?.requireSignature === undefined &&
+  request.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some(
+        (part) =>
+          part.type === "reasoning" && part.text.trim() !== "" && part.providerMetadata?.[key]?.signature === "",
+      ),
+  )
 
 const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"

@@ -26,7 +26,7 @@ describe("xAI Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "2 seconds",
+          duration: 2,
         })
         const observed: Array<VideoStatus> = []
         yield* ai.video.status(model, job.id).pipe(
@@ -47,6 +47,7 @@ describe("xAI Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].info?.durationSeconds).toBe(2)
+        expect(response.usage).toEqual({ cost: 0.16 })
         expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },

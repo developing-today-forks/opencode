@@ -18,7 +18,10 @@ console.log(await ai.text(input)) // just the answer's text
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
-const generated = await ai.image.generate({ model: provider.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" })
+const generated = await ai.image.generate({
+  model: provider.model("gpt-image-2", { api: "openai-images" }),
+  prompt: "A lighthouse",
+})
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
@@ -222,6 +225,7 @@ try {
 | `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
 | `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
 | `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `invalid-reasoning` | The provider rejected reasoning state sent back to it, such as a thinking signature    | `status`, `code`                 |
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
@@ -234,6 +238,8 @@ try {
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
 transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw response body and
 headers.
+
+Today `invalid-reasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
 
 ### Raw provider events
 
@@ -571,7 +577,7 @@ The Gemini API sends up to 100 values per `batchEmbedContents` request, and Vert
 (one for `gemini-embedding-001`, as Google documents). Vertex `embedContent` takes one value per request, so a call
 sends one request per value, four at a time, and needs project credentials: Vertex Express Mode API keys can't call
 `embedContent`. `gemini-embedding-2` runs in the `global`, `us` and `eu` Vertex locations. When a call
-is split into several requests, the vectors stay in value order, `usage.inputTokens` is their sum, and each request's
+is split into several requests, the vectors stay in value order, `usage` is their sum, and each request's
 metadata is listed in order under `providerMetadata.<provider>.responses`. The package entry points are
 `@opencode/ai/providers/google/embeddings` and `@opencode/ai/providers/google-vertex/embeddings`.
 
@@ -1174,17 +1180,21 @@ every image model today all four fail with an `UnsupportedOperation` reason befo
 ```ts
 const program = Effect.gen(function* () {
   const job = yield* ai.image.start({ model, prompt: "A lighthouse" })
-  const status = yield* ai.image.status(model, job.id) // { status, progress? }
+  const status = yield* ai.image.status(model, job.id) // { status: "running", progress? } | { status: "completed" } | ...
   if (status.status === "completed") return yield* ai.image.result(model, job.id)
 })
 ```
 
 ## Video generation
 
-Video generation is a job: `start` submits it and returns at once, and the caller decides when to read its `status`,
-fetch its `result`, or `cancel` it. Nothing polls for you. Every call after `start` takes the model and the job's
-`id`, the provider's job ID as a string you can store and read back from another process, so recovering after a restart
-is the same call as a normal status read. Models come from the video APIs of the `XAI`, `OpenRouter`, `Volcengine`,
+Video generation is a job. `generate` submits it, polls it until it finishes and returns the videos; `stream` does the
+same and emits `generation-progress` events, then one `video` event per video and `finish`. Both poll like images: every
+5 seconds by default, for up to 10 minutes (`{ poll: { interval, timeout } }`), failing with a `Timeout` reason past it.
+
+To manage the job yourself, `start` submits it and returns `{ id }` at once, and the caller decides when to read its
+`status`, fetch its `result`, or `cancel` it. Every call after `start` takes the model and the job's `id`, the
+provider's job ID as a string you can store and read back from another process, so recovering after a restart is the
+same call as a normal status read. Models come from the video APIs of the `XAI`, `OpenRouter`, `Volcengine`,
 `BytePlus`, `MiniMax` and `Google` providers (`provider.model(id, { api: "xai-video" })` and so on).
 
 ```ts
@@ -1195,12 +1205,15 @@ import { xai } from "@opencode/ai/providers"
 const model = xai({ apiKey: process.env.XAI_API_KEY }).model("grok-imagine-video-1.5", { api: "xai-video" })
 
 const program = Effect.gen(function* () {
+  const { videos } = yield* ai.video.generate({ model, prompt: "A red balloon floats up", duration: 5 })
+  yield* Media.write(videos[0], "./balloon.mp4")
+
   const job = yield* ai.video.start({
     model,
     prompt: "Panning wide shot of a calico kitten sleeping in the sunshine",
     start: "https://example.com/first-frame.png", // exact first frame; `end` pins the last one
     references: [], // images, videos or audio that guide subject or style
-    duration: "8 seconds",
+    duration: 8, // seconds
     aspect: "16:9", // or "auto" to follow the start image
     resolution: "720p", // 480p | 720p | 1080p | 4k, or any provider value
     sound: false,
@@ -1209,8 +1222,8 @@ const program = Effect.gen(function* () {
 
   const status = yield* ai.video.status(model, job.id)
   status.status // "running" | "completed" | "error"
-  status.reason // "failed" | "cancelled" | "expired", only when status is "error"
-  status.progress // 0..1, only when the provider reports it
+  if (status.status === "error") status.reason // "failed" | "cancelled" | "expired"
+  if (status.status === "running") status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
   yield* Media.write(response.videos[0], "./kitten.mp4") // streams the download to disk
@@ -1282,6 +1295,7 @@ The promise client has the same calls, each accepting `{ signal }`:
 ```ts
 import { ai } from "@opencode/ai"
 
+const { videos } = await ai.video.generate({ model, prompt }, { poll: { interval: 5_000 } })
 const job = await ai.video.start({ model, prompt })
 const status = await ai.video.status(model, job.id)
 if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).videos[0], "./kite.mp4")
@@ -1299,9 +1313,8 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`LanguageModel.make(...)` / `ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — model and tool-related constructors from the canonical schema model.
 - **`StreamEvent`** — the discriminated union of stream events; narrow with `event.type === "text-delta"` or a `switch` on `type`.
 - **`ai.image.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — images over inline, streaming (partial previews), and queued routes through a provider-neutral request and response model. `start`, `status`, `result` and `cancel` address a queued job by the provider's job ID, like video; see [Image jobs](#image-jobs).
-- **`ai.video.request` / `start` / `status` / `result` / `cancel`** — video generation as a job addressed by the provider's job ID; see [Video generation](#video-generation).
+- **`ai.video.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — video generation: polled for you, or as a job addressed by the provider's job ID; see [Video generation](#video-generation).
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
-- **`Generation`** — provider-neutral handle for an in-flight media generation (`await`, `refresh`, `cancel`, `events`) used by queued media routes.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
 - **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
@@ -1347,7 +1360,7 @@ const program = Effect.gen(function* () {
     instructions: "Warm and unhurried.",
   })
   response.audio // Media.Asset with bytes; headerless PCM carries info.encoding / sampleRate / channels
-  response.usage // undefined: OpenAI reports tokens only on SSE streams (Gemini: tokens; ElevenLabs: credits; Deepgram: characters)
+  response.usage // undefined: OpenAI reports audio tokens only on SSE streams (Gemini: audio tokens; ElevenLabs: experimental.planCredits; Deepgram: experimental.inputCharacters)
   yield* Media.write(response.audio, "hello.mp3")
 })
 
@@ -1411,8 +1424,9 @@ for await (const event of ai.experimental.speech.stream({ model, text: "Hello fr
 
 Transcription (speech-to-text) is the one modality whose providers use every route kind: OpenAI and Gemini stream,
 Deepgram and ElevenLabs answer inline, and AssemblyAI is queued. `Transcription.generate` and `Transcription.stream`
-work on all of them; `Transcription.start` / `resume` return a `Generation` on queued routes and fail with
-`UnsupportedOperation` elsewhere. Models come from the transcription APIs of the `OpenAI`, `Google`,
+work on all of them, polling queued routes like images and video. `Transcription.start`, `status`, `result` and `cancel`
+address a queued job by the provider's job ID, like video, and fail with `UnsupportedOperation` elsewhere; `cancel`
+also fails with it on AssemblyAI, which has no cancel endpoint. Models come from the transcription APIs of the `OpenAI`, `Google`,
 `Deepgram`, `ElevenLabs`, and `AssemblyAI` facades. Common fields (`language`, `prompt`,
 `timestamps: "none" | "segment" | "word"`, `diarize`, `speakers`) lower natively or fail with a typed `AIError` before
 any network call; a route may return more than asked.
@@ -1441,16 +1455,19 @@ const program = Effect.gen(function* () {
   response.language // the provider's own value, lowercased ("en", "eng", "english", "en_us")
 
   // Text deltas as the model transcribes, then one finish carrying the whole transcript.
-  yield* Transcription.stream({ model: provider.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }), audio }).pipe(
+  yield* Transcription.stream({
+    model: provider.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+    audio,
+  }).pipe(
     Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
     Stream.runDrain,
   )
 
-  // Queued: persist the token with the provider and model ID (the token alone cannot pick the model), resume, and await.
+  // Queued: persist the job ID with the provider and model ID (the ID alone cannot pick the model), then read it back.
   const model = assemblyai({ apiKey }).model("universal-3-5-pro")
-  const generation = yield* Transcription.start({ model, audio })
-  const resumed = yield* Transcription.resume(model, JSON.parse(JSON.stringify(generation.token)))
-  const transcript = yield* resumed.await({ poll: { interval: "3 seconds" } })
+  const job = yield* Transcription.start({ model, audio })
+  const status = yield* Transcription.status(model, job.id)
+  if (status.status === "completed") return yield* Transcription.result(model, job.id)
 })
 ```
 
@@ -1476,8 +1493,8 @@ const audio = await ai.file("./call.mp3")
 const text = (await ai.experimental.transcription.generate({ model, audio })).text
 for await (const event of ai.experimental.transcription.stream({ model, audio }))
   if (event.type === "text-delta") write(event.delta)
-const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
-const transcript = await generation.await({ poll: { interval: 3_000 } })
+const job = await ai.experimental.transcription.start({ model: assemblyai, audio })
+const status = await ai.experimental.transcription.status(assemblyai, job.id)
 ```
 
 ### Extraction

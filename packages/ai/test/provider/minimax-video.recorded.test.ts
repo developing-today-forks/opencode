@@ -39,7 +39,7 @@ describe("MiniMax Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "4 seconds",
+          duration: 4,
         })
         const observed = yield* settle(model, job.id)
         expect(observed.at(-1)?.status).toBe("completed")
@@ -48,7 +48,12 @@ describe("MiniMax Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].info?.durationSeconds).toBe(4)
-        expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
+        expect(response.usage).toEqual({
+          inputTokens: 0,
+          outputTokens: 41664,
+          totalTokens: 41664,
+          video: { output: { seconds: 4, tokens: 41664 } },
+        })
         expect(response.providerMetadata?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
       }),
     { timeout: 15 * 60 * 1000 },

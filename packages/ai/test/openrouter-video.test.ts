@@ -39,7 +39,7 @@ describe("ai.video.start / OpenRouter", () => {
           prompt: "A red balloon floats up",
           start: Media.image(Media.fromDataUrl("data:image/png;base64,AQID")),
           end: "https://example.test/last.png",
-          duration: "6 seconds",
+          duration: 6,
           aspect: "16:9",
           resolution: "4k",
           sound: false,
@@ -197,6 +197,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         mediaType: "video/mp4",
         expiresAt: 1794633487000,
       })
+      expect(response.usage).toEqual({ cost: 0.03 })
       expect(response.providerMetadata).toEqual({
         openrouter: { id: "gen-vid-1-abc", generationId: "gen-vid-1-abc", cost: 0.03, isByok: false },
       })

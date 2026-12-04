@@ -43,6 +43,7 @@ import { SessionCompaction } from "./compaction.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { ThinkingSignature } from "./thinking-signature.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -128,6 +129,7 @@ const layer = Layer.effect(
     const api = yield* CodeModeApi.Service
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
+    const signatures = yield* ThinkingSignature.Service
 
     // Explicit session selections are execution, not discovery (#230): resolve
     // against the catalog so a session on a hidden model keeps working.
@@ -135,7 +137,7 @@ const layer = Layer.effect(
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
       requestTokens?: number,
-    ) => models.resolve(session, model.catalog, request, requestTokens)
+    ) => models.resolve(session, model.catalog, request, requestTokens).pipe(Effect.map(signatures.apply))
 
     // A routed resolution spends a bench probe claim at pick time (#1478); a member load
     // resolves but never attempts must hand its claim back, the same release title
@@ -494,6 +496,7 @@ export const node = makeLocationNode({
     SessionModelRequest.node,
     SessionStore.node,
     SkillInstructions.node,
+    ThinkingSignature.node,
     Tool.node,
     WebSearch.node,
   ],

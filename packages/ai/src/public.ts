@@ -44,7 +44,6 @@ export {
   ToolChoice,
   FinishReason,
   Usage,
-  MediaUsage,
   CompactionResponse,
   CompactionCheckpointResponse,
   StepStart,
@@ -119,7 +118,7 @@ export type {
   ImageResolution,
   ImageStatus,
 } from "./image.js"
-export { VideoAspectRatio, VideoDuration, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
+export { VideoAspectRatio, VideoEvent, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
 export type {
   VideoJob,
   VideoModelOptions,
@@ -145,7 +144,6 @@ export {
   DecisionTextPart,
   DecisionErrorAnswer,
   DecisionErrorReason,
-  DecisionUsage,
   PredicateAnswer,
   PredicateQuestion,
   ScoreAnswer,
@@ -164,7 +162,7 @@ export type {
   DecisionRequestInput,
   DecisionResponseFor,
 } from "./decision.js"
-export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingUsage, EmbeddingValue } from "./embedding.js"
+export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
   EmbeddingModelOptions,
@@ -174,12 +172,7 @@ export type {
   EmbeddingValueInput,
 } from "./embedding.js"
 export { Media } from "./media.js"
-export type {
-  Event as GenerationEvent,
-  Reason as GenerationReason,
-  Snapshot as GenerationSnapshot,
-  Status as GenerationStatus,
-} from "./generation.js"
+export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,
   Tool,
