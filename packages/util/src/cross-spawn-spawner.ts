@@ -51,6 +51,32 @@ const killGroups = () =>
 const unwrap = (value: string | Redacted.Redacted<string>): string =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value
 
+/** Merge process environment overrides using the host platform's deletion rules. */
+export const mergeEnvironment = (
+  inherited: NodeJS.ProcessEnv,
+  overrides: ChildProcess.CommandOptions["env"],
+  extendEnv: boolean | undefined,
+  isWindows: boolean,
+): Record<string, string | undefined> | undefined => {
+  if (overrides === undefined) return extendEnv ? inherited : undefined
+  const result: Record<string, string | undefined> = extendEnv ? { ...inherited } : {}
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      if (isWindows) {
+        const normalized = key.toLowerCase()
+        for (const inheritedKey of Object.keys(result)) {
+          if (inheritedKey.toLowerCase() === normalized) delete result[inheritedKey]
+        }
+      } else {
+        delete result[key]
+      }
+    } else {
+      result[key] = unwrap(value)
+    }
+  }
+  return result
+}
+
 // Node's own NUL check throws an error that includes the value, so NUL is rejected here to keep Redacted values
 // out of errors.
 const findNulCharacter = (command: ChildProcess.StandardCommand): string | undefined => {
@@ -178,13 +204,12 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   })
 
   const env = (opts: ChildProcess.CommandOptions) => {
-    if (opts.env === undefined) return opts.extendEnv ? globalThis.process.env : undefined
-    const result: Record<string, string | undefined> = opts.extendEnv ? { ...globalThis.process.env } : {}
-    for (const [key, value] of Object.entries(opts.env)) {
-      if (value === undefined) delete result[key]
-      else result[key] = unwrap(value)
-    }
-    return result
+    return mergeEnvironment(
+      globalThis.process.env,
+      opts.env,
+      opts.extendEnv,
+      globalThis.process.platform === "win32",
+    )
   }
 
   const input = (x: ChildProcess.CommandInput | undefined): NodeChildProcess.IOType | undefined =>
