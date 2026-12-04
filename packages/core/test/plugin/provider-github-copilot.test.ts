@@ -16,7 +16,9 @@ import {
   copilotEntitlementError,
   decodeOAuthDevice,
   decodeOAuthToken,
+  deviceIntervalMs,
   GithubCopilotPlugin,
+  slowDownWaitMs,
   utilityTitle,
 } from "@opencode/core/plugin/provider/github-copilot"
 import { Message, SystemPart } from "@opencode/ai/effect"
@@ -91,6 +93,32 @@ const modelRequest = Effect.fn(function* (sessionID: Session.ID, kind: SessionRe
     model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gpt-5.4") }),
     kind,
     headers: {},
+  })
+})
+
+describe("GitHub Copilot device-code polling bounds", () => {
+  test("floors sub-second intervals and clamps oversized intervals", () => {
+    // Oracle: the documented device polling range is 1,000–60,000 ms.
+    expect(deviceIntervalMs(0.25)).toBe(1000)
+    expect(deviceIntervalMs(600)).toBe(60_000)
+  })
+
+  test("falls back to five seconds for missing and invalid intervals", () => {
+    // Oracle: absence, non-positive values and non-finite values use the
+    // documented 5,000 ms fallback.
+    expect(deviceIntervalMs()).toBe(5000)
+    expect(deviceIntervalMs(0)).toBe(5000)
+    expect(deviceIntervalMs(-1)).toBe(5000)
+    expect(deviceIntervalMs(Number.NaN)).toBe(5000)
+    expect(deviceIntervalMs(Number.POSITIVE_INFINITY)).toBe(5000)
+  })
+
+  test("slow_down never shortens the current wait and honors a larger server interval", () => {
+    // Oracle: RFC 8628 slow_down adds at least five seconds, while an even
+    // larger valid server interval remains the stricter lower bound.
+    expect(slowDownWaitMs(5000)).toBe(10_000)
+    expect(slowDownWaitMs(10_000, 1)).toBe(15_000)
+    expect(slowDownWaitMs(5000, 20)).toBe(20_000)
   })
 })
 
