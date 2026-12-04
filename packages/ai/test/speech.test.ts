@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { AI } from "../src/effect.js"
+import { AI, Usage } from "../src/effect.js"
 import { Speech, SpeechEvent } from "../src/experimental.js"
 import { Cartesia } from "../src/providers/cartesia.js"
 import { Deepgram } from "../src/providers/deepgram.js"
@@ -458,30 +458,30 @@ describe("SpeechStream media-type tables", () => {
 
 describe("SpeechStream.headerUsage", () => {
   test("returns undefined for blank or whitespace-only header values", () => {
-    expect(SpeechStream.headerUsage("characters", "")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "   ")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "   ")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", undefined)).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "   ")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "   ")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", undefined)).toBeUndefined()
   })
 
   test("returns undefined for negative amounts", () => {
-    expect(SpeechStream.headerUsage("characters", "-5")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "-5")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "-5")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "-5")).toBeUndefined()
   })
 
   test("returns undefined for non-plain spellings instead of reinterpreting them", () => {
-    expect(SpeechStream.headerUsage("characters", "0x10")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "1e3")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "0x10")).toBeUndefined()
-    expect(SpeechStream.headerUsage("credits", "1e3")).toBeUndefined()
-    expect(SpeechStream.headerUsage("characters", "abc")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "0x10")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "1e3")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "0x10")).toBeUndefined()
+    expect(SpeechStream.headerUsage("planCredits", "1e3")).toBeUndefined()
+    expect(SpeechStream.headerUsage("inputCharacters", "abc")).toBeUndefined()
   })
 
   test("keeps plain values unchanged, including an authored zero", () => {
-    expect(SpeechStream.headerUsage("characters", "42")).toEqual({ type: "characters", characters: 42 })
-    expect(SpeechStream.headerUsage("characters", "0")).toEqual({ type: "characters", characters: 0 })
-    expect(SpeechStream.headerUsage("credits", "42")).toEqual({ type: "credits", credits: 42 })
-    expect(SpeechStream.headerUsage("credits", "0")).toEqual({ type: "credits", credits: 0 })
+    expect(SpeechStream.headerUsage("inputCharacters", "42")).toEqual(new Usage({ experimental: { inputCharacters: 42 } }))
+    expect(SpeechStream.headerUsage("inputCharacters", "0")).toEqual(new Usage({ experimental: { inputCharacters: 0 } }))
+    expect(SpeechStream.headerUsage("planCredits", "42")).toEqual(new Usage({ experimental: { planCredits: 42 } }))
+    expect(SpeechStream.headerUsage("planCredits", "0")).toEqual(new Usage({ experimental: { planCredits: 0 } }))
   })
 })

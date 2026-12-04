@@ -403,6 +403,7 @@ describe("live step wiring", () => {
             retry: () => Effect.succeed({ retry: false as const }),
             recoverContinuation: true,
             recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(true)
@@ -460,6 +461,7 @@ describe("live step wiring", () => {
           retry: () => Effect.succeed({ retry: false as const }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       expect(Exit.isSuccess(result) && result.value._tag === "QuotaWall").toBe(false)
@@ -528,6 +530,7 @@ describe("live step wiring", () => {
             retry: () => Effect.succeed({ retry: true as const, attempt: 2, delay: 900_000 }),
             recoverContinuation: true,
             recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(true)
@@ -603,6 +606,7 @@ describe("live step wiring", () => {
           retry: () => Effect.succeed({ retry: true as const, attempt: 2, delay: 900_000 }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       // A failure ending (the bare provider error), not a Retry outcome.
@@ -667,6 +671,7 @@ describe("live step wiring", () => {
           retry: () => Effect.succeed({ retry: true as const, attempt: 2, delay: 5_000 }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       expect(Exit.isSuccess(result)).toBe(true)
@@ -733,6 +738,7 @@ describe("live step wiring", () => {
             Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       expect(Exit.isSuccess(result)).toBe(true)

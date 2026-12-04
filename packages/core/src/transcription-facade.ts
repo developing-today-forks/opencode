@@ -572,7 +572,7 @@ export const transcriptionBody = (
           })),
         }
       : {}),
-    ...(response.usage !== undefined ? { usage: response.usage } : {}),
+    ...(wireUsage(response.usage) !== undefined ? { usage: wireUsage(response.usage) } : {}),
     notices: [],
     provider_metadata: {
       provider: registration.providerID,
@@ -691,23 +691,48 @@ const REQUEST_TIMEOUT = "120 seconds"
  * keeps emitting is never cut off, unlike the batch total above. */
 const STREAM_IDLE_TIMEOUT = "120 seconds"
 
+// The façade's wire envelope keeps its §2.3 usage union ({ type: "tokens" | "seconds" | "characters" | "credits" })
+// across upstream's move of media usage into fields on `Usage`, so callers of the door see the same shape.
+type WireUsage =
+  | { readonly type: "tokens"; readonly input?: number; readonly output?: number; readonly total?: number }
+  | { readonly type: "seconds"; readonly seconds: number }
+  | { readonly type: "characters"; readonly characters: number }
+  | { readonly type: "credits"; readonly credits: number }
+
+const wireUsage = (usage: TranscriptionResponse["usage"]): WireUsage | undefined => {
+  if (usage === undefined) return undefined
+  if (usage.inputTokens !== undefined || usage.outputTokens !== undefined || usage.totalTokens !== undefined)
+    return {
+      type: "tokens",
+      ...(usage.inputTokens !== undefined ? { input: usage.inputTokens } : {}),
+      ...(usage.outputTokens !== undefined ? { output: usage.outputTokens } : {}),
+      ...(usage.totalTokens !== undefined ? { total: usage.totalTokens } : {}),
+    }
+  const seconds = usage.audio?.input?.seconds
+  if (seconds !== undefined) return { type: "seconds", seconds }
+  if (usage.experimental?.inputCharacters !== undefined)
+    return { type: "characters", characters: usage.experimental.inputCharacters }
+  if (usage.experimental?.planCredits !== undefined) return { type: "credits", credits: usage.experimental.planCredits }
+  return undefined
+}
+
 const usageTokens = (
   usage: TranscriptionResponse["usage"],
 ): { input: number; output: number; reasoning: number; cache: { read: number; write: number } } | undefined => {
-  if (usage === undefined) return undefined
+  const wire = wireUsage(usage)
+  if (wire === undefined) return undefined
   const zero = { output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
-  switch (usage.type) {
+  switch (wire.type) {
     case "seconds":
-    case "compute":
-      return { input: Math.round(usage.seconds), ...zero }
+      return { input: Math.round(wire.seconds), ...zero }
     case "characters":
-      return { input: usage.characters, ...zero }
+      return { input: wire.characters, ...zero }
     case "credits":
-      return { input: usage.credits, ...zero }
+      return { input: wire.credits, ...zero }
     case "tokens":
       return {
-        input: usage.input ?? 0,
-        output: usage.output ?? 0,
+        input: wire.input ?? 0,
+        output: wire.output ?? 0,
         reasoning: 0,
         cache: { read: 0, write: 0 },
       }

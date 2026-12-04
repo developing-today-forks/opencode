@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Usage } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { TranscriptionFacade } from "@opencode/core/transcription-facade"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
@@ -217,7 +218,7 @@ describe("TranscriptionFacade envelope (§2.3)", () => {
         language: "en",
         durationSeconds: 2,
         segments: [{ text: "hello", startSeconds: 0, endSeconds: 2, speaker: "A" }],
-        usage: { type: "seconds", seconds: 2 },
+        usage: new Usage({ audio: { input: { seconds: 2 } } }),
       }),
       registration,
       "json",
@@ -256,7 +257,13 @@ describe("TranscriptionFacade stream frames (§7 phase 2)", () => {
   test("the finish frame carries the full §2.3 envelope as transcript.text.done", () => {
     const frame = JSON.parse(
       TranscriptionFacade.transcriptionStreamFrame(
-        { type: "finish", text: "hello", language: "en", durationSeconds: 2, usage: { type: "seconds", seconds: 2 } },
+        {
+          type: "finish",
+          text: "hello",
+          language: "en",
+          durationSeconds: 2,
+          usage: new Usage({ audio: { input: { seconds: 2 } } }),
+        },
         google,
         "json",
       )!,

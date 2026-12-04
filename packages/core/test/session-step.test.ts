@@ -275,6 +275,7 @@ it.effect("fails over a routed request before any output is committed", () =>
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -382,6 +383,7 @@ it.live("hedges to the next target when the first stays silent, and the faster a
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -532,6 +534,7 @@ it.live("a capped primary hedges to the next target when it stays silent, and ga
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -657,6 +660,7 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit, Effect.forkScoped)
 
@@ -771,6 +775,7 @@ it.live("does not hedge when the first target answers in time", () =>
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -863,6 +868,7 @@ it.effect("cools a target that reports an exhausted quota for the quota cooldown
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -949,6 +955,7 @@ it.effect("benches a routed target after repeated non-retryable timeout failures
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
 
     const fail = () =>
@@ -1039,6 +1046,7 @@ it.effect("benches a routed target after repeated non-retryable 402 billing fail
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
 
     const fail = () =>
@@ -1138,6 +1146,7 @@ it.effect("fails over to the next target when the retry hook declines a route fa
         retry: () => Effect.succeed({ retry: false as const }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -1236,6 +1245,7 @@ it.effect("switches to the next credential again on a second quota failure in th
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
 
@@ -1346,6 +1356,7 @@ it.effect("does not fail over within the same message when a quota failure follo
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -1449,6 +1460,7 @@ it.effect("cools a rate-limited target for exactly what the provider asked", () 
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -1558,6 +1570,7 @@ it.effect("holds a rate-limited target until the window the provider reported re
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -1660,6 +1673,7 @@ it.effect("retries the same target before failing over when a route allows more 
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
 
@@ -1756,6 +1770,7 @@ it.live("fails over when a routed provider misses the first-output deadline", ()
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -1866,6 +1881,7 @@ const lastTargetAttempt = (input: {
         },
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
     const elapsedMs = performance.now() - started
@@ -2041,6 +2057,7 @@ it.effect("records the failed attempt that fails over, with the exact error", ()
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2153,6 +2170,7 @@ it.effect("records every failed attempt, including the ones that are retried", (
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
 
@@ -2262,6 +2280,7 @@ it.effect("a granted retry after routed output has started moves to the next mem
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2360,6 +2379,7 @@ it.effect("a rate limit moves the turn to the next target without retrying the s
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2451,6 +2471,7 @@ it.effect("a target that has already given up twice recently is not retried", ()
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2557,6 +2578,7 @@ it.live("a session that failed over hedges back to its origin, not the next fall
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2668,6 +2690,7 @@ describe("escalation follows the route's autonomy", () => {
                 }),
               recoverContinuation: true,
               recoverOverflow: Effect.succeed(false),
+              recoverSignature: Effect.succeed(false),
             })
             .pipe(Effect.exit)
 
@@ -2773,6 +2796,7 @@ it.live("an escalated route races its next target at once, without a configured 
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -2881,6 +2905,7 @@ it.live("a capped primary races its next target at once on an escalated route, w
           }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
@@ -3002,6 +3027,7 @@ describe("the route log and pool health time the model's response, not the step 
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: input.recoverOverflow ?? Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
@@ -3073,6 +3099,7 @@ describe("the route log and pool health time the model's response, not the step 
           new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
         ),
         recoverOverflow: Effect.sleep(WAIT_MS).pipe(Effect.as(true)),
+        recoverSignature: Effect.succeed(false),
       })
 
       expect(Exit.isSuccess(step.result) ? step.result.value._tag : undefined).toBe("Compacted")
@@ -3169,6 +3196,7 @@ describe("SessionStep failover classes (#1806)", () => {
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       return { result, fallbackCalls, fallback }
@@ -3375,6 +3403,7 @@ describe("SessionStep dead and walled legs (code#9549)", () => {
           retry: () => Effect.succeed({ retry: true, attempt: 1, delay: 0 }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
@@ -3502,6 +3531,7 @@ describe("empty-completion streak (#1903)", () => {
             Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
     })
