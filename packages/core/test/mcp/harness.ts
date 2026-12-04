@@ -238,41 +238,6 @@ const makeWorld = (options?: { readonly database?: string }) =>
             Integration.node.replace(input.integration ?? integration()),
           ],
         ),
-<<<<<<< HEAD
-      run,
-      status,
-      /** Waits until the server is no longer pending, and returns its status. */
-      settled: (name: string) =>
-        first(
-          `${name} to settle`,
-          status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
-        ),
-      /** Replaces the config and announces it, as editing a config file does. */
-      configure: (configuration: Configuration) =>
-        Context.get(config, Config.Test)
-          .setEntries([document(configuration)])
-          .pipe(Effect.andThen(run(bus.publish(Event.Updated, { sections: ["*"] }))), Effect.asVoid),
-      /** Closes the Location as eviction does. */
-      close: State.shutdown(Scope.close(scope, Exit.void)),
-    }
-||||||| 1564bd56ea
-      run,
-      status,
-      /** Waits until the server is no longer pending, and returns its status. */
-      settled: (name: string) =>
-        first(
-          `${name} to settle`,
-          status(name).pipe(Effect.map((value) => Option.toArray(Option.fromNullishOr(value && settledOf(value))))),
-        ),
-      /** Replaces the config and announces it, as editing a config file does. */
-      configure: (configuration: Configuration) =>
-        Context.get(config, Config.Test)
-          .setEntries([document(configuration)])
-          .pipe(Effect.andThen(run(bus.publish(Event.Updated, {}))), Effect.asVoid),
-      /** Closes the Location as eviction does. */
-      close: State.shutdown(Scope.close(scope, Exit.void)),
-    }
-=======
         scope,
       )
       const run = <A, E>(effect: Effect.Effect<A, E, Location.Service>) =>
@@ -322,14 +287,13 @@ const makeWorld = (options?: { readonly database?: string }) =>
         configure: (configuration: Configuration) =>
           Context.get(config, Config.Test)
             .setEntries([document(configuration)])
-            .pipe(Effect.andThen(run(bus.publish(Event.Updated, {}))), Effect.asVoid),
+            .pipe(Effect.andThen(run(bus.publish(Event.Updated, { sections: ["*"] }))), Effect.asVoid),
         /** Closes the Location as eviction does. */
         close: State.shutdown(Scope.close(scope, Exit.void)),
       }
     })
 
     return { bus, credentials, pool, open }
->>>>>>> anomaly/dev
   })
 
 export const world = makeWorld()

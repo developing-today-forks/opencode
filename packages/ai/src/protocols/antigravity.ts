@@ -27,7 +27,7 @@ import { Protocol } from "../route/protocol.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type FinishReason,
   type LLMRequest,
@@ -768,7 +768,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
 })
 
 // =============================================================================
-// Stream parsing (the door's consumeSse, as LLMEvents)
+// Stream parsing (the door's consumeSse, as StreamEvents)
 // =============================================================================
 const mapUsage = (usage: UsageMetadata | undefined, metadataKey: string) => {
   if (!usage) return undefined
@@ -804,9 +804,9 @@ const mapFinishReason = (finishReason: string | undefined, hasToolCalls: boolean
   }
 }
 
-const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
+const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   if (state.finishReason === undefined && state.usage === undefined) return []
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   if (state.reasoningId !== undefined)
     lifecycle = Lifecycle.reasoningEnd(
@@ -827,7 +827,8 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
         : providerMetadata(state.providerMetadataKey, { thoughtSignature: state.textSignature }),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: { normalized: mapFinishReason(state.finishReason, state.hasToolCalls), raw: state.finishReason },
+    reason: mapFinishReason(state.finishReason, state.hasToolCalls),
+    raw: state.finishReason,
     usage: mapUsage(state.usage, state.providerMetadataKey),
   })
   return events
@@ -865,7 +866,7 @@ const step = (state: ParserState, event: Event) => {
   }
   if (!candidate?.content) return Effect.succeed([next, []] as const)
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = next.lifecycle
   let reasoningSignature = next.reasoningSignature
   let textSignature = next.textSignature
@@ -886,7 +887,7 @@ const step = (state: ParserState, event: Event) => {
       if (ProviderShared.isRecord(inline) && typeof inline.data === "string" && typeof inline.mimeType === "string") {
         lifecycle = Lifecycle.stepStart(lifecycle, events)
         events.push(
-          LLMEvent.media({
+          StreamEvent.media({
             media: Media.base64(inline.data, inline.mimeType),
             providerMetadata: signature
               ? providerMetadata(state.providerMetadataKey, { thoughtSignature: signature })
@@ -985,7 +986,7 @@ const step = (state: ParserState, event: Event) => {
       lifecycle = Lifecycle.stepStart(lifecycle, events)
       const callSignature = signature ?? pendingSignature
       events.push(
-        LLMEvent.toolCall({
+        StreamEvent.toolCall({
           id,
           name: call.name,
           input: ProviderShared.isRecord(call.args) ? call.args : {},

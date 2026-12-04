@@ -154,44 +154,6 @@ export const Plugin = {
             )
           },
         })
-<<<<<<< HEAD
-        draft.add({
-          name: "move",
-          description:
-            "Move a session to another directory, or omit sessionID to move the current session. The current session moves at the next safe boundary; do not run destination-dependent tools in the same execute call.",
-          input: MoveInput,
-          output: MoveOutput,
-          options: { namespace: "opencode.session", codemode: { pinned: true } },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              const sessionID = input.sessionID ?? context.sessionID
-              const session = yield* ctx.session.get({ sessionID })
-              const directory = AbsolutePath.make(
-                FileAccess.resolvePath(session.location.directory, input.directory.trim()),
-              )
-              // The destination becomes the session's internal directory, so leaving the project
-              // needs the same approval as reaching outside it. The project's own worktrees don't.
-              const target = yield* access.resolve({ path: directory, kind: "directory" })
-              const worktrees = target.externalDirectory
-                ? yield* ctx.worktree.list({ projectID: ctx.location.project.id })
-                : []
-              if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
-                yield* access.authorizeExternal([target], context)
-              yield* ctx.session.move({
-                sessionID,
-                directory,
-                delivery: "steer",
-              })
-              return {
-                output: { sessionID, directory },
-                content: `Moved session ${sessionID} to ${directory}.`,
-              }
-            }).pipe(
-              Effect.mapError(
-                (error) => new ToolFailure({ message: `Unable to move session to ${input.directory}`, error }),
-              ),
-            ),
-        })
         draft.add({
           name: "session_switch_model",
           description:
@@ -224,141 +186,6 @@ export const Plugin = {
             )
           },
         })
-        draft.add({
-          name: "worktree_create",
-          description: "Create a named worktree. Returns its directory.",
-          input: WorktreeCreateInput,
-          output: Worktree.Info,
-          options: { namespace: "opencode", codemode: { pinned: true } },
-          execute: (input) =>
-            ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name }).pipe(
-              Effect.map((output) => ({ output, content: `Created worktree in ${output.directory}.` })),
-              Effect.mapError(
-                (error) => new ToolFailure({ message: `Unable to create worktree ${input.name}`, error }),
-              ),
-            ),
-        })
-        draft.add({
-          name: "worktree_list",
-          description: "List a repository's worktrees.",
-          input: WorktreeListInput,
-          output: Schema.Struct({ worktrees: Worktree.List }),
-          options: { namespace: "opencode", codemode: { pinned: true } },
-          execute: () =>
-            ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
-              Effect.map((worktrees) => ({ output: { worktrees } })),
-              Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-            ),
-        })
-        draft.add({
-          name: "worktree_remove",
-          description:
-            "Remove a worktree. The repository location selects configuration; directory identifies the worktree to remove.",
-          input: WorktreeRemoveInput,
-          output: WorktreeRemoveOutput,
-          options: { namespace: "opencode", codemode: { pinned: true }, permission: "edit" },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              // Removing a worktree deletes files, so it requires the same approval as editing them.
-              const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-              yield* permission.assert({
-                action: "edit",
-                resources: [target.resource],
-                save: [FileAccess.always(target)],
-                ...Permission.invocation(context),
-              })
-              yield* ctx.worktree
-                .remove({
-                  projectID: ctx.location.project.id,
-                  directory: target.absolute,
-                  force: input.force ?? false,
-||||||| 1564bd56ea
-        draft.add({
-          name: "move",
-          description:
-            "Move a session to another directory, or omit sessionID to move the current session. The current session moves at the next safe boundary; do not run destination-dependent tools in the same execute call.",
-          input: MoveInput,
-          output: MoveOutput,
-          options: { namespace: "opencode.session", codemode: { pinned: true } },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              const sessionID = input.sessionID ?? context.sessionID
-              const session = yield* ctx.session.get({ sessionID })
-              const directory = AbsolutePath.make(
-                FileAccess.resolvePath(session.location.directory, input.directory.trim()),
-              )
-              // The destination becomes the session's internal directory, so leaving the project
-              // needs the same approval as reaching outside it. The project's own worktrees don't.
-              const target = yield* access.resolve({ path: directory, kind: "directory" })
-              const worktrees = target.externalDirectory
-                ? yield* ctx.worktree.list({ projectID: ctx.location.project.id })
-                : []
-              if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
-                yield* access.authorizeExternal([target], context)
-              yield* ctx.session.move({
-                sessionID,
-                directory,
-                delivery: "steer",
-              })
-              return {
-                output: { sessionID, directory },
-                content: `Moved session ${sessionID} to ${directory}.`,
-              }
-            }).pipe(
-              Effect.mapError(
-                (error) => new ToolFailure({ message: `Unable to move session to ${input.directory}`, error }),
-              ),
-            ),
-        })
-        draft.add({
-          name: "worktree_create",
-          description: "Create a named worktree. Returns its directory.",
-          input: WorktreeCreateInput,
-          output: Worktree.Info,
-          options: { namespace: "opencode", codemode: { pinned: true } },
-          execute: (input) =>
-            ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name }).pipe(
-              Effect.map((output) => ({ output, content: `Created worktree in ${output.directory}.` })),
-              Effect.mapError(
-                (error) => new ToolFailure({ message: `Unable to create worktree ${input.name}`, error }),
-              ),
-            ),
-        })
-        draft.add({
-          name: "worktree_list",
-          description: "List a repository's worktrees.",
-          input: Schema.Struct({}),
-          output: Schema.Struct({ worktrees: Worktree.List }),
-          options: { namespace: "opencode", codemode: { pinned: true } },
-          execute: () =>
-            ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
-              Effect.map((worktrees) => ({ output: { worktrees } })),
-              Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-            ),
-        })
-        draft.add({
-          name: "worktree_remove",
-          description:
-            "Remove a worktree. The repository location selects configuration; directory identifies the worktree to remove.",
-          input: WorktreeRemoveInput,
-          output: WorktreeRemoveOutput,
-          options: { namespace: "opencode", codemode: { pinned: true }, permission: "edit" },
-          execute: (input, context) =>
-            Effect.gen(function* () {
-              // Removing a worktree deletes files, so it requires the same approval as editing them.
-              const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-              yield* permission.assert({
-                action: "edit",
-                resources: [target.resource],
-                save: [FileAccess.always(target)],
-                ...Permission.invocation(context),
-              })
-              yield* ctx.worktree
-                .remove({
-                  projectID: ctx.location.project.id,
-                  directory: target.absolute,
-                  force: input.force ?? false,
-=======
         // Worktrees and directory-based session moves require the server's local host filesystem,
         // so non-local environments (workspace sandboxes and bare runtimes) never register them.
         if (environment.local) {
@@ -394,7 +221,6 @@ export const Plugin = {
                   sessionID,
                   directory,
                   delivery: "steer",
->>>>>>> anomaly/dev
                 })
                 return {
                   output: { sessionID, directory },
@@ -419,7 +245,7 @@ export const Plugin = {
           draft.add({
             name: "worktree_list",
             description: "List a repository's worktrees.",
-            input: Schema.Struct({}),
+            input: WorktreeListInput,
             output: Schema.Struct({ worktrees: Worktree.List }),
             options: { namespace: "opencode", codemode: { pinned: true, idempotent: true } },
             execute: () =>

@@ -49,19 +49,13 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
-<<<<<<< HEAD
-      .handleRaw("blob.get", (ctx) => blobGet(ctx.params.id, ctx.request))
-      .handle("route.attribution", (ctx) => routeAttribution(ctx.query))
-||||||| 1564bd56ea
-      .handleRaw("blob.get", (ctx) => blobGet(ctx.params.id, ctx.request))
-=======
       .handle("blob.list", (ctx) => blob.list(ctx.query))
       .handleRaw("blob.create", (ctx) => blob.create(ctx.query, ctx.request))
       .handle("blob.get", (ctx) => blob.get(ctx.params.blobID))
       .handleRaw("blob.content", (ctx) => blob.content(ctx.params.blobID, ctx.request))
       .handle("blob.update", (ctx) => blob.update(ctx.params.blobID, ctx.payload))
       .handle("blob.remove", (ctx) => blob.remove(ctx.params.blobID))
->>>>>>> anomaly/dev
+      .handle("route.attribution", (ctx) => routeAttribution(ctx.query))
       .handleRaw("browser.tunnel", (ctx) => browserTunnel(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id))

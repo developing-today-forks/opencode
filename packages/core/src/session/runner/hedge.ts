@@ -1,11 +1,11 @@
 export * as SessionHedge from "./hedge.js"
 
-import { AIError, LLMEvent, ProviderInternalError } from "@opencode/ai/effect"
+import { AIError, ProviderInternalError, StreamEvent } from "@opencode/ai/effect"
 import { type Cause, Deferred, Effect, Exit, Fiber, Option, Queue, type Scope, Stream } from "effect"
 
 /** Events that mean the model has started answering. Nothing is published, and no tool runs, before
  * one of these, which is what makes it safe to run two requests and discard one. */
-const OUTPUT = new Set<LLMEvent["type"]>([
+const OUTPUT = new Set<StreamEvent["type"]>([
   "text-start",
   "text-delta",
   "reasoning-start",
@@ -16,7 +16,7 @@ const OUTPUT = new Set<LLMEvent["type"]>([
   "media",
 ])
 
-export const isOutput = (event: LLMEvent) => OUTPUT.has(event.type)
+export const isOutput = (event: StreamEvent) => OUTPUT.has(event.type)
 
 /**
  * How many events one leg may hold buffered — offered but not yet taken by the consumer — before
@@ -41,18 +41,18 @@ type Settled = { readonly status: "output" | "failed"; readonly at: number }
 
 interface Leg {
   /** Everything the leg has produced, buffered, then whatever it produces next. */
-  readonly stream: Stream.Stream<LLMEvent, AIError>
+  readonly stream: Stream.Stream<StreamEvent, AIError>
   /** Completes on the first output, or when the leg ends or fails without any. */
   readonly settled: Deferred.Deferred<Settled>
   readonly fiber: Fiber.Fiber<void>
 }
 
 const startLeg = (
-  source: Stream.Stream<LLMEvent, AIError>,
+  source: Stream.Stream<StreamEvent, AIError>,
   maxBufferedEvents: number = MAX_LEG_BUFFER_EVENTS,
 ): Effect.Effect<Leg, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const queue = yield* Queue.unbounded<LLMEvent, AIError | Cause.Done>()
+    const queue = yield* Queue.unbounded<StreamEvent, AIError | Cause.Done>()
     const settled = yield* Deferred.make<Settled>()
     let output = false
     let overflowed = false
@@ -105,7 +105,7 @@ const startLeg = (
 
 export interface Started<T> {
   readonly value: T
-  readonly stream: Stream.Stream<LLMEvent, AIError>
+  readonly stream: Stream.Stream<StreamEvent, AIError>
 }
 
 export interface Result<T> {
@@ -115,7 +115,7 @@ export interface Result<T> {
   /** The hedge target's value when one was started, whoever won. */
   readonly hedgeValue: T | undefined
   /** The winner's events from the start, so the caller sees the whole response. */
-  readonly stream: Stream.Stream<LLMEvent, AIError>
+  readonly stream: Stream.Stream<StreamEvent, AIError>
   readonly hedgeStarted: boolean
   /** performance.now() when the winning request was sent, for latency measurement. */
   readonly startedAt: number
@@ -135,7 +135,7 @@ export interface Result<T> {
  * the primary is returned and the caller's usual handling takes over.
  */
 export const race = <T>(input: {
-  readonly primary: Stream.Stream<LLMEvent, AIError>
+  readonly primary: Stream.Stream<StreamEvent, AIError>
   readonly afterMs: number
   readonly deadlineMs: number
   readonly start: Effect.Effect<Option.Option<Started<T>>>

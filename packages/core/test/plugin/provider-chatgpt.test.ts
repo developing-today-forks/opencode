@@ -21,20 +21,13 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
-<<<<<<< HEAD
 import {
   ChatGPTPlugin,
   credentialMethodMismatch,
-  fetchModels,
   refresh,
   revoke,
   verifyIDToken,
 } from "@opencode/core/plugin/provider/chatgpt"
-||||||| 1564bd56ea
-import { ChatGPTPlugin, fetchModels, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
-=======
-import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
->>>>>>> anomaly/dev
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"

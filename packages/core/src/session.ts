@@ -1,16 +1,8 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
-<<<<<<< HEAD
-import { DateTime, Effect, Equal, Layer, Context, Option, Stream } from "effect"
-import { LLMClient } from "@opencode/ai/effect"
-||||||| 1564bd56ea
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
-import { LLMClient } from "@opencode/ai/effect"
-=======
 import { AI } from "@opencode/ai/effect"
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
->>>>>>> anomaly/dev
+import { DateTime, Effect, Equal, Layer, Context, Option, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
@@ -40,12 +32,8 @@ import {
   AlreadyExistsError,
   AttachmentError,
   BusyError,
-<<<<<<< HEAD
-  CommandConflictError,
-||||||| 1564bd56ea
-=======
   ClosedError,
->>>>>>> anomaly/dev
+  CommandConflictError,
   CompactionConflictError,
   ForkEmptyError,
   InboxConflictError,
@@ -139,12 +127,8 @@ export {
   AlreadyExistsError,
   AttachmentError,
   BusyError,
-<<<<<<< HEAD
-  CommandConflictError,
-||||||| 1564bd56ea
-=======
   ClosedError,
->>>>>>> anomaly/dev
+  CommandConflictError,
   CompactionConflictError,
   ForkEmptyError,
   InboxConflictError,
@@ -311,21 +295,13 @@ export interface Interface {
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
-<<<<<<< HEAD
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
+  readonly resume: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (
     sessionID: SessionSchema.ID,
     options?: { readonly resume?: boolean; readonly force?: boolean },
   ) => Effect.Effect<boolean>
-||||||| 1564bd56ea
-  readonly resume: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
-=======
-  readonly resume: (
-    sessionID: SessionSchema.ID,
-  ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
-  readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
->>>>>>> anomaly/dev
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>

@@ -243,7 +243,6 @@ test("foreign typed failures settle as Tool.Error at the untrusted boundary", as
   expect(error.message).toBe("transport died")
 })
 
-<<<<<<< HEAD
 test("execute exposes the std library", async () => {
   const result = await Effect.runPromise(
     createCodeMode(new Map()).execute({ code: "return [std.version, std.chunk([1, 2, 3], 2)]" }, context),
@@ -251,8 +250,8 @@ test("execute exposes the std library", async () => {
 
   expect(result.output.error).toBeUndefined()
   expect(result.content).toEqual([{ type: "text", text: '["1.0.0",[[1,2],[3]]]' }])
-||||||| 1564bd56ea
-=======
+})
+
 test("permission settlements keep their reason through tool error wrappers", async () => {
   const settlements = [
     new Permission.BlockedError({
@@ -292,7 +291,6 @@ test("permission hard declines remain defects at the settlement boundary", async
 
   expect(exit._tag).toBe("Failure")
   if (exit._tag === "Failure") expect(exit.cause).toEqual(Cause.die(decline))
->>>>>>> anomaly/dev
 })
 
 test("execute rejects filesystem fetches", async () => {

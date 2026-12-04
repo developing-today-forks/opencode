@@ -1129,6 +1129,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           yield* insertMessage(db, event, {
             id: input.id,
             type: "user",
+            delivery: input.delivery,
             metadata: input.payload.metadata,
             text: input.payload.text,
             files: input.payload.files,
@@ -1140,6 +1141,7 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           yield* insertMessage(db, event, {
             id: input.id,
             type: "synthetic",
+            delivery: input.delivery,
             text: input.payload.text,
             description: input.payload.description,
             metadata: input.payload.metadata,

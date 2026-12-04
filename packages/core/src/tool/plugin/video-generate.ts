@@ -24,15 +24,7 @@ import { VideoGeneration } from "../../video-generation.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
-<<<<<<< HEAD
-const CHUNK = 4 * 1024 * 1024
 const URL_TYPES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
-||||||| 1564bd56ea
-const CHUNK = 4 * 1024 * 1024
-const URL_TYPES: Record<string, string> = {
-=======
-const URL_TYPES: Record<string, string> = {
->>>>>>> anomaly/dev
   mp4: "video/mp4",
   mov: "video/quicktime",
   webm: "video/webm",

@@ -252,47 +252,11 @@ describe("Shell on the process daemon", () => {
           // ten lines after it are never read.
           const big = yield* shell.create({ shell: "/bin/sh", command: "big" })
           env.daemon.output(1, `${"y".repeat(17 * 1024 * 1024)}\n${lines(10)}`)
-<<<<<<< HEAD
-          expect((yield* shell.result(big, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 1 (over 1024 KB); full output saved to ${big.file}]`,
-          )
-
-          // A cut-off line that started too far back to look for.
-          const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
-          env.daemon.output(2, `short\n${"x".repeat(2 * 1024 * 1024)}`)
-          expect((yield* shell.result(wide, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${wide.file}]`,
-          )
-
-          // The same, ending with a newline: the line's start is still too far back to know.
-          const ended = yield* shell.create({ shell: "/bin/sh", command: "ended" })
-          env.daemon.output(3, `short\n${"x".repeat(2 * 1024 * 1024)}\n`)
-          expect((yield* shell.result(ended, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${ended.file}]`,
-          )
-||||||| 1564bd56ea
-          expect((yield* shell.result(big, { wait: 0 })).capture?.output).toEndWith(
-            `line 10\n\n[showing the last 10 lines; full output saved to ${big.file}]`,
-          )
-
-          // A cut-off line that started too far back to look for.
-          const wide = yield* shell.create({ shell: "/bin/sh", command: "wide" })
-          env.daemon.output(2, `short\n${"x".repeat(2 * 1024 * 1024)}`)
-          expect((yield* shell.result(wide, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${wide.file}]`,
-          )
-
-          // The same, ending with a newline: the line's start is still too far back to know.
-          const ended = yield* shell.create({ shell: "/bin/sh", command: "ended" })
-          env.daemon.output(3, `short\n${"x".repeat(2 * 1024 * 1024)}\n`)
-          expect((yield* shell.result(ended, { wait: 0 })).capture?.output).toEndWith(
-            `\n\n[showing the last 50 KB of line 2 (over 1024 KB); full output saved to ${ended.file}]`,
-          )
-=======
           const output = (yield* shell.result(big, { wait: 0 })).capture?.output
-          expect(output).toContain(`y\n\n[17.0 MB cut; full output saved to ${big.file}]\n\ny`)
-          expect(output).toEndWith("line 10")
->>>>>>> anomaly/dev
+          expect(output).toContain(`y\n\n[part of line 1 of 1 cut (10.0 MB); full output saved to ${big.file}]\n\ny`)
+          expect(output).toEndWith(
+            `\n\n[output capped at 10.0 MB; later output was discarded; full output saved to ${big.file}]`,
+          )
         }),
       )
     }),

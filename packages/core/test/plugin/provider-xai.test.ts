@@ -1,26 +1,12 @@
-<<<<<<< HEAD
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit, Schema } from "effect"
-||||||| 1564bd56ea
-import { describe, expect } from "bun:test"
-import { Effect } from "effect"
-=======
-import { describe, expect } from "bun:test"
-import { Effect } from "effect"
 import { App } from "@opencode/core/app"
->>>>>>> anomaly/dev
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
-<<<<<<< HEAD
 import { MAX_DEVICE_LIFETIME_SECONDS } from "@opencode/core/plugin/provider/expires"
-import { decode, deviceDeadline, deviceIntervalMs, XAIPlugin } from "@opencode/core/plugin/provider/xai"
-||||||| 1564bd56ea
-import { XAIPlugin } from "@opencode/core/plugin/provider/xai"
-=======
-import { revoke, XAIPlugin } from "@opencode/core/plugin/provider/xai"
->>>>>>> anomaly/dev
+import { decode, deviceDeadline, deviceIntervalMs, revoke, XAIPlugin } from "@opencode/core/plugin/provider/xai"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { testEffect } from "../lib/effect"

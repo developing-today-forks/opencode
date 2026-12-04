@@ -1,11 +1,5 @@
-<<<<<<< HEAD
-import { beforeEach, describe, expect, test } from "bun:test"
-||||||| 1564bd56ea
-import { beforeEach, expect } from "bun:test"
-=======
 import { TestAI } from "@opencode/ai/testing"
-import { beforeEach, expect } from "bun:test"
->>>>>>> anomaly/dev
+import { beforeEach, describe, expect, test } from "bun:test"
 import {
   AIError,
   InvalidRequestError,

@@ -125,83 +125,6 @@ const richSnapshot = (name = "Acme") => {
 }
 
 describe("ModelsDevPlugin", () => {
-<<<<<<< HEAD
-  for (const enabled of [true, false]) {
-    isolated.effect(`uses the ${enabled ? "recommended" : "first"} API and its variants`, () =>
-      Effect.gen(function* () {
-        const providerID = Provider.ID.make("acme")
-        const modelID = Model.ID.make("acme-1")
-        const source = yield* ModelsDev.Service
-        const location = yield* owner
-        const config = Context.get(location.context, Config.Test)
-        const configure = (recommended_api: boolean) =>
-          config.setEntries([
-            new Document({ type: "document", info: Info.make({ experimental: { recommended_api } }) }),
-          ])
-        yield* configure(false)
-        yield* ModelsDevPlugin.effect(location.host).pipe(
-          Effect.provideService(ModelsDev.Service, source),
-          Effect.provideContext(location.context),
-        )
-        yield* activate(location.providers)
-        if (enabled) {
-          yield* source.get(true)
-          yield* configure(true)
-          yield* location.bus.publish(Event.Updated, { sections: ["*"] }).pipe(Effect.provideContext(location.context))
-          yield* drain
-        }
-        const model = required(yield* location.models.get(providerID, modelID))
-        expect(model.package).toBe(
-          enabled ? "@opencode/ai/providers/google/interactions" : "@opencode/ai/providers/google",
-        )
-        expect(model.settings?.baseURL).toBe(`https://api.acme.test/${enabled ? "v1beta" : "v1"}`)
-        expect(model.variants.find((variant) => variant.id === "low")?.settings).toEqual(
-          enabled
-            ? { thinkingLevel: "low", thinkingSummaries: "auto" }
-            : { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } },
-        )
-      }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
-    )
-  }
-||||||| 1564bd56ea
-  for (const enabled of [true, false]) {
-    isolated.effect(`uses the ${enabled ? "recommended" : "first"} API and its variants`, () =>
-      Effect.gen(function* () {
-        const providerID = Provider.ID.make("acme")
-        const modelID = Model.ID.make("acme-1")
-        const source = yield* ModelsDev.Service
-        const location = yield* owner
-        const config = Context.get(location.context, Config.Test)
-        const configure = (recommended_api: boolean) =>
-          config.setEntries([
-            new Document({ type: "document", info: Info.make({ experimental: { recommended_api } }) }),
-          ])
-        yield* configure(false)
-        yield* ModelsDevPlugin.effect(location.host).pipe(
-          Effect.provideService(ModelsDev.Service, source),
-          Effect.provideContext(location.context),
-        )
-        yield* activate(location.providers)
-        if (enabled) {
-          yield* source.get(true)
-          yield* configure(true)
-          yield* location.bus.publish(Event.Updated, {}).pipe(Effect.provideContext(location.context))
-          yield* drain
-        }
-        const model = required(yield* location.models.get(providerID, modelID))
-        expect(model.package).toBe(
-          enabled ? "@opencode/ai/providers/google/interactions" : "@opencode/ai/providers/google",
-        )
-        expect(model.settings?.baseURL).toBe(`https://api.acme.test/${enabled ? "v1beta" : "v1"}`)
-        expect(model.variants.find((variant) => variant.id === "low")?.settings).toEqual(
-          enabled
-            ? { thinkingLevel: "low", thinkingSummaries: "auto" }
-            : { thinkingConfig: { includeThoughts: true, thinkingLevel: "low" } },
-        )
-      }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
-    )
-  }
-=======
   isolated.effect("uses the recommended API and its variants", () =>
     Effect.gen(function* () {
       const providerID = Provider.ID.make("acme")
@@ -222,7 +145,6 @@ describe("ModelsDevPlugin", () => {
       })
     }).pipe(Effect.provide(models(path.join(import.meta.dir, "fixtures", "models-dev.json")))),
   )
->>>>>>> anomaly/dev
 
   isolated.effect("shares definitions between Locations while provider and model edits own their copies", () =>
     Effect.gen(function* () {

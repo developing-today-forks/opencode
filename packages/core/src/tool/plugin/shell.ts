@@ -60,7 +60,6 @@ const description = (shell?: string, codeMode = false) =>
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
   ].join(" ")
 
-<<<<<<< HEAD
 const timeoutInput = (foreground: number) =>
   Schema.optionalKey(NonNegativeInt).annotate({
     description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
@@ -83,40 +82,6 @@ const inputSchema = (foregroundTimeout: number) =>
   })
 
 export const Input = inputSchema(DEFAULT_TIMEOUT_MS)
-||||||| 1564bd56ea
-const timeoutInput = (foreground: number) =>
-  Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Optional timeout in milliseconds (default ${foreground}). When it expires, a foreground command moves to the background and a background command is stopped.`,
-  })
-
-export const Input = Schema.Struct({
-  command: Schema.String.annotate({ description: "Shell command string to execute" }),
-  workdir: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
-  }),
-  timeout: timeoutInput(DEFAULT_TIMEOUT_MS),
-  background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
-  }),
-})
-=======
-export const Input = Schema.Struct({
-  command: Schema.String.annotate({ description: "Shell command string to execute" }),
-  workdir: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
-  }),
-  timeout: Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}). When it expires, a foreground command moves to the background and a background command is stopped.`,
-  }),
-  background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
-  }),
-})
->>>>>>> anomaly/dev
 
 const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
 
@@ -506,23 +471,13 @@ export const Plugin = {
           execute: (input, context) => {
             // Code Mode input has no timeout or background parameter.
             const background = "background" in input && input.background === true
-<<<<<<< HEAD
-            // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.
-            const foreground = input.timeout || (context.codemode ? CODE_MODE_TIMEOUT_MS : configuredTimeout())
-            const timeout = background ? (input.timeout ?? 0) : foreground
-||||||| 1564bd56ea
-            // A foreground timeout of 0 falls back to the default, so a call can't block until the command exits.
-            const foreground = input.timeout || (context.codemode ? CODE_MODE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS)
-            const timeout = background ? (input.timeout ?? 0) : foreground
-=======
             // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
             // the script's own timeout moves the script, with the command, to the background. An automation's has no one
             // to move it to, so it runs until it exits or the automation's time limit stops the program.
             const stops = background || context.codemode === true
             // A direct call's foreground timeout of 0 falls back to the default, so it can't block until the command exits.
             const requested = "timeout" in input ? input.timeout : undefined
-            const timeout = stops ? (requested ?? 0) : requested || DEFAULT_TIMEOUT_MS
->>>>>>> anomaly/dev
+            const timeout = stops ? (requested ?? 0) : requested || configuredTimeout()
             let finalTimeout = timeout
             // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
             return Effect.uninterruptibleMask((restore) =>
@@ -577,13 +532,8 @@ export const Plugin = {
                       metadata: {
                         sessionID: context.sessionID,
                         callID: (yield* CodeModeTool.Parent) ?? context.id,
-<<<<<<< HEAD
                         ...(background && timeout > 0 ? { timeout } : {}),
-||||||| 1564bd56ea
-                      metadata: { sessionID: context.sessionID, callID: (yield* CodeModeTool.Parent) ?? context.id },
-=======
                         ...(background ? { background: true } : {}),
->>>>>>> anomaly/dev
                       },
                       waited: timeoutBackgrounds,
                       toolCall: {

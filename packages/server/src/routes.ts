@@ -193,12 +193,8 @@ function makeRoutes(
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
-<<<<<<< HEAD
     MessagingEmbedding.node.replace(MessagingEmbedding.configured({ autostart: options.embedding?.autostart })),
-||||||| 1564bd56ea
-=======
     PushList.node.replace(PushList.configured(options.experimental?.push)),
->>>>>>> anomaly/dev
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),

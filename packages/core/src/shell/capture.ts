@@ -19,6 +19,8 @@ export type OutputStore = {
   readonly read: (start: number, length: number) => Effect.Effect<Buffer>
   readonly newlines: () => number | undefined
   readonly error: () => string | undefined
+  readonly truncated?: () => boolean
+  readonly missing?: () => Effect.Effect<boolean>
   readonly ensureFile: () => Effect.Effect<void>
   readonly removeFile: () => Effect.Effect<void>
 }
@@ -75,6 +77,14 @@ export const localFileSize = (file: string) =>
     ),
   )
 
+export const localFileMissing = (file: string) =>
+  Effect.promise(() =>
+    stat(file).then(
+      () => false,
+      () => true,
+    ),
+  )
+
 export const removeLocalFile = (file: string) => Effect.promise(() => unlink(file).catch(() => {}))
 
 export const readLocalRange = (file: string, start: number, length: number) =>
@@ -119,13 +129,25 @@ export const createCapture = Effect.fnUntraced(function* (
   storagePath: string,
   runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
   onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
+  maxBytes = Number.POSITIVE_INFINITY,
 ) {
   let size = 0
   let newlines = 0
+  let truncated = false
   let outputError: string | undefined
   const scan = (chunk: Uint8Array) => {
     for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) newlines++
     size += chunk.length
+  }
+  const bound = (chunk: Uint8Array) => {
+    const room = maxBytes - size
+    if (room <= 0) {
+      truncated = true
+      return undefined
+    }
+    const kept = chunk.length <= room ? chunk : chunk.subarray(0, room)
+    if (kept.length < chunk.length) truncated = true
+    return kept
   }
   if (target.local) {
     const stream = yield* Effect.acquireRelease(
@@ -162,14 +184,18 @@ export const createCapture = Effect.fnUntraced(function* (
       size: () => (outputError === undefined ? Effect.succeed(size) : localFileSize(storagePath)),
       newlines: () => (outputError === undefined ? newlines : undefined),
       error: () => outputError,
+      truncated: () => truncated,
+      missing: () => localFileMissing(storagePath),
       read: (start: number, length: number) => readLocalRange(storagePath, start, length),
       ensureFile: () => Effect.void,
       removeFile: () => removeLocalFile(storagePath),
       write: (chunk: Uint8Array) =>
         Effect.sync(() => {
           if (outputError !== undefined) return
-          stream.write(chunk)
-          scan(chunk)
+          const kept = bound(chunk)
+          if (!kept) return
+          stream.write(kept)
+          scan(kept)
         }),
       finish: () => Effect.void,
       dispose: () => closeStream(stream),
@@ -270,6 +296,8 @@ export const createCapture = Effect.fnUntraced(function* (
     size: () => Effect.succeed(size),
     newlines: () => newlines,
     error: () => outputError,
+    truncated: () => truncated,
+    missing: () => Effect.succeed(false),
     read: (start: number, length: number) =>
       Effect.gen(function* () {
         if (length <= 0 || start >= size) return Buffer.alloc(0)
@@ -304,13 +332,15 @@ export const createCapture = Effect.fnUntraced(function* (
       }),
     write: (chunk: Uint8Array) =>
       Effect.gen(function* () {
+        const bounded = bound(chunk)
+        if (!bounded) return
         let offset = 0
-        while (offset < chunk.length) {
+        while (offset < bounded.length) {
           const stopped = yield* lock.withPermits(1)(
             Effect.gen(function* () {
               if (removed || outputError !== undefined) return true
-              const sliceEnd = Math.min(chunk.length, offset + Math.max(1, REMOTE_CHUNK_BYTES - pendingBytes))
-              const slice = offset === 0 && sliceEnd === chunk.length ? chunk : chunk.slice(offset, sliceEnd)
+              const sliceEnd = Math.min(bounded.length, offset + Math.max(1, REMOTE_CHUNK_BYTES - pendingBytes))
+              const slice = offset === 0 && sliceEnd === bounded.length ? bounded : bounded.slice(offset, sliceEnd)
               offset = sliceEnd
               scan(slice)
               appendTail(slice)

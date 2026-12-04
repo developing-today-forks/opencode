@@ -233,7 +233,6 @@ describe("DigitalOceanPlugin", () => {
     }),
   )
 
-<<<<<<< HEAD
   test("parses expires_in only as a plain unsigned decimal integer (#771)", () => {
     expect(expiresInSeconds("3600")).toBe(3600)
     expect(expiresInSeconds("0")).toBe(0)
@@ -252,8 +251,7 @@ describe("DigitalOceanPlugin", () => {
     expect(expiresInSeconds("2592001")).toBe(2592000)
     expect(expiresInSeconds("3600")).toBe(3600)
   })
-||||||| 1564bd56ea
-=======
+
   it.effect("revokes the access token when the login is removed", () =>
     Effect.gen(function* () {
       const fixture = yield* discovery
@@ -279,7 +277,6 @@ describe("DigitalOceanPlugin", () => {
       expect(yield* credentials.list(integrationID)).toEqual([])
     }),
   )
->>>>>>> anomaly/dev
 
   it.live("completes browser OAuth independently of router discovery and releases the listener", () =>
     Effect.gen(function* () {

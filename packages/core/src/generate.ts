@@ -7,9 +7,9 @@ import {
   Media,
   Message,
   type GenerationOptionsFields,
-  type LLMEvent,
   type LLMRequest,
-  type LLMResponse,
+  type StreamEvent,
+  type TextResponse,
   type ToolChoice,
   type ToolEntryInput,
   type Usage,
@@ -221,8 +221,8 @@ export type CompletionError = ModelSelectionError | UnavailableError | Membershi
 
 export interface Interface {
   /** One stateless completion for the OpenAI-compatible doors (#1405), with route failover and ledgering. */
-  readonly complete: (input: CompletionInput) => Effect.Effect<LLMResponse, CompletionError>
-  readonly stream: (input: CompletionInput) => Stream.Stream<LLMEvent, AIError | CompletionError>
+  readonly complete: (input: CompletionInput) => Effect.Effect<TextResponse, CompletionError>
+  readonly stream: (input: CompletionInput) => Stream.Stream<StreamEvent, AIError | CompletionError>
   readonly text: (input: TextInput) => Effect.Effect<string, Error>
   readonly image: (input: ImageRequest) => Effect.Effect<ImageResult, Error>
   readonly decisions: (input: DecisionRequest) => Effect.Effect<DecisionResult, Error>
@@ -574,7 +574,7 @@ export const layer = Layer.effect(
       resolved: ModelResolver.Resolved,
       request: LLMRequest,
       oneShot = false,
-    ): Generator<Effect.Effect<any, any, any>, LLMResponse, any> {
+    ): Generator<Effect.Effect<any, any, any>, TextResponse, any> {
       const observed = observe(resolved)
       const started = Date.now()
       // Membership gate (#2253): a capped provider meters this start against its
@@ -600,7 +600,7 @@ export const layer = Layer.effect(
             const tokens = Exit.isSuccess(exit) ? tokensOf(exit.value.usage) : undefined
             observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
               failure: Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause),
-              outputStarted: Exit.isSuccess(exit) && exit.value.text.length > 0,
+              outputStarted: Exit.isSuccess(exit) && Message.text(exit.value.message).length > 0,
               firstOutputAt: Exit.isSuccess(exit) ? started : undefined,
               tokens,
             })
@@ -637,9 +637,9 @@ export const layer = Layer.effect(
         // Returned tool calls are translated back under the caller's
         // own names whenever this candidate's attestation aliasing
         // engaged (#1443).
-        const unalias = (response: LLMResponse) =>
+        const unalias = (response: TextResponse) =>
           attestation ? MuseAttestation.unaliasResponse(response, attestation) : response
-        const first = yield* Effect.result(attempt(resolved, request, oneShot) as Effect.Effect<LLMResponse, AIError | MembershipFullError, never>)
+        const first = yield* Effect.result(attempt(resolved, request, oneShot) as Effect.Effect<TextResponse, AIError | MembershipFullError, never>)
         if (Result.isSuccess(first)) return unalias(first.success)
         // A membership-gate refusal is not a provider failure: it must not ride
         // the shape-rejection retry against the same capped candidate (#2253).
@@ -662,7 +662,7 @@ export const layer = Layer.effect(
         // silent second billing. Quota/auth failures never reach this branch.
         if (raw !== undefined && failure instanceof AIError && isShapeRejection(failure)) {
           const second = yield* Effect.result(
-            attempt(resolved, canonicalRequest(resolved, effective), oneShot) as Effect.Effect<LLMResponse, AIError | MembershipFullError, never>,
+            attempt(resolved, canonicalRequest(resolved, effective), oneShot) as Effect.Effect<TextResponse, AIError | MembershipFullError, never>,
           )
           if (Result.isSuccess(second)) return unalias(second.success)
           failure = second.failure
@@ -740,7 +740,7 @@ export const layer = Layer.effect(
           const streamFor = (
             current: ReturnType<typeof buildFor>,
             depth: number,
-          ): Stream.Stream<LLMEvent, AIError | CompletionError> => {
+          ): Stream.Stream<StreamEvent, AIError | CompletionError> => {
             const { resolved, raw, effective, request, attestation } = current
             lastResolved = resolved
             lastMuseTarget = current.museTarget
@@ -843,7 +843,7 @@ export const layer = Layer.effect(
             : new UnavailableError({ message: exhausted.failure.message, service: exhausted.failure.service }),
         ),
       )
-      return response.text
+      return Message.text(response.message)
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).

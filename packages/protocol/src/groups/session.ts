@@ -521,13 +521,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.command",
             summary: "Run command",
             description:
-<<<<<<< HEAD
               "Durably admit one slash command and return on admission: an unknown command still fails the request, a known one executes in admission order, and its start, completion and failure arrive as session events and inbox records.",
-||||||| 1564bd56ea
-              "Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes. An archived session is unarchived.",
-=======
-              "Run a named command in the session. Most commands send a prompt, so like session.prompt this returns before the agent finishes.",
->>>>>>> anomaly/dev
           }),
         ),
     )
@@ -592,16 +586,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           command: Schema.String,
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
         }),
-<<<<<<< HEAD
         success: Schema.Struct({ data: SessionInbox.Shell }),
         error: [ConflictError, SessionNotFoundError],
-||||||| 1564bd56ea
-        success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, ServiceUnavailableError],
-=======
-        success: HttpApiSchema.NoContent,
-        error: [ConflictError, SessionNotFoundError, ServiceUnavailableError],
->>>>>>> anomaly/dev
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
@@ -609,13 +595,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.shell",
             summary: "Run shell command",
             description:
-<<<<<<< HEAD
               "Durably admit one shell command in the session's working directory and return on admission. Emits a shell.started event before execution and a shell.ended event with the merged output after.",
-||||||| 1564bd56ea
-              "Execute one shell command in the session's working directory. Emits a shell.started event before execution and a shell.ended event with the merged output after. An archived session is unarchived.",
-=======
-              "Execute one shell command in the session's working directory. Emits a shell.started event before execution and a shell.ended event with the merged output after.",
->>>>>>> anomaly/dev
           }),
         ),
     )

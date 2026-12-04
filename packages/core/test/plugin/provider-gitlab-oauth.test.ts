@@ -321,7 +321,6 @@ describe("GitLabPlugin OAuth", () => {
     }),
   )
 
-<<<<<<< HEAD
   it.effect("fails a refresh whose token response exceeds the OAuth body cap (#1029)", () =>
     Effect.gen(function* () {
       const test = yield* fixture()
@@ -349,8 +348,8 @@ describe("GitLabPlugin OAuth", () => {
       const error = yield* test.integrations.connection.resolve(connectionOf(saved)).pipe(Effect.flip)
       expect(error.message).toBe("HTTP 400")
     }),
-||||||| 1564bd56ea
-=======
+  )
+
   it.effect("revokes the refresh token with the issuing application when the login is removed", () =>
     withEnv({ GITLAB_OAUTH_CLIENT_ID: undefined }, () =>
       Effect.gen(function* () {
@@ -383,7 +382,6 @@ describe("GitLabPlugin OAuth", () => {
         expect(yield* test.credentials.list(integrationID)).toEqual([])
       }),
     ),
->>>>>>> anomaly/dev
   )
 
   for (const invalid of [

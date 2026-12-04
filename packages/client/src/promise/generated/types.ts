@@ -97,8 +97,6 @@ export type SessionInboxDelivery = "steer" | "queue"
 
 export type SessionInboxSyntheticPayload = { text: string; description?: string; metadata?: { [x: string]: JsonValue } }
 
-export type SessionInboxShellPayload = { command: string }
-
 export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
@@ -121,8 +119,6 @@ export type SessionStructuredError = {
   type: string
   message: string
   status?: number
-  provider?: string
-  model?: string
   response?: { body: string }
   retryAfterMs?: number
 }
@@ -157,10 +153,6 @@ export type SessionStatsToolUsage = {
 }
 
 export type SessionStatsActivity = { date: string; steps: number }
-
-export type SessionActivityNameCount = { name: string; count: number }
-
-export type SessionActivitySessions = { total: number; roots: number; subs: number }
 
 export type InstructionEntryKey = string
 
@@ -308,137 +300,6 @@ export type PtyTicketConnectToken = { ticket: string; expires_in: number }
 
 export type CredentialKey = { type: "key"; key: string; metadata?: { [x: string]: JsonValue } }
 
-export type CredentialSessionCookie = {
-  type: "session-cookie"
-  cookie: string
-  workspaceID: string
-  metadata?: { [x: string]: JsonValue }
-}
-
-export type RouteOverrideAction = "avoid" | "prefer" | "allow-over-budget"
-
-export type RouteOverrideWindow = {
-  daysOfWeek?: Array<number | "Infinity" | "-Infinity" | "NaN">
-  daysOfMonth?: Array<number | "Infinity" | "-Infinity" | "NaN">
-  start?: string
-  end?: string
-  timezone?: string
-  dates?: Array<string>
-  excludeDates?: Array<string>
-  excludeWindows?: Array<string>
-  from?: number | "Infinity" | "-Infinity" | "NaN"
-  until?: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type RouteAttemptAttempt = {
-  id: number | "Infinity" | "-Infinity" | "NaN"
-  timeStarted: number | "Infinity" | "-Infinity" | "NaN"
-  timeEnded: number | "Infinity" | "-Infinity" | "NaN"
-  sessionID?: string
-  routeID: string
-  providerID: string
-  modelID: string
-  variant?: string
-  outcome: string
-  errorTag?: string
-  errorCode?: string
-  errorStatus?: number | "Infinity" | "-Infinity" | "NaN"
-  errorMessage?: string
-  retryable?: boolean
-  outputStarted: boolean
-  hedged?: boolean
-  firstTokenMs?: number | "Infinity" | "-Infinity" | "NaN"
-  responseMs?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensPerSecond?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensInput?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensOutput?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensReasoning?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensCacheRead?: number | "Infinity" | "-Infinity" | "NaN"
-  tokensCacheWrite?: number | "Infinity" | "-Infinity" | "NaN"
-  costUsd?: number | "Infinity" | "-Infinity" | "NaN"
-  cacheSavingsUsd?: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type RouteAttemptTargetTotal = {
-  providerID: string
-  modelID: string
-  attempts: number
-  avgFirstTokenMs: number | null
-  avgTokensPerSecond: number | null
-  successes: number
-  failures: number
-  policyRejections: number
-  timeouts: number
-  tokensInput: number
-  tokensOutput: number
-  tokensReasoning: number
-  tokensCacheRead: number
-  tokensCacheWrite: number
-  costUsd: number
-  cacheSavingsUsd: number
-  sessions: number
-  first: number | null
-  last: number | null
-  lastSuccess: number | null
-  lastFailure: number | null
-}
-
-export type RouteAttemptHedgeAccuracy = { providerID: string; modelID: string; hedges: number; wins: number }
-
-export type RouteAttemptErrorBreakdown = {
-  providerID: string
-  modelID: string
-  tag: string | null
-  code: string | null
-  status: number | null
-  count: number
-  lastTime: number
-  lastMessage: string | null
-}
-
-export type RouteAttemptCoverage = {
-  attempts: number
-  providers: number
-  models: number
-  sessions: number
-  routes: number
-  first: number | null
-  last: number | null
-}
-
-export type RouteAttemptRollupRow = {
-  bucket: string | number | "Infinity" | "-Infinity" | "NaN" | null
-  providerID?: string
-  modelID?: string
-  variant?: string | null
-  credentialKey?: string | null
-  attempts: number | "Infinity" | "-Infinity" | "NaN"
-  successes: number | "Infinity" | "-Infinity" | "NaN"
-  tokensInput: number | "Infinity" | "-Infinity" | "NaN"
-  tokensOutput: number | "Infinity" | "-Infinity" | "NaN"
-  tokensReasoning: number | "Infinity" | "-Infinity" | "NaN"
-  tokensCacheRead: number | "Infinity" | "-Infinity" | "NaN"
-  tokensCacheWrite: number | "Infinity" | "-Infinity" | "NaN"
-  tokensCombined: number | "Infinity" | "-Infinity" | "NaN"
-  costUsd: number | "Infinity" | "-Infinity" | "NaN"
-  costRows: number | "Infinity" | "-Infinity" | "NaN"
-  credentialRows: number | "Infinity" | "-Infinity" | "NaN"
-  first: number | "Infinity" | "-Infinity" | "NaN" | null
-  last: number | "Infinity" | "-Infinity" | "NaN" | null
-}
-
-export type RouteAttemptDecision = {
-  id: number | "Infinity" | "-Infinity" | "NaN"
-  time: number | "Infinity" | "-Infinity" | "NaN"
-  sessionID?: string
-  routeID: string
-  selection: string
-  candidates: Array<string>
-  chosen?: string
-  reason: string
-  detail: JsonValue
-}
-
 export type ProjectVcs = string
 
 export type ProjectIcon = { url?: string; override?: string; color?: string }
@@ -526,16 +387,6 @@ export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server
 
 export type MachineReach = { type: "url"; url: string }
 
-export type RouteAttemptAttributionSelection = { mode: string; reason: string }
-
-export type RouteAttemptAttributionFailover = {
-  providerID: string
-  modelID: string
-  variant: string | null
-  errorTag: string | null
-  errorMessage: string | null
-}
-
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -552,74 +403,6 @@ export type SpaceEpoch = string
 
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
-export type MessagingDelivery = "none" | "inbox" | "wake"
-
-export type MessagingOp = {
-  seq: number
-  kind: string
-  writer: string
-  time: number | "Infinity" | "-Infinity" | "NaN"
-  viewers: Array<string>
-  reason?: string
-}
-
-export type MessagingMatchMode = "exact" | "regex" | "fuzzy" | "semantic" | "hybrid" | "advanced"
-
-export type MessagingVisibilityResult = {
-  topic: string
-  seq: number
-  targets: Array<number>
-  viewers: Array<string>
-  default: boolean
-}
-
-export type MessagingWriteMode = "open" | "readonly" | "limited"
-
-export type MessagingWriter = { session: string; children?: boolean; ancestors?: boolean }
-
-export type MessagingParticipant = {
-  session: string
-  title?: string
-  reads: number
-  writes: number
-  first?: number | "Infinity" | "-Infinity" | "NaN"
-  last?: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type MessagingSessionBrief = {
-  id: string
-  title?: string
-  agent?: string
-  status: "running" | "idle"
-  created?: number | "Infinity" | "-Infinity" | "NaN"
-  updated?: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type MessagingLogPart =
-  | "user"
-  | "output"
-  | "thinking"
-  | "tools"
-  | "results"
-  | "system"
-  | "synthetic"
-  | "shell"
-  | "events"
-  | "compaction"
-
-export type MessagingPreset = { name: string; template: string; description: string; policy: string; value?: string }
-
-export type MessagingVar = {
-  name: string
-  kind: "constant" | "context" | "time" | "custom"
-  description: string
-  template?: string
-  value?: string
-  scope?: string
-}
-
-export type MessagingModelProgress = { file: string; received: number; total?: number }
-
 export type VcsBranch = { current?: string; default?: string }
 
 export type VcsBase = { name: string; ref: string; source: "reflog" | "default" }
@@ -629,7 +412,6 @@ export type VcsFileStatus = {
   additions: number
   deletions: number
   status: "added" | "deleted" | "modified"
-  more?: true
 }
 
 export type VcsBranchList = Array<string>
@@ -650,95 +432,6 @@ export type ConfigModelReasoning =
   | { supported: false }
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
 
-export type ConfigModelDesignations = {
-  [x: string]: { purposes: Array<string>; capabilities?: Array<string>; source?: string }
-}
-
-export type ConfigModelRouteProviderRoutes = {
-  [x: string]: {
-    providers: Array<string>
-    selection?: "ordered" | "round-robin" | "weighted"
-    weights?: { [x: string]: number }
-    windows?: { [x: string]: string | { name: string; invert?: boolean } }
-    schedules?: Array<{
-      id?: string
-      targets?: Array<string>
-      when:
-        | {
-            daysOfWeek?: Array<
-              | "sun"
-              | "sunday"
-              | "mon"
-              | "monday"
-              | "tue"
-              | "tuesday"
-              | "tues"
-              | "wed"
-              | "wednesday"
-              | "thu"
-              | "thursday"
-              | "thur"
-              | "thurs"
-              | "fri"
-              | "friday"
-              | "sat"
-              | "saturday"
-              | number
-              | string
-            >
-            daysOfMonth?: Array<-1 | number | string>
-            dates?: Array<string>
-            excludeDates?: Array<string>
-            excludeWindows?: Array<string>
-            start?: string
-            end?: string
-            timezone?: string
-            from?: number
-            until?: number
-          }
-        | string
-      factor?: number
-      weight?: number
-      note?: string
-    }>
-  }
-}
-
-export type ConfigModelRouteWindows = {
-  [x: string]: {
-    daysOfWeek?: Array<
-      | "sun"
-      | "sunday"
-      | "mon"
-      | "monday"
-      | "tue"
-      | "tuesday"
-      | "tues"
-      | "wed"
-      | "wednesday"
-      | "thu"
-      | "thursday"
-      | "thur"
-      | "thurs"
-      | "fri"
-      | "friday"
-      | "sat"
-      | "saturday"
-      | number
-      | string
-    >
-    daysOfMonth?: Array<-1 | number | string>
-    dates?: Array<string>
-    excludeDates?: Array<string>
-    excludeWindows?: Array<string>
-    start?: string
-    end?: string
-    timezone?: string
-    from?: number
-    until?: number
-  }
-}
-
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
 
 export type LocationPublicRef = { directory: AbsolutePath }
@@ -757,22 +450,6 @@ export type LocationPublicInfo = {
 }
 
 export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
-
-export type SessionRouteUsage = {
-  lastServing: {
-    leaf: string
-    providerID: ProviderID
-    modelID: string
-    variant: string | null
-    routeID: string
-    outcome: string
-    attemptedLeaf: string
-    failedOver: boolean
-    failedOverTo: string | null
-    hedged: boolean
-    timeStarted: number
-  }
-}
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
 
@@ -807,7 +484,6 @@ export type SessionMessageSynthetic = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
-  delivery?: "steer" | "queue"
   text: string
   description?: string
   type: "synthetic"
@@ -834,8 +510,6 @@ export type SessionMessageCompactionRunning = {
 
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
-export type SessionAuthoritativeCost = { cost: MoneyUSD; cacheSavings: MoneyUSD; tokens: TokenUsageInfo }
-
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
@@ -860,16 +534,6 @@ export type PromptFileAttachment = {
 
 export type PromptAgentAttachment = { name: string; mention?: PromptMention }
 
-export type PromptInputFileAttachment = {
-  uri: string
-  source?: PromptFileSource
-  name?: string
-  description?: string
-  mention?: PromptMention
-}
-
-export type PromptInputSkillAttachment = { id: SkillID; mention?: PromptMention }
-
 export type PromptSkillAttachment = { id: SkillID; name: SkillName; text?: string; mention?: PromptMention }
 
 export type SessionMessageSkill = {
@@ -887,7 +551,6 @@ export type SkillInfo = {
   name: SkillName
   description?: string
   autoinvoke?: boolean
-  vars?: boolean
   path: AbsolutePath
   content: string
 }
@@ -898,15 +561,6 @@ export type SessionInboxSynthetic = {
   time: { created: number }
   type: "synthetic"
   payload: SessionInboxSyntheticPayload
-  delivery: SessionInboxDelivery
-}
-
-export type SessionInboxShell = {
-  id: SessionMessageID
-  sessionID: SessionID
-  time: { created: number }
-  type: "shell"
-  payload: SessionInboxShellPayload
   delivery: SessionInboxDelivery
 }
 
@@ -1070,14 +724,6 @@ export type SessionStatsTools =
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
 
-export type SessionActivityInfo = {
-  tools: Array<SessionActivityNameCount>
-  skills: Array<SessionActivityNameCount>
-  fleetShellCommands: Array<string>
-  sessions: SessionActivitySessions
-  userTurns: number
-}
-
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
 export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: JsonValue; removed: boolean }>
@@ -1097,27 +743,10 @@ export type SessionMessageAssistantReasoning1 = {
 
 export type ToolContent1 = ToolTextContent | ToolFileContent1
 
-export type ConfigModelRouteTarget =
-  | string
-  | { providerID: string; model: string; variant?: string }
-  | {
-      model: string | { providerID: string; model: string; variant?: string }
-      exclude?: Array<string>
-      defaultVariant?: string
-      variants?: { [x: string]: string | false }
-      until?: number
-      limit?: { context: number }
-      cache_format?: ModelCacheFormat
-      window?: string | { name: string; invert?: boolean }
-    }
-
 export type ModelCompatibility = {
   reasoningField?: ModelReasoningField
   requireReasoning?: boolean
   maxTokensField?: ModelMaxTokensField
-  supportsStore?: boolean
-  supportsStrictMode?: boolean
-  zaiToolStream?: boolean
   requireFinishReason?: boolean
   requireAssistantAfterTool?: boolean
   supportsPromptCacheKey?: boolean
@@ -1133,9 +762,6 @@ export type ProviderCompatibility = {
   reasoningField?: ModelReasoningField
   requireReasoning?: boolean
   maxTokensField?: ModelMaxTokensField
-  supportsStore?: boolean
-  supportsStrictMode?: boolean
-  zaiToolStream?: boolean
   requireFinishReason?: boolean
   requireAssistantAfterTool?: boolean
   supportsPromptCacheKey?: boolean
@@ -1262,7 +888,6 @@ export type ConnectionCredentialInfo = {
   id: CredentialID
   label: string
   method: "key" | "oauth" | "external"
-  methodID?: IntegrationMethodID
   status?: ConnectionStatus
 }
 
@@ -1287,29 +912,6 @@ export type McpServer = {
 }
 
 export type McpResourceCatalog = { resources: Array<McpResource>; templates: Array<McpResourceTemplate> }
-
-export type RouteOverrideInfo = {
-  id: string
-  action: RouteOverrideAction
-  providers: Array<string>
-  models: Array<string>
-  routes: Array<string>
-  fixed: boolean
-  factor?: number | "Infinity" | "-Infinity" | "NaN"
-  weight?: number | "Infinity" | "-Infinity" | "NaN"
-  schedule?: RouteOverrideWindow
-  until?: number | "Infinity" | "-Infinity" | "NaN"
-  text: string
-  source: "user" | "interpreter"
-  createdAt: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type RouteAttemptStats = {
-  targets: Array<RouteAttemptTargetTotal>
-  hedges: Array<RouteAttemptHedgeAccuracy>
-  errors: Array<RouteAttemptErrorBreakdown>
-  coverage: RouteAttemptCoverage
-}
 
 export type Project = {
   id: ProjectID
@@ -1530,76 +1132,9 @@ export type MachineInvite = {
   reach: Array<MachineReach | { type: "iroh" }>
 }
 
-export type RouteAttemptMessageAttribution = {
-  messageID: string
-  providerID: string
-  modelID: string
-  variant: string | null
-  routeID: string | null
-  selection: RouteAttemptAttributionSelection | null
-  failover: RouteAttemptAttributionFailover | null
-}
-
 export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
-
-export type MessagingDelivered = { session: string; delivery: MessagingDelivery }
-
-export type MessagingMessage = {
-  id: number
-  topic: string
-  seq: number
-  kind: string
-  type: string
-  writer: string
-  time: number | "Infinity" | "-Infinity" | "NaN"
-  data: string
-  meta?: { [x: string]: JsonValue }
-  reply?: number
-  hidden?: boolean
-  score?: number | "Infinity" | "-Infinity" | "NaN"
-  ops?: Array<MessagingOp>
-}
-
-export type MessagingWindow = { total: number; first: Array<MessagingParticipant>; latest: Array<MessagingParticipant> }
-
-export type MessagingChildWindow = {
-  total: number
-  first: Array<MessagingSessionBrief>
-  latest: Array<MessagingSessionBrief>
-}
-
-export type MessagingLogEntry = {
-  session: string
-  message: string
-  index: number
-  part: MessagingLogPart
-  time: number | "Infinity" | "-Infinity" | "NaN"
-  text: string
-  tool?: string
-  match?: boolean
-  score?: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type MessagingVars = { presets: Array<MessagingPreset>; vars: Array<MessagingVar>; rendered?: string }
-
-export type MessagingModelStatus = {
-  state: "off" | "unavailable" | "pending" | "downloading" | "starting" | "ready" | "error"
-  tier?: string
-  model?: string
-  dimensions?: number
-  path?: string
-  source?: string
-  server?: string
-  endpoint?: string
-  remote?: boolean
-  progress?: Array<MessagingModelProgress>
-  error?: string
-  indexed?: number
-  pending?: number
-  tiers?: Array<{ name: string; model: string; size: string; hardware: string; available: boolean }>
-}
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
@@ -1646,28 +1181,9 @@ export type V2EventServerConnected = {
   data: { stream?: string | undefined }
 }
 
-export type V2EventServerResync = {
-  id: EventID
-  metadata?: { [x: string]: any } | undefined
-  location?: LocationPublicRef | undefined
-  type: "server.resync"
-  data: {}
-}
-
 export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
-
-export type SessionAgentOverride = {
-  model?: ModelRef
-  models?: Array<string>
-  excludedModels?: Array<string>
-  subagentModels?: Array<string>
-  subagentExcludedModels?: Array<string>
-  force?: boolean
-}
-
-export type SessionRouteTarget = { routeID: string; target: ModelRef }
 
 export type SessionMessageModelSelected = {
   id: SessionMessageID
@@ -1759,14 +1275,6 @@ export type GenerateImageResult = {
   native?: GenerateNative
 }
 
-export type SessionInboxCommandPayload = {
-  command: string
-  text: string
-  files?: Array<PromptInputFileAttachment>
-  agents?: Array<PromptAgentAttachment>
-  skills?: Array<PromptInputSkillAttachment>
-}
-
 export type SessionInboxUserPayload = {
   text: string
   files?: Array<PromptFileAttachment>
@@ -1779,7 +1287,6 @@ export type SessionMessageUser = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
-  delivery?: "steer" | "queue"
   text: string
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
@@ -1890,7 +1397,7 @@ export type SessionArchived = {
   type: "session.archived"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; time?: number | undefined }
+  data: { sessionID: SessionID }
 }
 
 export type SessionUnarchived = {
@@ -1968,7 +1475,7 @@ export type SessionExecutionStarted = {
   type: "session.execution.started"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; fleetCtxID?: string }
+  data: { sessionID: SessionID }
 }
 
 export type SessionExecutionSucceeded = {
@@ -1978,7 +1485,7 @@ export type SessionExecutionSucceeded = {
   type: "session.execution.succeeded"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; fleetCtxID?: string }
+  data: { sessionID: SessionID }
 }
 
 export type SessionExecutionFailed = {
@@ -1988,7 +1495,7 @@ export type SessionExecutionFailed = {
   type: "session.execution.failed"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; fleetCtxID?: string; error: SessionStructuredError }
+  data: { sessionID: SessionID; error: SessionStructuredError }
 }
 
 export type SessionExecutionInterrupted = {
@@ -1998,7 +1505,7 @@ export type SessionExecutionInterrupted = {
   type: "session.execution.interrupted"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; fleetCtxID?: string; reason: "user" | "shutdown" | "superseded" | "inactivity" }
+  data: { sessionID: SessionID; reason: "user" | "shutdown" | "superseded" | "inactivity" }
 }
 
 export type SessionInstructionsUpdated = {
@@ -2109,7 +1616,6 @@ export type SessionStepEnded = {
     tokens: TokenUsageInfo
     snapshot?: SnapshotID
     files?: Array<RelativePath>
-    planNotices?: Array<string>
   }
 }
 
@@ -2193,7 +1699,7 @@ export type SessionToolInputStarted = {
   type: "session.tool.input.started"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; name: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; name: string }
 }
 
 export type SessionToolInputEnded = {
@@ -2203,7 +1709,7 @@ export type SessionToolInputEnded = {
   type: "session.tool.input.ended"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; text: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; text: string }
 }
 
 export type SessionToolCalled = {
@@ -2217,7 +1723,6 @@ export type SessionToolCalled = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
-    fleetCtxID?: string
     input: { [x: string]: any }
     executed: boolean
     native?: SessionMessageNative1
@@ -2403,12 +1908,7 @@ export type SessionUsageUpdated = {
   metadata?: { [x: string]: any }
   type: "session.usage.updated"
   location?: LocationRef
-  data: {
-    sessionID: SessionID
-    cost: MoneyUSD
-    tokens: TokenUsageInfo
-    costAuthoritative?: { cost: MoneyUSD; cacheSavings: MoneyUSD; tokens: TokenUsageInfo }
-  }
+  data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
 }
 
 export type SessionTextDelta = {
@@ -2435,7 +1935,7 @@ export type SessionToolInputDelta = {
   metadata?: { [x: string]: any }
   type: "session.tool.input.delta"
   location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; fleetCtxID?: string; delta: string }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; delta: string }
 }
 
 export type SessionToolProgress = {
@@ -2444,13 +1944,7 @@ export type SessionToolProgress = {
   metadata?: { [x: string]: any }
   type: "session.tool.progress"
   location?: LocationRef
-  data: {
-    sessionID: SessionID
-    assistantMessageID: SessionMessageID
-    id: string
-    fleetCtxID?: string
-    metadata: { [x: string]: JsonValue }
-  }
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; metadata: { [x: string]: JsonValue } }
 }
 
 export type SessionCompactionDelta = {
@@ -2469,15 +1963,6 @@ export type FilesystemChanged = {
   type: "filesystem.changed"
   location?: LocationRef
   data: { file: string; event: "add" | "change" | "unlink" }
-}
-
-export type FilesystemWatcherDegraded = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "filesystem.watcher-degraded"
-  location?: LocationRef
-  data: { directory: string; cause: "timeout" | "inotify-limit" | "unsupported" | "error" }
 }
 
 export type ReferenceUpdated = {
@@ -2577,7 +2062,7 @@ export type ConfigUpdated = {
   metadata?: { [x: string]: any }
   type: "config.updated"
   location?: LocationRef
-  data: { sections: Array<string> }
+  data: {}
 }
 
 export type SkillUpdated = {
@@ -2659,24 +2144,6 @@ export type WebsearchUpdated = {
   type: "websearch.updated"
   location?: LocationRef
   data: {}
-}
-
-export type MessagingMessageCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "messaging.message.created"
-  location?: LocationRef
-  data: {
-    topic: string
-    seq: number
-    kind: string
-    type: string
-    writer: string
-    time: number
-    preview: string
-    inbox?: boolean
-  }
 }
 
 export type ExperimentalPushUpdated = {
@@ -2876,7 +2343,6 @@ export type SessionToolSuccess = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
-    fleetCtxID?: string
     content: [ToolContent1, ...Array<ToolContent1>]
     metadata?: { [x: string]: JsonValue }
     executed: boolean
@@ -2895,7 +2361,6 @@ export type SessionToolFailed = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     id: string
-    fleetCtxID?: string
     error: SessionStructuredError
     content?: [ToolContent1, ...Array<ToolContent1>]
     metadata?: { [x: string]: JsonValue }
@@ -2919,91 +2384,6 @@ export type SessionMessageToolStateError1 = {
   metadata?: { [x: string]: JsonValue }
 }
 
-export type ConfigModelRoutes = {
-  [x: string]: {
-    name?: string
-    system?: string
-    class?: string
-    purpose?: string
-    targets?: Array<ConfigModelRouteTarget>
-    include?: Array<string>
-    exclude?: Array<string>
-    contains?: Array<string>
-    notContains?: Array<string>
-    match?: string
-    levels?: Array<string>
-    variantRules?: Array<{ match: string; map: { [x: string]: string | false } }>
-    cache_format?: ModelCacheFormat
-    health?: {
-      firstTokenTimeoutMs?: number | false
-      lastTargetTimeoutMs?: number | false
-      maxResponseTimeMs?: number
-      minOutputTokensPerSecond?: number
-      sampleWindow?: number
-      slowThreshold?: number
-      cooldownMs?: number
-      quotaCooldownMs?: number
-    }
-    nestedTimeout?: "longest" | "shortest" | "own"
-    budgets?: {
-      [x: string]: {
-        requestsPerMinute?: number
-        requestsPerDay?: number
-        tokensPerMinute?: number
-        tokensPerDay?: number
-        softLimit?: number
-      }
-    }
-    hedgeAfterMs?: number
-    attempts?: number
-    autonomy?: "fixed" | "rules" | "adaptive" | "predictive" | "agent"
-    selection?: "ordered" | "round-robin" | "weighted"
-    weights?: { [x: string]: number }
-    schedules?: Array<{
-      id?: string
-      targets?: Array<string>
-      when:
-        | {
-            daysOfWeek?: Array<
-              | "sun"
-              | "sunday"
-              | "mon"
-              | "monday"
-              | "tue"
-              | "tuesday"
-              | "tues"
-              | "wed"
-              | "wednesday"
-              | "thu"
-              | "thursday"
-              | "thur"
-              | "thurs"
-              | "fri"
-              | "friday"
-              | "sat"
-              | "saturday"
-              | number
-              | string
-            >
-            daysOfMonth?: Array<-1 | number | string>
-            dates?: Array<string>
-            excludeDates?: Array<string>
-            excludeWindows?: Array<string>
-            start?: string
-            end?: string
-            timezone?: string
-            from?: number
-            until?: number
-          }
-        | string
-      factor?: number
-      weight?: number
-      note?: string
-    }>
-    limit?: { context: number }
-  }
-}
-
 export type GenerateVideoCreateResponse = { data: GenerateVideoRunning }
 
 export type BlobInfo = BlobImage | BlobVideo | BlobAudio | BlobFile
@@ -3018,7 +2398,7 @@ export type VoiceModelsResponse = { data: { models: Array<VoiceModel>; default?:
 
 export type VoiceSessionResponse = { data: { transport: VoiceTransport } }
 
-export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExternal | CredentialSessionCookie
+export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExternal
 
 export type ConnectionInfo = ConnectionCredentialInfo | ConnectionEnvInfo
 
@@ -3126,73 +2506,6 @@ export type PushDevice = {
   time: { created: number; updated: number }
 }
 
-export type MessagingSendResult = {
-  topic: string
-  seq: number
-  created: boolean
-  forced?: boolean
-  delivered: Array<MessagingDelivered>
-}
-
-export type MessagingQueryResult = {
-  messages: Array<MessagingMessage>
-  more: boolean
-  match?: MessagingMatchMode
-  note?: string
-}
-
-export type MessagingTopic = {
-  name: string
-  exists: boolean
-  kind: string
-  preset?: string
-  owner?: string
-  creator?: string
-  description?: string
-  mode: MessagingWriteMode
-  writers: Array<MessagingWriter>
-  policy: string
-  messages: number
-  created?: number | "Infinity" | "-Infinity" | "NaN"
-  last?: number | "Infinity" | "-Infinity" | "NaN"
-  unread?: number
-  subscribed?: MessagingDelivery
-  writersWindow?: MessagingWindow
-  readersWindow?: MessagingWindow
-  allowedWindow?: MessagingWindow
-}
-
-export type MessagingSessionNode = {
-  id: string
-  title?: string
-  parentID?: string
-  depth: number
-  agent?: string
-  model?: string
-  directory: string
-  status: "running" | "idle"
-  project?: string
-  original?: string
-  created?: number | "Infinity" | "-Infinity" | "NaN"
-  updated?: number | "Infinity" | "-Infinity" | "NaN"
-  outcome?: string
-  children?: number
-  descendants?: number
-  messages?: number
-  cost?: number | "Infinity" | "-Infinity" | "NaN"
-  tokens?: number
-  topics?: number
-  childWindow?: MessagingChildWindow
-}
-
-export type MessagingLog = {
-  entries: Array<MessagingLogEntry>
-  total: number
-  more: boolean
-  match?: MessagingMatchMode
-  note?: string
-}
-
 export type SessionInboxMove = {
   id: SessionMessageID
   sessionID: SessionID
@@ -3208,12 +2521,6 @@ export type ReferenceInfo = {
   description?: string
   hidden?: boolean
   source: ReferenceSource
-}
-
-export type SessionSubagentPolicy = {
-  models?: Array<string>
-  excludedModels?: Array<string>
-  agentOverrides?: { [x: string]: SessionAgentOverride }
 }
 
 export type SessionMessageCompaction =
@@ -3242,6 +2549,19 @@ export type ProviderRequest = {
   body: { [x: string]: any }
 }
 
+export type ProviderInfo = {
+  id: ProviderID
+  canonical?: ProviderID
+  integrationID?: IntegrationID
+  name: string
+  activation: "auto" | "enabled" | "disabled"
+  package: string
+  compatibility?: ProviderCompatibility
+  settings?: ProviderSettings
+  headers?: { [x: string]: string }
+  body?: { [x: string]: any }
+}
+
 export type ModelInfo = {
   id: string
   modelID: string
@@ -3262,10 +2582,49 @@ export type ModelInfo = {
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
   enabled: boolean
-  hidden?: boolean
-  defaultVariant?: string
-  lockVariant?: boolean
   limit: { context: number; input?: number; output: number }
+}
+
+export type SessionInfo = {
+  id: SessionID
+  parentID?: SessionID
+  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
+  projectID: ProjectID
+  agent?: AgentID
+  model?: ModelRef
+  cost: MoneyUSD
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
+  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
+  title?: string
+  subpath?: RelativePath
+  metadata?: SessionMetadata
+  permissions?: PermissionRuleset
+  revert?: SessionRevert
+  location: LocationPublicRef
+}
+
+export type SessionCreated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.created"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    projectID: ProjectID
+    location: LocationRef
+    subpath?: RelativePath
+    parentID?: SessionID
+    slug: string
+    title?: string
+    agent?: AgentID
+    model?: ModelRef
+    metadata?: SessionMetadata
+    permissions?: PermissionRuleset
+    version: string
+  }
 }
 
 export type SessionPermissions = {
@@ -3276,72 +2635,6 @@ export type SessionPermissions = {
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
   data: { sessionID: SessionID; permissions: PermissionRuleset }
-}
-
-export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
-
-export type UsageLimitsInfo = {
-  workspace: { id: string; name?: string; usageURL: string }
-  go?: UsageLimitsGo
-  budgets: Array<UsageLimitsBudget>
-}
-
-export type GenerateImageResponse = { data: GenerateImageResult }
-
-export type SessionInboxCommand = {
-  id: SessionMessageID
-  sessionID: SessionID
-  time: { created: number }
-  type: "command"
-  payload: SessionInboxCommandPayload
-  delivery: SessionInboxDelivery
-}
-
-export type SessionInboxUser = {
-  id: SessionMessageID
-  sessionID: SessionID
-  time: { created: number }
-  type: "user"
-  payload: SessionInboxUserPayload
-  delivery: SessionInboxDelivery
-}
-
-export type SessionMessageAssistantTool = {
-  type: "tool"
-  id: string
-  name: string
-  executed?: boolean
-  native?: SessionMessageNative
-  state:
-    | SessionMessageToolStateStreaming
-    | SessionMessageToolStateRunning
-    | SessionMessageToolStateCompleted
-    | SessionMessageToolStateError
-  time: { created: number; ran?: number; completed?: number }
-}
-
-export type FormFields = [FormField, ...Array<FormField>]
-
-export type SessionInboxItem =
-  | { type: "user"; payload: SessionInboxUserPayload1; delivery: SessionInboxDelivery }
-  | { type: "synthetic"; payload: SessionInboxSyntheticPayload1; delivery: SessionInboxDelivery }
-  | { type: "compaction"; payload: SessionInboxCompactionPayload; delivery: SessionInboxDelivery }
-  | { type: "move"; payload: SessionInboxMovePayload1; delivery: SessionInboxDelivery }
-  | { type: "shell"; payload: SessionInboxShellPayload; delivery: SessionInboxDelivery }
-  | { type: "command"; payload: SessionInboxCommandPayload; delivery: SessionInboxDelivery }
-
-export type SessionMessageAssistantTool1 = {
-  type: "tool"
-  id: string
-  name: string
-  executed?: boolean
-  native?: SessionMessageNative1
-  state:
-    | SessionMessageToolStateStreaming
-    | SessionMessageToolStateRunning1
-    | SessionMessageToolStateCompleted1
-    | SessionMessageToolStateError1
-  time: { created: number; ran?: number; completed?: number }
 }
 
 export type ConfigEntry =
@@ -3376,11 +2669,6 @@ export type ConfigEntry =
         agents?: {
           [x: string]: {
             model?: string | { providerID: string; model: string; variant?: string }
-            models?: Array<string>
-            excluded_models?: Array<string>
-            subagent_models?: Array<string>
-            subagent_excluded_models?: Array<string>
-            max_depth?: number
             request?: { headers?: { [x: string]: string }; body?: { [x: string]: JsonValue } }
             system?: string
             description?: string
@@ -3486,38 +2774,9 @@ export type ConfigEntry =
         plugins?: Array<string | { package: string; options?: { [x: string]: JsonValue } }>
         worktree?: ConfigWorktree
         warming?: boolean | { prompt?: string; interval?: "auto" | (string & {}); duration?: string }
-        messaging?: {
-          presets?: { [x: string]: string }
-          vars?: { [x: string]: string }
-          session_start?: string
-          delivery?: {
-            direct?: "none" | "inbox" | "wake"
-            root?: "none" | "inbox" | "wake"
-            user?: "hidden" | "visible" | "wake"
-          }
-          search?: { match?: "exact" | "regex" | "fuzzy" | "semantic" | "hybrid" | "advanced"; model?: string }
-          embedding?:
-            | string
-            | {
-                tier?: string
-                url?: string
-                sha256?: string
-                size?: number
-                path?: string
-                pooling?: "last" | "mean" | "cls"
-                query?: string
-                server?: string
-                autostart?: boolean
-                gpu_layers?: number
-                threads?: number
-                remote?: { url: string; model: string; key?: string; dimensions?: number }
-              }
-        }
         providers?: {
           [x: string]: {
-            wallScope?: "per-model" | "provider" | "account"
             canonical?: ProviderID
-            instanceOf?: ProviderID
             name?: string
             env?: Array<string>
             package?: string
@@ -3558,26 +2817,12 @@ export type ConfigEntry =
                       cache?: { read?: MoneyUSDPerMillionTokens; write?: MoneyUSDPerMillionTokens }
                     }>
                 disabled?: boolean
-                hidden?: boolean
-                defaultVariant?: string
-                lockVariant?: boolean
                 limit?: { context?: number; input?: number; output?: number }
               }
             }
           }
         }
-        model_designations?: ConfigModelDesignations
-        aliases?: {
-          providers?: { [x: string]: string }
-          models?: { [x: string]: string }
-          variants?: { [x: string]: string }
-        }
         experimental?: {
-          aliases?: {
-            providers?: { [x: string]: string }
-            models?: { [x: string]: string }
-            variants?: { [x: string]: string }
-          }
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
@@ -3601,9 +2846,8 @@ export type ConfigEntry =
           video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
-          location_idle_timeout?: string | false
           subagent_depth?: number
-          shell_timeout?: number
+          location_idle_timeout?: string | false
           policies?: Array<{
             action:
               | "provider.use"
@@ -3617,225 +2861,11 @@ export type ConfigEntry =
             resource: string
             effect: "allow" | "deny"
           }>
-          model_route_demotion?: { threshold?: number; window_ms?: number }
-          routes?: {
-            models?: ConfigModelRoutes
-            providers?: ConfigModelRouteProviderRoutes
-            schedules?: Array<{
-              id?: string
-              providers?: Array<string>
-              models?: Array<string>
-              targets?: Array<string>
-              routes?: Array<string>
-              when:
-                | {
-                    daysOfWeek?: Array<
-                      | "sun"
-                      | "sunday"
-                      | "mon"
-                      | "monday"
-                      | "tue"
-                      | "tuesday"
-                      | "tues"
-                      | "wed"
-                      | "wednesday"
-                      | "thu"
-                      | "thursday"
-                      | "thur"
-                      | "thurs"
-                      | "fri"
-                      | "friday"
-                      | "sat"
-                      | "saturday"
-                      | number
-                      | string
-                    >
-                    daysOfMonth?: Array<-1 | number | string>
-                    dates?: Array<string>
-                    excludeDates?: Array<string>
-                    excludeWindows?: Array<string>
-                    start?: string
-                    end?: string
-                    timezone?: string
-                    from?: number
-                    until?: number
-                  }
-                | string
-              factor?: number
-              weight?: number
-              note?: string
-            }>
-            windows?: ConfigModelRouteWindows
-            tuning?: { enabled?: boolean; intervalMinutes?: number; windowHours?: number; notes?: Array<string> }
-            log?: { captureErrorBodies?: boolean }
-            settings?: {
-              bench?: {
-                maxCooldownMs?: number
-                multiplier?: number
-                failureCapMs?: number
-                retryAfterMinMs?: number
-                cooldownCapMs?: number
-                quotaCooldownCapMs?: number
-              }
-              demotion?: { after?: number; windowMs?: number; factor?: number }
-              quotaGate?: {
-                maxMs?: number
-                fallbackMs?: number
-                feedTtlMs?: number
-                balanceDeadThreshold?: number
-                rootStartMaxPct?: number
-                rootStartEnabled?: boolean
-              }
-              escalation?: { enabled?: boolean; afterGiveUps?: number; outcomeWindow?: number }
-              network?: { windowMs?: number; providers?: number; providerModels?: number }
-              membership?: { waitMs?: number }
-              continuity?: { hedgeRequests?: number }
-              overrides?: { preferredFactor?: number }
-            }
-          }
-          model_routes?: ConfigModelRoutes
-          provider_routes?: ConfigModelRouteProviderRoutes
-          model_route_schedules?: Array<{
-            id?: string
-            providers?: Array<string>
-            models?: Array<string>
-            targets?: Array<string>
-            routes?: Array<string>
-            when:
-              | {
-                  daysOfWeek?: Array<
-                    | "sun"
-                    | "sunday"
-                    | "mon"
-                    | "monday"
-                    | "tue"
-                    | "tuesday"
-                    | "tues"
-                    | "wed"
-                    | "wednesday"
-                    | "thu"
-                    | "thursday"
-                    | "thur"
-                    | "thurs"
-                    | "fri"
-                    | "friday"
-                    | "sat"
-                    | "saturday"
-                    | number
-                    | string
-                  >
-                  daysOfMonth?: Array<-1 | number | string>
-                  dates?: Array<string>
-                  excludeDates?: Array<string>
-                  excludeWindows?: Array<string>
-                  start?: string
-                  end?: string
-                  timezone?: string
-                  from?: number
-                  until?: number
-                }
-              | string
-            factor?: number
-            weight?: number
-            note?: string
-          }>
-          model_route_windows?: ConfigModelRouteWindows
-          model_route_tuning?: {
-            enabled?: boolean
-            intervalMinutes?: number
-            windowHours?: number
-            notes?: Array<string>
-          }
-          model_route_log?: { captureErrorBodies?: boolean }
-          model_route_settings?: {
-            bench?: {
-              maxCooldownMs?: number
-              multiplier?: number
-              failureCapMs?: number
-              retryAfterMinMs?: number
-              cooldownCapMs?: number
-              quotaCooldownCapMs?: number
-            }
-            demotion?: { after?: number; windowMs?: number; factor?: number }
-            quotaGate?: {
-              maxMs?: number
-              fallbackMs?: number
-              feedTtlMs?: number
-              balanceDeadThreshold?: number
-              rootStartMaxPct?: number
-              rootStartEnabled?: boolean
-            }
-            escalation?: { enabled?: boolean; afterGiveUps?: number; outcomeWindow?: number }
-            network?: { windowMs?: number; providers?: number; providerModels?: number }
-            membership?: { waitMs?: number }
-            continuity?: { hedgeRequests?: number }
-            overrides?: { preferredFactor?: number }
-          }
         }
       }
     }
   | { type: "directory"; path: AbsolutePath }
 
-<<<<<<< HEAD
-export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | GenerateVideoError
-||||||| 1564bd56ea
-export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
-
-export type UsageLimitsInfo = {
-  workspace: { id: string; name?: string; usageURL: string }
-  go?: UsageLimitsGo
-  budgets: Array<UsageLimitsBudget>
-}
-
-export type GenerateImageResponse = { data: GenerateImageResult }
-
-export type SessionInboxUser = {
-  id: SessionMessageID
-  sessionID: SessionID
-  time: { created: number }
-  type: "user"
-  payload: SessionInboxUserPayload
-  delivery: SessionInboxDelivery
-}
-
-export type SessionMessageAssistantTool = {
-  type: "tool"
-  id: string
-  name: string
-  executed?: boolean
-  native?: SessionMessageNative
-  state:
-    | SessionMessageToolStateStreaming
-    | SessionMessageToolStateRunning
-    | SessionMessageToolStateCompleted
-    | SessionMessageToolStateError
-  time: { created: number; ran?: number; completed?: number }
-}
-
-export type FormFields = [FormField, ...Array<FormField>]
-
-export type SessionInboxItem =
-  | { type: "user"; payload: SessionInboxUserPayload1; delivery: SessionInboxDelivery }
-  | { type: "synthetic"; payload: SessionInboxSyntheticPayload1; delivery: SessionInboxDelivery }
-  | { type: "compaction"; payload: SessionInboxCompactionPayload; delivery: SessionInboxDelivery }
-  | { type: "move"; payload: SessionInboxMovePayload1; delivery: SessionInboxDelivery }
-
-export type SessionMessageAssistantTool1 = {
-  type: "tool"
-  id: string
-  name: string
-  executed?: boolean
-  native?: SessionMessageNative1
-  state:
-    | SessionMessageToolStateStreaming
-    | SessionMessageToolStateRunning1
-    | SessionMessageToolStateCompleted1
-    | SessionMessageToolStateError1
-  time: { created: number; ran?: number; completed?: number }
-}
-
-export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | GenerateVideoError
-=======
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
 export type UsageLimitsInfo = {
@@ -3897,7 +2927,6 @@ export type BlobListResponse = {
   data: Array<BlobInfo>
   cursor: { previous?: BlobListCursor | undefined; next?: BlobListCursor | undefined }
 }
->>>>>>> anomaly/dev
 
 export type GenerateDecisionResult = {
   answers: Array<GenerateDecisionAnswer>
@@ -3929,80 +2958,10 @@ export type SpacePage = SpaceSnapshot | SpaceDelta
 
 export type PushInfo = { settings: PushSettings; devices: Array<PushDevice>; sessions: { [x: string]: PushBell } }
 
-export type MessagingTopicList = { topics: Array<MessagingTopic>; total: number }
-
-export type MessagingChain = { chain: Array<MessagingSessionNode>; root: string; depth: number }
-
-export type MessagingSessionList = { sessions: Array<MessagingSessionNode>; total: number }
-
-export type SessionInfo = {
-  id: SessionID
-  parentID?: SessionID
-  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
-  projectID: ProjectID
-  agent?: AgentID
-  model?: ModelRef
-  cost: MoneyUSD
-  costAuthoritative?: SessionAuthoritativeCost
-  route_usage?: SessionRouteUsage
-  tokens: TokenUsageInfo
-  outcome?: "succeeded" | "failed" | "interrupted"
-  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
-  title?: string
-  subpath?: RelativePath
-  metadata?: SessionMetadata
-  subagentPolicy?: SessionSubagentPolicy
-  permissions?: PermissionRuleset
-  detached?: true
-  revert?: SessionRevert
-  location: LocationPublicRef
-}
-
-export type SessionCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.created"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    projectID: ProjectID
-    location: LocationRef
-    subpath?: RelativePath
-    parentID?: SessionID
-    slug: string
-    title?: string
-    agent?: AgentID
-    model?: ModelRef
-    metadata?: SessionMetadata
-    fleetCtxID?: string
-    subagentPolicy?: SessionSubagentPolicy
-    permissions?: PermissionRuleset
-    detached?: true
-    version: string
-  }
-}
-
-export type SessionSubagentPolicyUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.subagent-policy.updated"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; subagentPolicy: SessionSubagentPolicy }
-}
-
 export type AgentInfo = {
   id: AgentID
   name: string
   model?: ModelRef
-  models?: Array<string>
-  excludedModels?: Array<string>
-  subagentModels?: Array<string>
-  subagentExcludedModels?: Array<string>
-  maxDepth?: number
   request: ProviderRequest
   system?: string
   instructions?: string | { selected: string; unselected: string }
@@ -4014,19 +2973,9 @@ export type AgentInfo = {
   permissions: PermissionRuleset
 }
 
-export type ProviderInfoWithModels = {
-  id: ProviderID
-  canonical?: ProviderID
-  integrationID?: IntegrationID
-  instanceOf?: ProviderID
-  name: string
-  activation: "auto" | "enabled" | "disabled"
-  package: string
-  compatibility?: ProviderCompatibility
-  settings?: ProviderSettings
-  headers?: { [x: string]: string }
-  body?: { [x: string]: any }
-  models: Array<ModelInfo>
+export type SessionsResponse = {
+  data: Array<SessionInfo>
+  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
 }
 
 export type AutomationInfo = {
@@ -4049,13 +2998,7 @@ export type AutomationInfo = {
   time: { created: number; updated: number }
 }
 
-export type SessionInboxInfo =
-  | SessionInboxUser
-  | SessionInboxSynthetic
-  | SessionInboxCompaction
-  | SessionInboxMove
-  | SessionInboxShell
-  | SessionInboxCommand
+export type SessionInboxInfo = SessionInboxUser | SessionInboxSynthetic | SessionInboxCompaction | SessionInboxMove
 
 export type SessionMessageAssistant = {
   id: SessionMessageID
@@ -4112,11 +3055,6 @@ export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | G
 export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
 export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
-
-export type SessionsResponse = {
-  data: Array<SessionInfo>
-  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
-}
 
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
@@ -4182,7 +3120,6 @@ export type SessionEventDurable =
   | SessionRenamed
   | SessionMetadataUpdated
   | SessionPermissions
-  | SessionSubagentPolicyUpdated
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
@@ -4241,7 +3178,6 @@ export type V2Event =
   | SessionRenamed
   | SessionMetadataUpdated
   | SessionPermissions
-  | SessionSubagentPolicyUpdated
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
@@ -4288,7 +3224,6 @@ export type V2Event =
   | SessionRevertCleared
   | SessionRevertCommitted
   | FilesystemChanged
-  | FilesystemWatcherDegraded
   | ReferenceUpdated
   | PermissionAsked
   | PermissionReplied
@@ -4314,7 +3249,6 @@ export type V2Event =
   | FormReplied
   | FormCancelled
   | WebsearchUpdated
-  | MessagingMessageCreated
   | ExperimentalPushUpdated
   | ArtifactUpdated
   | SessionStatusUpdated
@@ -4334,7 +3268,6 @@ export type V2Event =
   | ExperimentalSpaceDeleted
   | V2EventRpc
   | V2EventServerConnected
-  | V2EventServerResync
 
 export type SessionLogItem = SessionEventDurable | EventLogSynced
 
@@ -4395,14 +3328,6 @@ export type SessionNotFoundError = {
 export const isSessionNotFoundError = (value: unknown): value is SessionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionNotFoundError"
 
-export type ConflictError = {
-  readonly _tag: "ConflictError"
-  readonly message: string
-  readonly resource?: string | undefined
-}
-export const isConflictError = (value: unknown): value is ConflictError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
-
 export type MessageNotFoundError = {
   readonly _tag: "MessageNotFoundError"
   readonly sessionID: string
@@ -4411,6 +3336,14 @@ export type MessageNotFoundError = {
 }
 export const isMessageNotFoundError = (value: unknown): value is MessageNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MessageNotFoundError"
+
+export type ConflictError = {
+  readonly _tag: "ConflictError"
+  readonly message: string
+  readonly resource?: string | undefined
+}
+export const isConflictError = (value: unknown): value is ConflictError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ConflictError"
 
 export type SkillLoadError = { readonly _tag: "SkillLoadError"; readonly skill: string; readonly message: string }
 export const isSkillLoadError = (value: unknown): value is SkillLoadError =>
@@ -4423,6 +3356,14 @@ export type CommandNotFoundError = {
 }
 export const isCommandNotFoundError = (value: unknown): value is CommandNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CommandNotFoundError"
+
+export type CommandExecutionError = {
+  readonly _tag: "CommandExecutionError"
+  readonly command: string
+  readonly message: string
+}
+export const isCommandExecutionError = (value: unknown): value is CommandExecutionError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CommandExecutionError"
 
 export type SessionBusyError = {
   readonly _tag: "SessionBusyError"
@@ -4479,14 +3420,6 @@ export const isInstructionEntryValueTooLargeError = (value: unknown): value is I
   value !== null &&
   "_tag" in value &&
   value["_tag"] === "InstructionEntryValueTooLargeError"
-
-export type InstructionEntryNotFoundError = {
-  readonly _tag: "InstructionEntryNotFoundError"
-  readonly key: string
-  readonly message: string
-}
-export const isInstructionEntryNotFoundError = (value: unknown): value is InstructionEntryNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "InstructionEntryNotFoundError"
 
 export type ProviderNotFoundError = {
   readonly _tag: "ProviderNotFoundError"
@@ -4572,14 +3505,6 @@ export type ForbiddenError = { readonly _tag: "ForbiddenError"; readonly message
 export const isForbiddenError = (value: unknown): value is ForbiddenError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ForbiddenError"
 
-export type CredentialNotFoundError = {
-  readonly _tag: "CredentialNotFoundError"
-  readonly credentialID: string
-  readonly message: string
-}
-export const isCredentialNotFoundError = (value: unknown): value is CredentialNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CredentialNotFoundError"
-
 export type ProjectNotFoundError = {
   readonly _tag: "ProjectNotFoundError"
   readonly projectID: string
@@ -4607,10 +3532,6 @@ export const isPermissionNotFoundError = (value: unknown): value is PermissionNo
 export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
 export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
-
-export type FileTooLargeError = { readonly _tag: "FileTooLargeError"; readonly path: string; readonly message: string }
-export const isFileTooLargeError = (value: unknown): value is FileTooLargeError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileTooLargeError"
 
 export type RpcError = {
   readonly _tag: "RpcError"
@@ -4666,10 +3587,6 @@ export type ArtifactNotFoundError = {
 export const isArtifactNotFoundError = (value: unknown): value is ArtifactNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ArtifactNotFoundError"
 
-export type JobNotFoundError = { readonly _tag: "JobNotFoundError"; readonly jobID: string; readonly message: string }
-export const isJobNotFoundError = (value: unknown): value is JobNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "JobNotFoundError"
-
 export type MachineNotFoundError = {
   readonly _tag: "MachineNotFoundError"
   readonly machine: string
@@ -4698,10 +3615,6 @@ export type WorktreeError = {
 export const isWorktreeError = (value: unknown): value is WorktreeError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "WorktreeError"
 
-export type MessagingNotFoundError = { readonly _tag: "MessagingNotFoundError"; readonly message: string }
-export const isMessagingNotFoundError = (value: unknown): value is MessagingNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MessagingNotFoundError"
-
 export type VcsInitNotSupportedError = {
   readonly _tag: "VcsInitNotSupportedError"
   readonly providerID: string
@@ -4713,10 +3626,6 @@ export const isVcsInitNotSupportedError = (value: unknown): value is VcsInitNotS
 export type ServerInfoOutput = ServerInfo
 
 export type ServerPairOutput = PairingCode
-
-export type ServerRedeemInput = { readonly code: string }
-
-export type ServerRedeemOutput = PairingSession
 
 export type ServerConnectInput = { readonly code: string }
 
@@ -4779,7 +3688,6 @@ export type SessionListInput = {
 export type SessionListOutput = SessionsResponse
 
 export type SessionCreateInput = {
-  readonly directory?: string | undefined
   readonly id?: string | null | undefined
   readonly parentID?: string | null | undefined
   readonly title?: string | null | undefined
@@ -4791,24 +3699,6 @@ export type SessionCreateInput = {
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
     | null
     | undefined
-  readonly subagentPolicy?:
-    | {
-        readonly models?: ReadonlyArray<string>
-        readonly excludedModels?: ReadonlyArray<string>
-        readonly agentOverrides?: {
-          readonly [x: string]: {
-            readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
-            readonly models?: ReadonlyArray<string>
-            readonly excludedModels?: ReadonlyArray<string>
-            readonly subagentModels?: ReadonlyArray<string>
-            readonly subagentExcludedModels?: ReadonlyArray<string>
-            readonly force?: boolean
-          }
-        }
-      }
-    | null
-    | undefined
-  readonly detached?: true | null | undefined
 }
 
 export type SessionCreateOutput = { data: SessionInfo }["data"]
@@ -4838,45 +3728,14 @@ export type SessionSwitchModelInput = {
 
 export type SessionSwitchModelOutput = void
 
-export type SessionRouteTargetListInput = { readonly sessionID: string }
-
-export type SessionRouteTargetListOutput = { data: Array<SessionRouteTarget> }["data"]
-
-export type SessionRouteTargetSetInput = {
-  readonly sessionID: string
-  readonly routeID: string
-  readonly target: { readonly id: string; readonly providerID: string; readonly variant?: string } | null
-}
-
-export type SessionRouteTargetSetOutput = { data: Array<SessionRouteTarget> }["data"]
-
 export type SessionUpdateInput = {
   readonly sessionID: string
-  readonly title?: string | null | undefined
-  readonly metadata?: { readonly [x: string]: JsonValue } | null | undefined
+  readonly title?: string | undefined
+  readonly metadata?: { readonly [x: string]: JsonValue } | undefined
   readonly permissions?:
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
-    | null
     | undefined
-  readonly subagentPolicy?:
-    | {
-        readonly models?: ReadonlyArray<string>
-        readonly excludedModels?: ReadonlyArray<string>
-        readonly agentOverrides?: {
-          readonly [x: string]: {
-            readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
-            readonly models?: ReadonlyArray<string>
-            readonly excludedModels?: ReadonlyArray<string>
-            readonly subagentModels?: ReadonlyArray<string>
-            readonly subagentExcludedModels?: ReadonlyArray<string>
-            readonly force?: boolean
-          }
-        }
-      }
-    | null
-    | undefined
-  readonly archived?: boolean | null | undefined
-  readonly experimental?: { readonly archivedAt?: number | null } | null | undefined
+  readonly archived?: boolean | undefined
 }
 
 export type SessionUpdateOutput = void
@@ -4923,7 +3782,6 @@ export type SessionPromptOutput = { data: SessionInboxUser }["data"]
 
 export type SessionCommandInput = {
   readonly sessionID: string
-  readonly id?: string | null | undefined
   readonly name: string
   readonly text: string
   readonly files?:
@@ -4950,7 +3808,7 @@ export type SessionCommandInput = {
   readonly delivery?: ("steer" | "queue") | null | undefined
 }
 
-export type SessionCommandOutput = { data: SessionInboxCommand }["data"]
+export type SessionCommandOutput = void
 
 export type SessionSyntheticInput = {
   readonly sessionID: string
@@ -4968,10 +3826,9 @@ export type SessionShellInput = {
   readonly sessionID: string
   readonly id?: string | undefined
   readonly command: string
-  readonly delivery?: ("steer" | "queue") | undefined
 }
 
-export type SessionShellOutput = { data: SessionInboxShell }["data"]
+export type SessionShellOutput = void
 
 export type SessionCompactInput = {
   readonly sessionID: string
@@ -5030,11 +3887,7 @@ export type SessionGenerateInput = { readonly sessionID: string; readonly prompt
 
 export type SessionGenerateOutput = SessionGenerateResponse["data"]
 
-export type SessionInterruptInput = {
-  readonly sessionID: string
-  readonly resume?: boolean | undefined
-  readonly force?: boolean | undefined
-}
+export type SessionInterruptInput = { readonly sessionID: string; readonly resume?: boolean | undefined }
 
 export type SessionInterruptOutput = SessionInterruptResponse
 
@@ -5306,10 +4159,6 @@ export type ExperimentalSessionStatsInput = {
 
 export type ExperimentalSessionStatsOutput = { data: SessionStatsInfo }["data"]
 
-export type ExperimentalSessionActivityInput = { readonly since: number; readonly until?: number | undefined }
-
-export type ExperimentalSessionActivityOutput = { data: SessionActivityInfo }["data"]
-
 export type ExperimentalSessionImportInput = {
   readonly info: {
     readonly id: string
@@ -5324,31 +4173,6 @@ export type ExperimentalSessionImportInput = {
     readonly agent?: string
     readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
     readonly cost: number
-    readonly costAuthoritative?: {
-      readonly cost: number
-      readonly cacheSavings: number
-      readonly tokens: {
-        readonly input: number
-        readonly output: number
-        readonly reasoning: number
-        readonly cache: { readonly read: number; readonly write: number }
-      }
-    }
-    readonly route_usage?: {
-      readonly lastServing: {
-        readonly leaf: string
-        readonly providerID: string
-        readonly modelID: string
-        readonly variant: string | null
-        readonly routeID: string
-        readonly outcome: string
-        readonly attemptedLeaf: string
-        readonly failedOver: boolean
-        readonly failedOverTo: string | null
-        readonly hedged: boolean
-        readonly timeStarted: number
-      }
-    }
     readonly tokens: {
       readonly input: number
       readonly output: number
@@ -5367,26 +4191,11 @@ export type ExperimentalSessionImportInput = {
     readonly title?: string
     readonly subpath?: string
     readonly metadata?: { readonly [x: string]: JsonValue }
-    readonly subagentPolicy?: {
-      readonly models?: ReadonlyArray<string>
-      readonly excludedModels?: ReadonlyArray<string>
-      readonly agentOverrides?: {
-        readonly [x: string]: {
-          readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
-          readonly models?: ReadonlyArray<string>
-          readonly excludedModels?: ReadonlyArray<string>
-          readonly subagentModels?: ReadonlyArray<string>
-          readonly subagentExcludedModels?: ReadonlyArray<string>
-          readonly force?: boolean
-        }
-      }
-    }
     readonly permissions?: ReadonlyArray<{
       readonly action: string
       readonly resource: string
       readonly effect: "allow" | "deny" | "ask"
     }>
-    readonly detached?: true
     readonly revert?: {
       readonly messageID: string
       readonly partID?: string
@@ -5554,40 +4363,6 @@ export type ExperimentalGenerateDecisionsInput = {
 
 export type ExperimentalGenerateDecisionsOutput = GenerateDecisionsResponse["data"]
 
-export type ServerCompletionsChatInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsChatOutput = any
-
-export type ServerCompletionsResponsesInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsResponsesOutput = any
-
-export type ServerCompletionsEmbeddingsInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsEmbeddingsOutput = any
-
-export type ServerCompletionsTranscriptionsInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsTranscriptionsOutput = any
-
-export type ServerCompletionsMessagesInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsMessagesOutput = any
-
-export type ServerCompletionsSystemoneInput = { readonly payload: { readonly [x: string]: unknown } }
-
-export type ServerCompletionsSystemoneOutput = any
-
-export type ServerCompletionsModelsOutput = any
-
-export type ServerCompletionsModelInput = { readonly id: string }
-
-export type ServerCompletionsModelOutput = any
-
-export type ServerCompletionsModelRefInput = { readonly provider: string; readonly model: string }
-
-export type ServerCompletionsModelRefOutput = any
-
 export type ExperimentalVoiceModelsOutput = VoiceModelsResponse["data"]
 
 export type ExperimentalVoiceSessionInput = {
@@ -5602,14 +4377,14 @@ export type ExperimentalVoiceSessionOutput = VoiceSessionResponse["data"]
 
 export type ProviderListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
-export type ProviderListOutput = { location: LocationPublicRef; data: Array<ProviderInfoWithModels> }
+export type ProviderListOutput = { location: LocationPublicRef; data: Array<ProviderInfo> }
 
 export type ProviderGetInput = {
   readonly providerID: string
   readonly location?: { readonly directory?: string | undefined } | undefined
 }
 
-export type ProviderGetOutput = { location: LocationPublicRef; data: ProviderInfoWithModels }
+export type ProviderGetOutput = { location: LocationPublicRef; data: ProviderInfo }
 
 export type IntegrationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
@@ -5802,12 +4577,6 @@ export type CredentialCreateInput = {
       }
     | { readonly type: "key"; readonly key: string; readonly metadata?: { readonly [x: string]: JsonValue } }
     | { readonly type: "external"; readonly methodID: string; readonly metadata?: { readonly [x: string]: JsonValue } }
-    | {
-        readonly type: "session-cookie"
-        readonly cookie: string
-        readonly workspaceID: string
-        readonly metadata?: { readonly [x: string]: JsonValue }
-      }
   readonly activate?: boolean | undefined
 }
 
@@ -5824,106 +4593,6 @@ export type CredentialActivateOutput = void
 export type CredentialRemoveInput = { readonly credentialID: string }
 
 export type CredentialRemoveOutput = void
-
-export type ExperimentalCredentialProviderQuotaInput = { readonly providerID: string }
-
-export type ExperimentalCredentialProviderQuotaOutput = {
-  data: {
-    providerId: string
-    providerName: string
-    ok: boolean
-    configured: boolean
-    usage: {
-      windows: {
-        [x: string]: {
-          usedPercent: number | null
-          remainingPercent: number | null
-          windowSeconds: number | null
-          resetAfterSeconds: number | null
-          resetAt: number | null
-          resetAtFormatted: string | null
-          resetAfterFormatted: string | null
-          valueLabel?: string | undefined
-        }
-      }
-    } | null
-    fetchedAt: number
-    error?: string | undefined
-  }
-}["data"]
-
-export type RouteOverrideListOutput = { data: Array<RouteOverrideInfo> }["data"]
-
-export type RouteOverrideAddInput = {
-  readonly id: string
-  readonly action: "avoid" | "prefer" | "allow-over-budget"
-  readonly providers: ReadonlyArray<string>
-  readonly models: ReadonlyArray<string>
-  readonly routes: ReadonlyArray<string>
-  readonly fixed: boolean
-  readonly factor?: number | "Infinity" | "-Infinity" | "NaN" | undefined
-  readonly weight?: number | "Infinity" | "-Infinity" | "NaN" | undefined
-  readonly schedule?:
-    | {
-        readonly daysOfWeek?: ReadonlyArray<number | "Infinity" | "-Infinity" | "NaN">
-        readonly daysOfMonth?: ReadonlyArray<number | "Infinity" | "-Infinity" | "NaN">
-        readonly start?: string
-        readonly end?: string
-        readonly timezone?: string
-        readonly dates?: ReadonlyArray<string>
-        readonly excludeDates?: ReadonlyArray<string>
-        readonly excludeWindows?: ReadonlyArray<string>
-        readonly from?: number | "Infinity" | "-Infinity" | "NaN"
-        readonly until?: number | "Infinity" | "-Infinity" | "NaN"
-      }
-    | undefined
-  readonly until?: number | "Infinity" | "-Infinity" | "NaN" | undefined
-  readonly text: string
-  readonly source: "user" | "interpreter"
-  readonly createdAt: number | "Infinity" | "-Infinity" | "NaN"
-}
-
-export type RouteOverrideAddOutput = { data: Array<RouteOverrideInfo> }["data"]
-
-export type RouteOverrideRemoveInput = { readonly overrideID: string }
-
-export type RouteOverrideRemoveOutput = void
-
-export type RouteAttemptListInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly provider?: string | undefined
-  readonly model?: string | undefined
-  readonly session?: string | undefined
-  readonly route?: string | undefined
-  readonly limit?: number | undefined
-  readonly cursor?: string | undefined
-}
-
-export type RouteAttemptListOutput = { data: Array<RouteAttemptAttempt>; cursor: { next?: string | null } }
-
-export type RouteAttemptStatsInput = { readonly since?: number | undefined; readonly until?: number | undefined }
-
-export type RouteAttemptStatsOutput = { data: RouteAttemptStats }["data"]
-
-export type RouteAttemptRollupInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly bucket?: "none" | "day" | "hour" | "hourOfDay" | "dayOfWeek" | undefined
-  readonly group?: string | undefined
-  readonly clock?: "local" | "utc" | undefined
-}
-
-export type RouteAttemptRollupOutput = { data: Array<RouteAttemptRollupRow> }["data"]
-
-export type RouteDecisionListInput = {
-  readonly since?: number | undefined
-  readonly until?: number | undefined
-  readonly route?: string | undefined
-  readonly limit?: number | undefined
-}
-
-export type RouteDecisionListOutput = { data: Array<RouteAttemptDecision> }["data"]
 
 export type ProjectListInput = { readonly archived?: boolean | undefined }
 
@@ -6003,8 +4672,6 @@ export type FileReadOutput = globalThis.Uint8Array
 export type FileListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly path?: string | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
 }
 
 export type FileListOutput = { location: LocationPublicRef; data: Array<FileSystemEntry> }
@@ -6083,7 +4750,6 @@ export type EventSubscribeInput = {
         | "session.renamed"
         | "session.metadata.updated"
         | "session.permissions"
-        | "session.subagent-policy.updated"
         | "session.viewed"
         | "session.archived"
         | "session.unarchived"
@@ -6130,7 +4796,6 @@ export type EventSubscribeInput = {
         | "session.revert.cleared"
         | "session.revert.committed"
         | "filesystem.changed"
-        | "filesystem.watcher-degraded"
         | "reference.updated"
         | "permission.asked"
         | "permission.replied"
@@ -6156,7 +4821,6 @@ export type EventSubscribeInput = {
         | "form.replied"
         | "form.cancelled"
         | "websearch.updated"
-        | "messaging.message.created"
         | "experimental.push.updated"
         | "artifact.updated"
         | "session.status"
@@ -6174,7 +4838,6 @@ export type EventSubscribeInput = {
         | `${"rpc."}${string}`
       >
     | undefined
-  readonly "last-event-id"?: string | undefined
 }
 
 export type EventSubscribeOutput = V2Event
@@ -6456,10 +5119,6 @@ export type ExperimentalMachineRemoveInput = { readonly name: string }
 
 export type ExperimentalMachineRemoveOutput = void
 
-export type ExperimentalRouteAttributionInput = { readonly session: string }
-
-export type ExperimentalRouteAttributionOutput = { data: Array<RouteAttemptMessageAttribution> }["data"]
-
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 
 export type ExperimentalPushDeviceRegisterInput = {
@@ -6608,207 +5267,6 @@ export type WorktreeRefreshInput = { readonly projectID: string }
 
 export type WorktreeRefreshOutput = void
 
-export type MessagingSendInput = {
-  readonly as?: string | undefined
-  readonly topic?: string | undefined
-  readonly to?: string | undefined
-  readonly text: string
-  readonly type?: string | undefined
-  readonly meta?: { readonly [x: string]: JsonValue } | undefined
-  readonly reply?: number | undefined
-  readonly force?: boolean | undefined
-  readonly deliver?: ("none" | "inbox" | "wake") | undefined
-}
-
-export type MessagingSendOutput = { data: MessagingSendResult }["data"]
-
-export type MessagingUserInput = {
-  readonly as: string
-  readonly text: string
-  readonly title?: string | undefined
-  readonly root?: "hidden" | "visible" | "wake" | undefined
-}
-
-export type MessagingUserOutput = { data: MessagingSendResult }["data"]
-
-export type MessagingQueryInput = {
-  readonly as?: string | undefined
-  readonly topics?: ReadonlyArray<string> | undefined
-  readonly query?: string | undefined
-  readonly match?: ("exact" | "regex" | "fuzzy" | "semantic" | "hybrid" | "advanced") | undefined
-  readonly from?: ReadonlyArray<string> | undefined
-  readonly types?: ReadonlyArray<string> | undefined
-  readonly kinds?: ReadonlyArray<string> | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly after?: number | undefined
-  readonly before?: number | undefined
-  readonly hidden?: ("exclude" | "include" | "only") | undefined
-  readonly hiddenBy?: ReadonlyArray<string> | undefined
-  readonly hiddenFrom?: ReadonlyArray<string> | undefined
-  readonly hiddenSince?: string | undefined
-  readonly hiddenUntil?: string | undefined
-  readonly unread?: boolean | undefined
-  readonly inbox?: boolean | undefined
-  readonly limit?: number | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly markRead?: boolean | undefined
-  readonly wait?: number | undefined
-}
-
-export type MessagingQueryOutput = { data: MessagingQueryResult }["data"]
-
-export type MessagingInspectInput = { readonly as?: string | undefined; readonly topic: string; readonly seq: number }
-
-export type MessagingInspectOutput = { data: MessagingMessage }["data"]
-
-export type MessagingVisibilityInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly action: "hide" | "restore"
-  readonly seqs?: ReadonlyArray<number> | undefined
-  readonly for?: ReadonlyArray<string> | undefined
-  readonly reason?: string | undefined
-}
-
-export type MessagingVisibilityOutput = { data: MessagingVisibilityResult }["data"]
-
-export type MessagingSettingsInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly mode?: ("open" | "readonly" | "limited") | undefined
-  readonly writers?:
-    | ReadonlyArray<{ readonly session: string; readonly children?: boolean; readonly ancestors?: boolean }>
-    | undefined
-  readonly description?: string | undefined
-}
-
-export type MessagingSettingsOutput = { data: MessagingTopic }["data"]
-
-export type MessagingSubscribeInput = {
-  readonly as: string
-  readonly topic: string
-  readonly delivery?: ("none" | "inbox" | "wake") | undefined
-  readonly remove?: boolean | undefined
-}
-
-export type MessagingSubscribeOutput = { data: MessagingTopic }["data"]
-
-export type MessagingTopicInput = {
-  readonly as?: string | undefined
-  readonly topic: string
-  readonly expand?: number | undefined
-}
-
-export type MessagingTopicOutput = { data: MessagingTopic }["data"]
-
-export type MessagingTopicsInput = {
-  readonly as?: string | undefined
-  readonly topics?: ReadonlyArray<string> | undefined
-  readonly sessions?: ReadonlyArray<string> | undefined
-  readonly role?: "any" | "reader" | "writer" | "subscriber" | undefined
-  readonly kinds?: ReadonlyArray<string> | undefined
-  readonly search?: string | undefined
-  readonly standard?: boolean | undefined
-  readonly sort?: "created" | "last" | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly expand?: number | undefined
-}
-
-export type MessagingTopicsOutput = { data: MessagingTopicList }["data"]
-
-export type MessagingChainInput = {
-  readonly session: string
-  readonly depth?: "self" | "parent" | "all" | undefined
-  readonly detail?: "brief" | "full" | undefined
-  readonly expand?: number | undefined
-}
-
-export type MessagingChainOutput = { data: MessagingChain }["data"]
-
-export type MessagingSessionsInput = {
-  readonly as?: string | undefined
-  readonly ids?: ReadonlyArray<string> | undefined
-  readonly parent?: string | undefined
-  readonly ancestor?: string | undefined
-  readonly project?: string | undefined
-  readonly directory?: string | undefined
-  readonly agent?: string | undefined
-  readonly search?: string | undefined
-  readonly active?: boolean | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly sort?: "created" | "updated" | undefined
-  readonly order?: "asc" | "desc" | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly detail?: "brief" | "full" | undefined
-  readonly expand?: number | undefined
-}
-
-export type MessagingSessionsOutput = { data: MessagingSessionList }["data"]
-
-export type MessagingLogInput = {
-  readonly as?: string | undefined
-  readonly sessions: ReadonlyArray<string>
-  readonly op?: "head" | "tail" | "grep" | "search" | "pull" | undefined
-  readonly include?:
-    | ReadonlyArray<
-        | "user"
-        | "output"
-        | "thinking"
-        | "tools"
-        | "results"
-        | "system"
-        | "synthetic"
-        | "shell"
-        | "events"
-        | "compaction"
-      >
-    | undefined
-  readonly query?: string | undefined
-  readonly match?: ("exact" | "regex" | "fuzzy" | "semantic" | "hybrid" | "advanced") | undefined
-  readonly context?: number | undefined
-  readonly scope?: "all" | "context" | undefined
-  readonly since?: string | undefined
-  readonly until?: string | undefined
-  readonly limit?: number | undefined
-  readonly offset?: number | undefined
-  readonly chars?: number | undefined
-}
-
-export type MessagingLogOutput = { data: MessagingLog }["data"]
-
-export type MessagingVarsInput = {
-  readonly as?: string | undefined
-  readonly values?: boolean | undefined
-  readonly render?: string | undefined
-}
-
-export type MessagingVarsOutput = { data: MessagingVars }["data"]
-
-export type MessagingSetVarInput = {
-  readonly as?: string | undefined
-  readonly scope?: string | undefined
-  readonly name: string
-  readonly value?: string | undefined
-}
-
-export type MessagingSetVarOutput = void
-
-export type MessagingModelStatusOutput = { data: MessagingModelStatus }["data"]
-
-export type MessagingModelConfigureInput = {
-  readonly tier?: string | undefined
-  readonly url?: string | undefined
-  readonly path?: string | undefined
-  readonly start?: boolean | undefined
-}
-
-export type MessagingModelConfigureOutput = { data: MessagingModelStatus }["data"]
-
 export type VcsInitInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly provider?: string | undefined
@@ -6824,10 +5282,7 @@ export type VcsBaseInput = { readonly location?: { readonly directory?: string |
 
 export type VcsBaseOutput = { location: LocationPublicRef; data: VcsBase | null }
 
-export type VcsStatusInput = {
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly limit?: number | undefined
-}
+export type VcsStatusInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type VcsStatusOutput = { location: LocationPublicRef; data: Array<VcsFileStatus> }
 
@@ -6899,29 +5354,7 @@ export type ConfigGetOutput = Array<ConfigEntry>
 
 export type ConfigShellsOutput = Array<ConfigShellOption>
 
-export type ExperimentalConfigUpdateInput = {
-  readonly shell?: string | null | undefined
-  readonly providers?:
-    | {
-        readonly [x: string]: {
-          readonly name?: string
-          readonly package?: string
-          readonly env?: ReadonlyArray<string>
-          readonly settings?: { readonly [x: string]: JsonValue }
-          readonly headers?: { readonly [x: string]: string }
-          readonly body?: { readonly [x: string]: JsonValue }
-          readonly models?: {
-            readonly [x: string]: {
-              readonly name?: string
-              readonly modelID?: string
-              readonly settings?: { readonly [x: string]: JsonValue }
-              readonly headers?: { readonly [x: string]: string }
-            }
-          }
-        } | null
-      }
-    | undefined
-}
+export type ExperimentalConfigUpdateInput = { readonly shell: string | null }
 
 export type ExperimentalConfigUpdateOutput = void
 

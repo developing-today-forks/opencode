@@ -15,8 +15,8 @@ import {
   ToolResultPart,
   type ContentPart,
   type GenerationOptionsFields,
-  type LLMEvent,
-  type LLMResponse,
+  type StreamEvent,
+  type TextResponse,
   type ToolChoice,
   type ToolDefinition,
   type ToolEntryInput,
@@ -235,10 +235,10 @@ export const completionBody = (args: {
   readonly id: string
   readonly created: number
   readonly model: string
-  readonly response: LLMResponse
+  readonly response: TextResponse
 }) => {
-  const toolCalls = args.response.toolCalls
-  const text = args.response.text
+  const toolCalls = Message.toolCalls(args.response.message)
+  const text = Message.text(args.response.message)
   return {
     id: args.id,
     object: "chat.completion",
@@ -260,7 +260,7 @@ export const completionBody = (args: {
               }
             : {}),
         },
-        finish_reason: finishReason(args.response.finishReason.normalized, toolCalls.length > 0),
+        finish_reason: finishReason(args.response.finish.reason, toolCalls.length > 0),
       },
     ],
     ...(args.response.usage ? { usage: usageBody(args.response.usage) } : {}),
@@ -370,7 +370,7 @@ export class ChatStreamTranslator {
     return next
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-delta":
         return [this.chunk({ content: event.text })]
@@ -409,7 +409,7 @@ export class ChatStreamTranslator {
         ]
       }
       case "finish":
-        return [this.chunk({}, finishReason(event.reason.normalized, this.hasToolCalls), event.usage)]
+        return [this.chunk({}, finishReason(event.reason, this.hasToolCalls), event.usage)]
       default:
         return []
     }
@@ -743,11 +743,11 @@ export const responsesBody = (args: {
   readonly id: string
   readonly created: number
   readonly model: string
-  readonly response: LLMResponse
+  readonly response: TextResponse
   readonly previousResponseId?: string
 }) => {
   const output: Array<Record<string, unknown>> = []
-  const reasoning = args.response.reasoning
+  const reasoning = Message.reasoning(args.response.message)
   if (reasoning)
     output.push({
       type: "reasoning",
@@ -755,7 +755,7 @@ export const responsesBody = (args: {
       status: "completed",
       summary: [{ type: "summary_text", text: reasoning }],
     })
-  const text = args.response.text
+  const text = Message.text(args.response.message)
   if (text)
     output.push({
       type: "message",
@@ -764,7 +764,7 @@ export const responsesBody = (args: {
       status: "completed",
       content: [{ type: "output_text", text, annotations: [] }],
     })
-  for (const call of args.response.toolCalls)
+  for (const call of Message.toolCalls(args.response.message))
     output.push({
       type: "function_call",
       id: `fc_${String(call.id)}`,
@@ -1057,7 +1057,7 @@ export class ResponsesStreamTranslator {
       .flatMap((entry) => entry.close())
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-start":
         return this.ensureTextItem()
@@ -1270,20 +1270,20 @@ const messagesStop = (normalized: string, raw: string | undefined, hasToolCalls:
   }
 }
 
-export const messagesBody = (args: { readonly id: string; readonly model: string; readonly response: LLMResponse }) => {
+export const messagesBody = (args: { readonly id: string; readonly model: string; readonly response: TextResponse }) => {
   const content: Array<Record<string, unknown>> = []
-  const reasoning = args.response.reasoning
+  const reasoning = Message.reasoning(args.response.message)
   if (reasoning) content.push({ type: "thinking", thinking: reasoning, signature: "" })
-  const text = args.response.text
+  const text = Message.text(args.response.message)
   if (text) content.push({ type: "text", text })
-  for (const call of args.response.toolCalls)
+  const toolCalls = Message.toolCalls(args.response.message)
+  for (const call of toolCalls)
     content.push({ type: "tool_use", id: String(call.id), name: call.name, input: call.input ?? {} })
-  const finish = args.response.events.find((event) => event.type === "finish")
   const stop = messagesStop(
-    args.response.finishReason.normalized,
-    args.response.finishReason.raw,
-    args.response.toolCalls.length > 0,
-    finish ? stopSequenceOf(finish.providerMetadata) : null,
+    args.response.finish.reason,
+    args.response.finish.raw,
+    toolCalls.length > 0,
+    stopSequenceOf(args.response.message.providerMetadata),
   )
   return {
     id: args.id,
@@ -1591,7 +1591,7 @@ export class MessagesStreamTranslator {
     return messagesFrame("content_block_stop", { index: slot.index })
   }
 
-  push(event: LLMEvent): string[] {
+  push(event: StreamEvent): string[] {
     switch (event.type) {
       case "text-start": {
         if (this.textBlocks.has(String(event.id))) return []
@@ -1684,8 +1684,8 @@ export class MessagesStreamTranslator {
         for (const slot of [...this.textBlocks.values(), ...this.reasoningBlocks.values(), ...this.toolBlocks.values()])
           if (!slot.closed) frames.push(this.close(slot))
         const stop = messagesStop(
-          event.reason.normalized,
-          event.reason.raw,
+          event.reason,
+          event.raw,
           this.toolBlocks.size > 0,
           stopSequenceOf(event.providerMetadata),
         )

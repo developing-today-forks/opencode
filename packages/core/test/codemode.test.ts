@@ -126,7 +126,6 @@ describe("CodeMode", () => {
     }).pipe(Effect.scoped, Effect.provide(toolNode)),
   )
 
-<<<<<<< HEAD
   it.effect("keeps a native entry and a Code Mode entry that share an effective name, and removes both", () =>
     Effect.gen(function* () {
       const tools = yield* Tool.Service
@@ -167,8 +166,8 @@ describe("CodeMode", () => {
       expect(removed.definitions.some((tool) => tool.name === "notes_echo")).toBe(false)
       expect(JSON.stringify(removed.codeModeCatalog)).not.toContain("echo")
     }).pipe(Effect.scoped, Effect.provide(toolNode)),
-||||||| 1564bd56ea
-=======
+  )
+
   it.effect("binds input blocks as raw strings and keeps the program's line numbers", () =>
     Effect.gen(function* () {
       const tools = yield* Tool.Service
@@ -277,6 +276,5 @@ describe("CodeMode", () => {
         ),
       ).toBe('SyntaxError: duplicate input block name "__proto__"\n    at <program>:4:1')
     }).pipe(Effect.scoped, Effect.provide(fullToolNode)),
->>>>>>> anomaly/dev
   )
 })

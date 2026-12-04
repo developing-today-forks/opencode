@@ -1,16 +1,6 @@
-<<<<<<< HEAD
 import { describe, expect, test } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
-||||||| 1564bd56ea
-import { describe, expect } from "bun:test"
-import { ai } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
-=======
-import { describe, expect } from "bun:test"
 import { AI, ai } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/route"
->>>>>>> anomaly/dev
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"

@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 import { describe, expect } from "bun:test"
 import {
   ai,
@@ -7,21 +6,14 @@ import {
   HttpRateLimitDetails,
   InvalidRequestError,
   LanguageModel,
-  LLMEvent,
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
+  StreamEvent,
   TimeoutError,
   UnknownProviderError,
   UnsupportedOperationError,
 } from "@opencode/ai/effect"
-||||||| 1564bd56ea
-import { expect } from "bun:test"
-import { ai, LanguageModel, LLMEvent } from "@opencode/ai/effect"
-=======
-import { expect } from "bun:test"
-import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
->>>>>>> anomaly/dev
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
