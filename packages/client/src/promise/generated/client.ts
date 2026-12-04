@@ -1,6 +1,8 @@
 import type {
   ServerInfoOutput,
   ServerPairOutput,
+  ServerRedeemInput,
+  ServerRedeemOutput,
   ServerConnectInput,
   ServerConnectOutput,
   LocationGetInput,
@@ -33,6 +35,10 @@ import type {
   SessionSwitchAgentOutput,
   SessionSwitchModelInput,
   SessionSwitchModelOutput,
+  SessionRouteTargetListInput,
+  SessionRouteTargetListOutput,
+  SessionRouteTargetSetInput,
+  SessionRouteTargetSetOutput,
   SessionUpdateInput,
   SessionUpdateOutput,
   SessionMoveInput,
@@ -87,6 +93,8 @@ import type {
   SessionViewOutput,
   ExperimentalSessionStatsInput,
   ExperimentalSessionStatsOutput,
+  ExperimentalSessionActivityInput,
+  ExperimentalSessionActivityOutput,
   ExperimentalSessionImportInput,
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
@@ -119,6 +127,23 @@ import type {
   ExperimentalGenerateVideoGetOutput,
   ExperimentalGenerateDecisionsInput,
   ExperimentalGenerateDecisionsOutput,
+  ServerCompletionsChatInput,
+  ServerCompletionsChatOutput,
+  ServerCompletionsResponsesInput,
+  ServerCompletionsResponsesOutput,
+  ServerCompletionsEmbeddingsInput,
+  ServerCompletionsEmbeddingsOutput,
+  ServerCompletionsTranscriptionsInput,
+  ServerCompletionsTranscriptionsOutput,
+  ServerCompletionsMessagesInput,
+  ServerCompletionsMessagesOutput,
+  ServerCompletionsSystemoneInput,
+  ServerCompletionsSystemoneOutput,
+  ServerCompletionsModelsOutput,
+  ServerCompletionsModelInput,
+  ServerCompletionsModelOutput,
+  ServerCompletionsModelRefInput,
+  ServerCompletionsModelRefOutput,
   ExperimentalVoiceModelsOutput,
   ExperimentalVoiceSessionInput,
   ExperimentalVoiceSessionOutput,
@@ -173,6 +198,21 @@ import type {
   CredentialActivateOutput,
   CredentialRemoveInput,
   CredentialRemoveOutput,
+  ExperimentalCredentialProviderQuotaInput,
+  ExperimentalCredentialProviderQuotaOutput,
+  RouteOverrideListOutput,
+  RouteOverrideAddInput,
+  RouteOverrideAddOutput,
+  RouteOverrideRemoveInput,
+  RouteOverrideRemoveOutput,
+  RouteAttemptListInput,
+  RouteAttemptListOutput,
+  RouteAttemptStatsInput,
+  RouteAttemptStatsOutput,
+  RouteAttemptRollupInput,
+  RouteAttemptRollupOutput,
+  RouteDecisionListInput,
+  RouteDecisionListOutput,
   ProjectListInput,
   ProjectListOutput,
   ProjectUpdateInput,
@@ -301,6 +341,8 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalRouteAttributionInput,
+  ExperimentalRouteAttributionOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -347,6 +389,37 @@ import type {
   WorktreeRemoveOutput,
   WorktreeRefreshInput,
   WorktreeRefreshOutput,
+  MessagingSendInput,
+  MessagingSendOutput,
+  MessagingUserInput,
+  MessagingUserOutput,
+  MessagingQueryInput,
+  MessagingQueryOutput,
+  MessagingInspectInput,
+  MessagingInspectOutput,
+  MessagingVisibilityInput,
+  MessagingVisibilityOutput,
+  MessagingSettingsInput,
+  MessagingSettingsOutput,
+  MessagingSubscribeInput,
+  MessagingSubscribeOutput,
+  MessagingTopicInput,
+  MessagingTopicOutput,
+  MessagingTopicsInput,
+  MessagingTopicsOutput,
+  MessagingChainInput,
+  MessagingChainOutput,
+  MessagingSessionsInput,
+  MessagingSessionsOutput,
+  MessagingLogInput,
+  MessagingLogOutput,
+  MessagingVarsInput,
+  MessagingVarsOutput,
+  MessagingSetVarInput,
+  MessagingSetVarOutput,
+  MessagingModelStatusOutput,
+  MessagingModelConfigureInput,
+  MessagingModelConfigureOutput,
   VcsInitInput,
   VcsInitOutput,
   VcsGetInput,
@@ -385,6 +458,8 @@ export interface ClientOptions {
   readonly baseUrl: string
   readonly fetch?: typeof globalThis.fetch
   readonly headers?: RequestInit["headers"]
+  /** Deadline in milliseconds for a non-SSE request, composed with any caller signal (AbortSignal.any). Defaults to defaultRequestTimeoutMs; a non-finite, non-positive or absent value takes the default. SSE subscriptions carry no total deadline. */
+  readonly requestTimeout?: number
 }
 
 export interface RequestOptions {
@@ -392,6 +467,8 @@ export interface RequestOptions {
   readonly headers?: RequestInit["headers"]
   /** Reports every chunk a streaming response receives, including keepalive comments that yield no event. */
   readonly onActivity?: () => void
+  /** Reports the SSE id of each streamed event just before that event is yielded. */
+  readonly onEventId?: (id: string) => void
 }
 
 interface RequestDescriptor {
@@ -409,8 +486,31 @@ interface RequestDescriptor {
 
 const maxSseEventBytes = 16 * 1024 * 1024
 
+const maxJsonBodyBytes = 16 * 1024 * 1024
+
+/** Default deadline for a non-SSE request, in milliseconds (#1385): a stalled or slow-dripping server otherwise hangs a signal-less request forever. 120_000 matches this package's own bound for waiting on a service promise (service-timing.ts defaultEnsureTiming.promiseTimeout). The composed signal stays live through the body read, so the deadline covers headers and body alike. */
+const defaultRequestTimeoutMs = 120_000
+
+/** Files are user-sized, so the binary path allows a larger cap than a JSON body; it matches the app's media ingest limit. */
+const maxBinaryBodyBytes = 256 * 1024 * 1024
+
 export function make(options: ClientOptions) {
   const fetch = options.fetch ?? globalThis.fetch
+
+  const requestTimeout =
+    options.requestTimeout !== undefined && Number.isFinite(options.requestTimeout) && options.requestTimeout > 0
+      ? options.requestTimeout
+      : defaultRequestTimeoutMs
+
+  // Non-SSE requests only: the SSE path keeps no total deadline, so a healthy long-lived stream is never killed. A caller signal still aborts independently of the deadline.
+  const withDeadline = (requestOptions?: RequestOptions): RequestOptions => {
+    // Runtimes without AbortSignal.timeout get no client deadline rather than a throw; a caller signal still applies on its own (#1562).
+    if (typeof AbortSignal.timeout !== "function") return requestOptions ?? {}
+    const timeout = AbortSignal.timeout(requestTimeout)
+    return Object.assign({}, requestOptions, {
+      signal: requestOptions?.signal ? AbortSignal.any([requestOptions.signal, timeout]) : timeout,
+    })
+  }
 
   const prepare = (descriptor: RequestDescriptor, requestOptions?: RequestOptions) => {
     // A leading slash would replace any path prefix on baseUrl, so join relative to it.
@@ -460,9 +560,9 @@ export function make(options: ClientOptions) {
   }
 
   const request = async <A>(descriptor: RequestDescriptor, requestOptions?: RequestOptions): Promise<A> => {
-    const response = await execute(descriptor, requestOptions)
+    const response = await execute(descriptor, withDeadline(requestOptions))
     if (response.status !== descriptor.successStatus) return responseError(response, descriptor)
-    if (descriptor.binary) return new Uint8Array(await response.arrayBuffer()) as A
+    if (descriptor.binary) return (await binary(response)) as A
     if (descriptor.empty) {
       try {
         await response.body?.cancel()
@@ -510,12 +610,19 @@ export function make(options: ClientOptions) {
               .split("\n")
               .flatMap((line) => (line.startsWith("data:") ? [line.slice(5).trimStart()] : []))
               .join("\n")
+            const id = block
+              .split("\n")
+              .flatMap((line) => (line.startsWith("id:") ? [line.slice(3).trimStart()] : []))
+              .pop()
             if (data !== "") {
+              let value: A
               try {
-                yield JSON.parse(data) as A
+                value = JSON.parse(data) as A
               } catch (cause) {
                 throw new ClientError("MalformedResponse", { cause })
               }
+              if (id) requestOptions?.onEventId?.(id)
+              yield value
             }
             boundary = buffer.indexOf("\n\n")
           }
@@ -540,6 +647,17 @@ export function make(options: ClientOptions) {
       pair: (requestOptions?: RequestOptions) =>
         request<ServerPairOutput>(
           { method: "POST", path: `/api/pair`, successStatus: 200, declaredStatuses: [400, 401], empty: false },
+          requestOptions,
+        ),
+      redeem: (input: ServerRedeemInput, requestOptions?: RequestOptions) =>
+        request<ServerRedeemOutput>(
+          {
+            method: "POST",
+            path: `/auth/connect/${encodeURIComponent(input.code)}`,
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
           requestOptions,
         ),
       connect: (input: ServerConnectInput, requestOptions?: RequestOptions) =>
@@ -685,6 +803,7 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session`,
+            query: { directory: input?.["directory"] },
             body: {
               id: input?.["id"],
               parentID: input?.["parentID"],
@@ -694,9 +813,11 @@ export function make(options: ClientOptions) {
               location: input?.["location"],
               metadata: input?.["metadata"],
               permissions: input?.["permissions"],
+              subagentPolicy: input?.["subagentPolicy"],
+              detached: input?.["detached"],
             },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 409],
             empty: false,
           },
           requestOptions,
@@ -770,6 +891,31 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+      routeTarget: {
+        list: (input: SessionRouteTargetListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionRouteTargetListOutput }>(
+            {
+              method: "GET",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/route-target`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        set: (input: SessionRouteTargetSetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: SessionRouteTargetSetOutput }>(
+            {
+              method: "POST",
+              path: `/api/session/${encodeURIComponent(input.sessionID)}/route-target`,
+              body: { routeID: input["routeID"], target: input["target"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
       update: (input: SessionUpdateInput, requestOptions?: RequestOptions) =>
         request<SessionUpdateOutput>(
           {
@@ -779,7 +925,9 @@ export function make(options: ClientOptions) {
               title: input["title"],
               metadata: input["metadata"],
               permissions: input["permissions"],
+              subagentPolicy: input["subagentPolicy"],
               archived: input["archived"],
+              experimental: input["experimental"],
             },
             successStatus: 204,
             declaredStatuses: [400, 401, 404],
@@ -821,11 +969,12 @@ export function make(options: ClientOptions) {
           requestOptions,
         ).then((value) => value.data),
       command: (input: SessionCommandInput, requestOptions?: RequestOptions) =>
-        request<SessionCommandOutput>(
+        request<{ readonly data: SessionCommandOutput }>(
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/command`,
             body: {
+              id: input["id"],
               name: input["name"],
               text: input["text"],
               files: input["files"],
@@ -833,12 +982,12 @@ export function make(options: ClientOptions) {
               skills: input["skills"],
               delivery: input["delivery"],
             },
-            successStatus: 204,
-            declaredStatuses: [400, 401, 404, 500],
-            empty: true,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
           },
           requestOptions,
-        ),
+        ).then((value) => value.data),
       synthetic: (input: SessionSyntheticInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: SessionSyntheticOutput }>(
           {
@@ -859,17 +1008,17 @@ export function make(options: ClientOptions) {
           requestOptions,
         ).then((value) => value.data),
       shell: (input: SessionShellInput, requestOptions?: RequestOptions) =>
-        request<SessionShellOutput>(
+        request<{ readonly data: SessionShellOutput }>(
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/shell`,
-            body: { id: input["id"], command: input["command"] },
-            successStatus: 204,
-            declaredStatuses: [400, 401, 404, 409, 503],
-            empty: true,
+            body: { id: input["id"], command: input["command"], delivery: input["delivery"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
           },
           requestOptions,
-        ),
+        ).then((value) => value.data),
       compact: (input: SessionCompactInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: SessionCompactOutput }>(
           {
@@ -959,7 +1108,7 @@ export function make(options: ClientOptions) {
               method: "DELETE",
               path: `/api/session/${encodeURIComponent(input.sessionID)}/inbox/${encodeURIComponent(input.inboxID)}`,
               successStatus: 204,
-              declaredStatuses: [400, 401, 404],
+              declaredStatuses: [400, 401, 404, 409],
               empty: true,
             },
             requestOptions,
@@ -994,7 +1143,7 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/interrupt`,
-            query: { resume: input["resume"] },
+            query: { resume: input["resume"], force: input["force"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,
@@ -1124,6 +1273,18 @@ export function make(options: ClientOptions) {
                 timezone: input?.["timezone"],
                 tools: input?.["tools"],
               },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        activity: (input: ExperimentalSessionActivityInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionActivityOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/activity`,
+              query: { since: input["since"], until: input["until"] },
               successStatus: 200,
               declaredStatuses: [400, 401],
               empty: false,
@@ -1419,6 +1580,19 @@ export function make(options: ClientOptions) {
             ),
         },
       },
+      credential: {
+        providerQuota: (input: ExperimentalCredentialProviderQuotaInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalCredentialProviderQuotaOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/credential/provider/${encodeURIComponent(input.providerID)}/quota`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
       file: {
         write: (input: ExperimentalFileWriteInput, requestOptions?: RequestOptions) =>
           request<ExperimentalFileWriteOutput>(
@@ -1428,7 +1602,7 @@ export function make(options: ClientOptions) {
               query: { location: input["location"], path: input["path"] },
               body: input["payload"],
               successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
+              declaredStatuses: [400, 401, 404, 413],
               empty: false,
               binaryBody: true,
             },
@@ -1912,7 +2086,7 @@ export function make(options: ClientOptions) {
               method: "POST",
               path: `/api/experimental/job/${encodeURIComponent(input.id)}/cancel`,
               successStatus: 204,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 404],
               empty: true,
             },
             requestOptions,
@@ -1961,6 +2135,20 @@ export function make(options: ClientOptions) {
               body: { version: input["version"], mode: input["mode"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+      route: {
+        attribution: (input: ExperimentalRouteAttributionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalRouteAttributionOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/route/attribution`,
+              query: { session: input["session"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
               empty: false,
             },
             requestOptions,
@@ -2197,7 +2385,7 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
+              body: { shell: input?.["shell"], providers: input?.["providers"], agents: input?.["agents"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,
@@ -2239,6 +2427,113 @@ export function make(options: ClientOptions) {
             method: "GET",
             path: `/api/model/default`,
             query: { location: input?.["location"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+    },
+    "server.completions": {
+      chat: (input: ServerCompletionsChatInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsChatOutput>(
+          {
+            method: "POST",
+            path: `/v1/chat/completions`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      responses: (input: ServerCompletionsResponsesInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsResponsesOutput>(
+          {
+            method: "POST",
+            path: `/v1/responses`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      embeddings: (input: ServerCompletionsEmbeddingsInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsEmbeddingsOutput>(
+          {
+            method: "POST",
+            path: `/v1/embeddings`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      transcriptions: (input: ServerCompletionsTranscriptionsInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsTranscriptionsOutput>(
+          {
+            method: "POST",
+            path: `/v1/audio/transcriptions`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      messages: (input: ServerCompletionsMessagesInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsMessagesOutput>(
+          {
+            method: "POST",
+            path: `/v1/messages`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      systemone: (input: ServerCompletionsSystemoneInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsSystemoneOutput>(
+          {
+            method: "POST",
+            path: `/v1/systemone`,
+            body: input["payload"],
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      models: (requestOptions?: RequestOptions) =>
+        request<ServerCompletionsModelsOutput>(
+          {
+            method: "GET",
+            path: `/v1/models`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      model: (input: ServerCompletionsModelInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsModelOutput>(
+          {
+            method: "GET",
+            path: `/v1/models/${encodeURIComponent(input.id)}`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 503],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      modelRef: (input: ServerCompletionsModelRefInput, requestOptions?: RequestOptions) =>
+        request<ServerCompletionsModelRefOutput>(
+          {
+            method: "GET",
+            path: `/v1/models/${encodeURIComponent(input.provider)}/${encodeURIComponent(input.model)}`,
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],
             empty: false,
@@ -2476,7 +2771,7 @@ export function make(options: ClientOptions) {
             path: `/api/credential/${encodeURIComponent(input.credentialID)}`,
             body: { label: input["label"] },
             successStatus: 204,
-            declaredStatuses: [400, 401],
+            declaredStatuses: [400, 401, 404],
             empty: true,
           },
           requestOptions,
@@ -2487,7 +2782,7 @@ export function make(options: ClientOptions) {
             method: "POST",
             path: `/api/credential/${encodeURIComponent(input.credentialID)}/activate`,
             successStatus: 204,
-            declaredStatuses: [400, 401],
+            declaredStatuses: [400, 401, 404],
             empty: true,
           },
           requestOptions,
@@ -2498,11 +2793,137 @@ export function make(options: ClientOptions) {
             method: "DELETE",
             path: `/api/credential/${encodeURIComponent(input.credentialID)}`,
             successStatus: 204,
-            declaredStatuses: [400, 401],
+            declaredStatuses: [400, 401, 404],
             empty: true,
           },
           requestOptions,
         ),
+    },
+    route: {
+      override: {
+        list: (requestOptions?: RequestOptions) =>
+          request<{ readonly data: RouteOverrideListOutput }>(
+            {
+              method: "GET",
+              path: `/api/route/overrides`,
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        add: (input: RouteOverrideAddInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: RouteOverrideAddOutput }>(
+            {
+              method: "POST",
+              path: `/api/route/overrides`,
+              body: {
+                id: input["id"],
+                action: input["action"],
+                providers: input["providers"],
+                models: input["models"],
+                routes: input["routes"],
+                fixed: input["fixed"],
+                factor: input["factor"],
+                weight: input["weight"],
+                schedule: input["schedule"],
+                until: input["until"],
+                text: input["text"],
+                source: input["source"],
+                createdAt: input["createdAt"],
+                summary: input["summary"],
+                origin: input["origin"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: RouteOverrideRemoveInput, requestOptions?: RequestOptions) =>
+          request<RouteOverrideRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/route/overrides/${encodeURIComponent(input.overrideID)}`,
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      attempt: {
+        list: (input?: RouteAttemptListInput, requestOptions?: RequestOptions) =>
+          request<RouteAttemptListOutput>(
+            {
+              method: "GET",
+              path: `/api/route/attempts`,
+              query: {
+                since: input?.["since"],
+                until: input?.["until"],
+                provider: input?.["provider"],
+                model: input?.["model"],
+                session: input?.["session"],
+                route: input?.["route"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stats: (input?: RouteAttemptStatsInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: RouteAttemptStatsOutput }>(
+            {
+              method: "GET",
+              path: `/api/route/attempts/stats`,
+              query: { since: input?.["since"], until: input?.["until"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        rollup: (input?: RouteAttemptRollupInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: RouteAttemptRollupOutput }>(
+            {
+              method: "GET",
+              path: `/api/route/attempts/rollup`,
+              query: {
+                since: input?.["since"],
+                until: input?.["until"],
+                bucket: input?.["bucket"],
+                group: input?.["group"],
+                clock: input?.["clock"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+      decision: {
+        list: (input?: RouteDecisionListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: RouteDecisionListOutput }>(
+            {
+              method: "GET",
+              path: `/api/route/decisions`,
+              query: {
+                since: input?.["since"],
+                until: input?.["until"],
+                route: input?.["route"],
+                limit: input?.["limit"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
     },
     project: {
       list: (input?: ProjectListInput, requestOptions?: RequestOptions) =>
@@ -2595,7 +3016,7 @@ export function make(options: ClientOptions) {
               method: "DELETE",
               path: `/api/permission/saved/${encodeURIComponent(input.id)}`,
               successStatus: 204,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 404],
               empty: true,
             },
             requestOptions,
@@ -2675,7 +3096,12 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/fs/list`,
-            query: { location: input?.["location"], path: input?.["path"] },
+            query: {
+              location: input?.["location"],
+              path: input?.["path"],
+              limit: input?.["limit"],
+              offset: input?.["offset"],
+            },
             successStatus: 200,
             declaredStatuses: [400, 401, 404, 503],
             empty: false,
@@ -2745,6 +3171,7 @@ export function make(options: ClientOptions) {
             method: "GET",
             path: `/api/event`,
             query: { types: input?.["types"] },
+            headers: { "last-event-id": input?.["last-event-id"] },
             successStatus: 200,
             declaredStatuses: [400, 401],
             empty: false,
@@ -2975,6 +3402,297 @@ export function make(options: ClientOptions) {
           requestOptions,
         ),
     },
+    messaging: {
+      send: (input: MessagingSendInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingSendOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/message`,
+            body: {
+              as: input["as"],
+              topic: input["topic"],
+              to: input["to"],
+              text: input["text"],
+              type: input["type"],
+              meta: input["meta"],
+              reply: input["reply"],
+              force: input["force"],
+              deliver: input["deliver"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      user: (input: MessagingUserInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingUserOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/user`,
+            body: { as: input["as"], text: input["text"], title: input["title"], root: input["root"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      query: (input?: MessagingQueryInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingQueryOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/query`,
+            body: {
+              as: input?.["as"],
+              topics: input?.["topics"],
+              query: input?.["query"],
+              match: input?.["match"],
+              from: input?.["from"],
+              types: input?.["types"],
+              kinds: input?.["kinds"],
+              since: input?.["since"],
+              until: input?.["until"],
+              after: input?.["after"],
+              before: input?.["before"],
+              hidden: input?.["hidden"],
+              hiddenBy: input?.["hiddenBy"],
+              hiddenFrom: input?.["hiddenFrom"],
+              hiddenSince: input?.["hiddenSince"],
+              hiddenUntil: input?.["hiddenUntil"],
+              unread: input?.["unread"],
+              inbox: input?.["inbox"],
+              limit: input?.["limit"],
+              order: input?.["order"],
+              markRead: input?.["markRead"],
+              wait: input?.["wait"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      inspect: (input: MessagingInspectInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingInspectOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/inspect`,
+            body: { as: input["as"], topic: input["topic"], seq: input["seq"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      visibility: (input: MessagingVisibilityInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingVisibilityOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/visibility`,
+            body: {
+              as: input["as"],
+              topic: input["topic"],
+              action: input["action"],
+              seqs: input["seqs"],
+              for: input["for"],
+              reason: input["reason"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      settings: (input: MessagingSettingsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingSettingsOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/settings`,
+            body: {
+              as: input["as"],
+              topic: input["topic"],
+              mode: input["mode"],
+              writers: input["writers"],
+              description: input["description"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      subscribe: (input: MessagingSubscribeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingSubscribeOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/subscribe`,
+            body: { as: input["as"], topic: input["topic"], delivery: input["delivery"], remove: input["remove"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      topic: (input: MessagingTopicInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingTopicOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/topic`,
+            body: { as: input["as"], topic: input["topic"], expand: input["expand"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      topics: (input?: MessagingTopicsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingTopicsOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/topics`,
+            body: {
+              as: input?.["as"],
+              topics: input?.["topics"],
+              sessions: input?.["sessions"],
+              role: input?.["role"],
+              kinds: input?.["kinds"],
+              search: input?.["search"],
+              standard: input?.["standard"],
+              sort: input?.["sort"],
+              order: input?.["order"],
+              limit: input?.["limit"],
+              offset: input?.["offset"],
+              expand: input?.["expand"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      chain: (input: MessagingChainInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingChainOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/chain`,
+            body: {
+              session: input["session"],
+              depth: input["depth"],
+              detail: input["detail"],
+              expand: input["expand"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      sessions: (input?: MessagingSessionsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingSessionsOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/sessions`,
+            body: {
+              as: input?.["as"],
+              ids: input?.["ids"],
+              parent: input?.["parent"],
+              ancestor: input?.["ancestor"],
+              project: input?.["project"],
+              directory: input?.["directory"],
+              agent: input?.["agent"],
+              search: input?.["search"],
+              active: input?.["active"],
+              since: input?.["since"],
+              until: input?.["until"],
+              sort: input?.["sort"],
+              order: input?.["order"],
+              limit: input?.["limit"],
+              offset: input?.["offset"],
+              detail: input?.["detail"],
+              expand: input?.["expand"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      log: (input: MessagingLogInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingLogOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/log`,
+            body: {
+              as: input["as"],
+              sessions: input["sessions"],
+              op: input["op"],
+              include: input["include"],
+              query: input["query"],
+              match: input["match"],
+              context: input["context"],
+              scope: input["scope"],
+              since: input["since"],
+              until: input["until"],
+              limit: input["limit"],
+              offset: input["offset"],
+              chars: input["chars"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      vars: (input?: MessagingVarsInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: MessagingVarsOutput }>(
+          {
+            method: "POST",
+            path: `/api/messaging/vars`,
+            body: { as: input?.["as"], values: input?.["values"], render: input?.["render"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      setVar: (input: MessagingSetVarInput, requestOptions?: RequestOptions) =>
+        request<MessagingSetVarOutput>(
+          {
+            method: "PUT",
+            path: `/api/messaging/vars`,
+            body: { as: input["as"], scope: input["scope"], name: input["name"], value: input["value"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404, 409],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      model: {
+        status: (requestOptions?: RequestOptions) =>
+          request<{ readonly data: MessagingModelStatusOutput }>(
+            {
+              method: "GET",
+              path: `/api/messaging/model`,
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        configure: (input?: MessagingModelConfigureInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: MessagingModelConfigureOutput }>(
+            {
+              method: "POST",
+              path: `/api/messaging/model`,
+              body: { tier: input?.["tier"], url: input?.["url"], path: input?.["path"], start: input?.["start"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+    },
     vcs: {
       init: (input?: VcsInitInput, requestOptions?: RequestOptions) =>
         request<VcsInitOutput>(
@@ -3017,7 +3735,7 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/vcs/status`,
-            query: { location: input?.["location"] },
+            query: { location: input?.["location"], limit: input?.["limit"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,
@@ -3276,10 +3994,42 @@ async function json(response: Response): Promise<unknown> {
     } catch {}
     throw new ClientError("UnsupportedContentType", { detail: response.headers.get("content-type") })
   }
-  let text: string
+  const declared = Number(response.headers.get("content-length"))
+  if (Number.isFinite(declared) && declared > maxJsonBodyBytes) {
+    try {
+      void response.body?.cancel()?.catch(() => {})
+    } catch {}
+    throw new ClientError("ResponseTooLarge")
+  }
+  let text = ""
   try {
-    text = await response.text()
+    if (response.body === null) {
+      text = await response.text()
+      if (new TextEncoder().encode(text).byteLength > maxJsonBodyBytes) throw new ClientError("ResponseTooLarge")
+    } else {
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let bytes = 0
+      try {
+        while (true) {
+          const next = await reader.read()
+          if (next.done) {
+            text += decoder.decode()
+            break
+          }
+          bytes += next.value.byteLength
+          if (bytes > maxJsonBodyBytes) throw new ClientError("ResponseTooLarge")
+          text += decoder.decode(next.value, { stream: true })
+        }
+      } finally {
+        try {
+          void reader.cancel().catch(() => {})
+        } catch {}
+        reader.releaseLock()
+      }
+    }
   } catch (cause) {
+    if (cause instanceof ClientError) throw cause
     throw new ClientError("Transport", { cause })
   }
   if (text === "") throw new ClientError("MalformedResponse")
@@ -3301,6 +4051,48 @@ function declared(body: DeclaredErrorBody) {
   const error = Object.assign(new Error(body.message ?? body.data?.message), body)
   if (body._tag) error.name = body._tag
   return error
+}
+
+async function binary(response: Response): Promise<Uint8Array> {
+  const declared = Number(response.headers.get("content-length"))
+  if (Number.isFinite(declared) && declared > maxBinaryBodyBytes) {
+    try {
+      void response.body?.cancel()?.catch(() => {})
+    } catch {}
+    throw new ClientError("ResponseTooLarge")
+  }
+  if (response.body === null) {
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > maxBinaryBodyBytes) throw new ClientError("ResponseTooLarge")
+    return bytes
+  }
+  const reader = response.body.getReader()
+  const chunks: Array<Uint8Array> = []
+  let bytes = 0
+  try {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) break
+      bytes += next.value.byteLength
+      if (bytes > maxBinaryBodyBytes) throw new ClientError("ResponseTooLarge")
+      chunks.push(next.value)
+    }
+  } catch (cause) {
+    if (cause instanceof ClientError) throw cause
+    throw new ClientError("Transport", { cause })
+  } finally {
+    try {
+      void reader.cancel().catch(() => {})
+    } catch {}
+    reader.releaseLock()
+  }
+  const merged = new Uint8Array(bytes)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
 }
 
 function isContentType(response: Response, expected: string) {

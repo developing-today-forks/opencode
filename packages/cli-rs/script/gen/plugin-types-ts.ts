@@ -380,7 +380,7 @@ const api = `  // The plugin's objects -----------------------------------------
     /** The models of \`location\`, or where the TUI works; \`undefined\` while they are not loaded. */
     models(location?: LocationRef): ${server("Model.Info")}[] | undefined
     /** The providers of \`location\`, or where the TUI works; \`undefined\` while they are not loaded. */
-    providers(location?: LocationRef): ${server("Provider.Info")}[] | undefined
+    providers(location?: LocationRef): ${server("Provider.InfoWithModels")}[] | undefined
     /** The OpenCode Console workspace's usage limits; \`undefined\` while they are not loaded. */
     limits(): ${server("UsageLimits.Info")} | undefined
     model(): ${server("Model.Ref")} | undefined

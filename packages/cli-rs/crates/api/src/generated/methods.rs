@@ -69,6 +69,7 @@ impl Client {
     endpoint!(" `PUT /api/session/:sessionID/environment` (`environment`)", session_environment, session_environment_call, empty, (), input: SessionEnvironmentInput);
     endpoint!(" `POST /api/session/:sessionID/view` (`view`)", session_view, session_view_call, empty, (), input: SessionViewInput);
     endpoint!(" `GET /api/experimental/session/stats` (`stats`)", experimental_session_stats, experimental_session_stats_call, data, ExperimentalSessionStatsOutput, input: ExperimentalSessionStatsInput);
+    endpoint!(" `GET /api/experimental/session/activity` (`activity`)", experimental_session_activity, experimental_session_activity_call, data, ExperimentalSessionActivityOutput, input: ExperimentalSessionActivityInput);
     endpoint!(" `POST /api/experimental/session/import` (`import`)", experimental_session_import, experimental_session_import_call, data, ExperimentalSessionImportOutput, input: ExperimentalSessionImportInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
@@ -238,6 +239,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/machine` (`machine.add`)", experimental_machine_add, experimental_machine_add_call, data, ExperimentalMachineAddOutput, input: ExperimentalMachineAddInput);
     endpoint!(" `DELETE /api/experimental/machine/:name` (`machine.remove`)", experimental_machine_remove, experimental_machine_remove_call, empty, (), input: ExperimentalMachineRemoveInput);
     endpoint!(" `POST /api/experimental/machine/:name/update` (`machine.update`)", experimental_machine_update, experimental_machine_update_call, data, ExperimentalMachineUpdateOutput, input: ExperimentalMachineUpdateInput);
+    endpoint!(" `GET /api/experimental/route/attribution` (`route.attribution`)", experimental_route_attribution, experimental_route_attribution_call, data, ExperimentalRouteAttributionOutput, input: ExperimentalRouteAttributionInput);
     endpoint!(
         " `GET /api/experimental/push` (`push.get`)",
         experimental_push_get,
