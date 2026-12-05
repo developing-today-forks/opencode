@@ -3,6 +3,7 @@ import FastCheck from "fast-check"
 import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
 import { expand } from "@opencode/core/config/plugin/model-routes"
 import { Model } from "@opencode/core/model"
+import { ModelRoute } from "@opencode/core/model-route"
 import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 
@@ -203,6 +204,55 @@ describe("D1 keyed effort overlays", () => {
 
     expect(order("low")).toEqual(["openai/b", "openai/a"])
     expect(order("medium")).toEqual(["openai/a", "openai/b"])
+  })
+
+  test("the runtime walker honors the requested tier's ordered member list", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a"), target("b")], {
+            low: {
+              operations: [
+                {
+                  op: "replace",
+                  members: [
+                    { member: "openai/b", model: model("b"), native: "medium" },
+                    { member: "openai/a", model: model("a"), native: "medium" },
+                  ],
+                  priority: 100,
+                  source: "low-order",
+                },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a", "b"],
+    )
+    const definition = {
+      id: "workhorse",
+      targets: expanded.leaves.map((leaf) => leaf.ref),
+      targetVariants: [],
+      health: ModelRoute.policy(),
+      nodes: expanded.nodes,
+    } as unknown as ModelRoute.Definition
+    const selectOrder = (variant: string) => {
+      const ready = new Set(definition.targets.map((_, index) => index))
+      const tried = new Set<number>()
+      const order: string[] = []
+      while (tried.size < ready.size) {
+        const next = ModelRoute.nextTarget(definition, ready, tried, undefined, false, variant)
+        if (next === undefined) break
+        order.push(key(expanded.leaves[next]!))
+        tried.add(next)
+      }
+      return order
+    }
+
+    expect(selectOrder("low")).toEqual(["openai/b", "openai/a"])
+    expect(selectOrder("medium")).toEqual(["openai/a", "openai/b"])
   })
 
   test("lower numeric priority wins regardless of config order", () => {
