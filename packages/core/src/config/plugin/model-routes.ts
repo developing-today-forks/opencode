@@ -27,6 +27,11 @@ import { RouteAdjustTool } from "../../tool/plugin/route-adjust.js"
 import { RouteStatsTool } from "../../tool/plugin/route-stats.js"
 import { RouteUsageTool } from "../../tool/plugin/route-usage.js"
 import { ownValue } from "../../util/record.js"
+import { strictest } from "../../model-tier-limits.js"
+
+/** Catalog zeroes and negative values mean unknown; route config caps are positive by schema. */
+const knownModelLimit = (value: number | undefined) =>
+  value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
 
 type SourceModel = {
   readonly ref: Model.Ref
@@ -426,6 +431,30 @@ function routeModel(
   )
   const targetFirstTokenTimeouts = targetWaits(route, routes, expanded)
   const targetCacheFormats = expanded.map((target) => (target.cacheFormat ? { cacheFormat: target.cacheFormat } : {}))
+  // Limits follow each resolved D1 member into every tier it supports. Cross-pool
+  // references already carry their resolved member value and native rung, so the
+  // referenced tier keeps that member's model and leaf policy caps here.
+  const targetTierLimits = hasEffortRungs
+    ? expanded.map((target) => {
+        const tierLimit = (tier: ModelRouteExpansion.EffortTier) => {
+          if (target.effort === undefined || target.effort[tier] === false) return undefined
+          return strictest(
+            {
+              input: knownModelLimit(target.model.limit.input),
+              output: knownModelLimit(target.model.limit.output),
+              total: knownModelLimit(target.model.limit.context),
+            },
+            { input: target.contextLimit, total: target.contextLimit },
+            { input: route.limit?.context, total: route.limit?.context },
+          )
+        }
+        return {
+          ...(tierLimit("low") ? { low: tierLimit("low") } : {}),
+          ...(tierLimit("medium") ? { medium: tierLimit("medium") } : {}),
+          ...(tierLimit("high") ? { high: tierLimit("high") } : {}),
+        }
+      })
+    : undefined
   return Model.Info.make({
     ...Model.Info.default(direct?.providerID ?? ModelRoute.PROVIDER_ID, Model.ID.make(id)),
     name: route.name?.trim() || id,
@@ -459,6 +488,7 @@ function routeModel(
               })),
             }
           : {}),
+        ...(targetTierLimits === undefined ? {} : { targetTierLimits }),
         ...(globalSchedules.length > 0 ? { schedules: globalSchedules } : {}),
         ...(targetFirstTokenTimeouts ? { targetFirstTokenTimeouts } : {}),
       },
@@ -2233,11 +2263,33 @@ export function retargetDefinition(
           context: Math.min(leaf.model.limit.context, leaf.contextLimit ?? Number.POSITIVE_INFINITY),
         }))
       : undefined
+  const targetTierLimits = current.targetTierLimits !== undefined || leaves.some((leaf) => leaf.effort !== undefined)
+    ? leaves.map((target) => {
+        const tierLimit = (tier: ModelRouteExpansion.EffortTier) => {
+          if (target.effort === undefined || target.effort[tier] === false) return undefined
+          return strictest(
+            {
+              input: knownModelLimit(target.model.limit.input),
+              output: knownModelLimit(target.model.limit.output),
+              total: knownModelLimit(target.model.limit.context),
+            },
+            { input: target.contextLimit, total: target.contextLimit },
+            { input: current.limit?.context, total: current.limit?.context },
+          )
+        }
+        return {
+          ...(tierLimit("low") ? { low: tierLimit("low") } : {}),
+          ...(tierLimit("medium") ? { medium: tierLimit("medium") } : {}),
+          ...(tierLimit("high") ? { high: tierLimit("high") } : {}),
+        }
+      })
+    : undefined
   const route = routes.get(String(current.id))
   const targetFirstTokenTimeouts = route ? targetWaits(route, routes, leaves) : undefined
   const {
     targetCacheFormats: _stored,
     targetLimits: _storedLimits,
+    targetTierLimits: _storedTierLimits,
     targetFirstTokenTimeouts: _storedWaits,
     ...rest
   } = current
@@ -2247,6 +2299,7 @@ export function retargetDefinition(
     targetVariants,
     budgets: leaves.map((leaf) => leaf.budget ?? {}),
     ...(targetLimits === undefined ? {} : { targetLimits }),
+    ...(targetTierLimits === undefined ? {} : { targetTierLimits }),
     nodes,
     ...(targetCacheFormats.some((item) => item.cacheFormat !== undefined) ? { targetCacheFormats } : {}),
     ...(targetFirstTokenTimeouts ? { targetFirstTokenTimeouts } : {}),

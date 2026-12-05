@@ -3470,6 +3470,45 @@ describe("ModelResolver routes", () => {
     )
   })
 
+  it.effect("skips over-limit D1 tier members and returns a local tier-limit error when none fit", () => {
+    ModelRoute.resetHealth()
+    ModelRoute.resetSelection()
+    const low = VariantID.make("low")
+    const variantLeaf = (providerID: string) =>
+      model(Provider.aisdk("@ai-sdk/openai"), {
+        providerID: Provider.ID.make(providerID),
+        modelID: "luna",
+        settings: { apiKey: "key" },
+        variants: [{ id: low }],
+      })
+    const a = variantLeaf("pa")
+    const b = variantLeaf("pb")
+    const cap = (total: number) => ({ input: null, output: null, cache: null, total })
+    const route = (limits: readonly number[]) =>
+      Info.make({
+        ...routed([a, b], {
+          ...ordered,
+          targetVariants: [{ map: { low } }, { map: { low } }],
+          targetTierLimits: limits.map((total) => ({ low: cap(total) })),
+        }),
+        variants: [{ id: low }],
+      })
+
+    return withResolver([a, b], (resolver) =>
+      Effect.gen(function* () {
+        expect(targetOf(yield* resolver.resolveModel(route([80, 160]), low, "s-tier-low", 100))).toBe("pb")
+        const failure = yield* resolver.resolveModel(route([80, 90]), low, "s-tier-over", 100).pipe(Effect.flip)
+        expect(failure).toMatchObject({
+          _tag: "SessionRunnerModel.TierLimitExceededError",
+          reason: "tier-limit-exceeded",
+          tier: "low",
+          metric: "total",
+        })
+        expect(targetOf(yield* resolver.resolveModel(route([80, 160]), low, "s-tier-unknown"))).toBe("pa")
+      }),
+    )
+  })
+
   it.effect("does not restore an over-limit target as a last resort", () => {
     ModelRoute.resetHealth()
     ModelRoute.resetSelection()
