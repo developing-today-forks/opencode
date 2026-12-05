@@ -11,10 +11,22 @@ describe("D1 member and tier token limits", () => {
     cache: cap,
     total: cap,
   })
+  const minimum = (sources: readonly LimitSource[], metric: (typeof METRICS)[number]) => {
+    const values = sources.map((item) => item[metric]).filter((value): value is number => value !== undefined)
+    return values.length === 0 ? undefined : Math.min(...values)
+  }
+  const consistent = (sources: readonly LimitSource[]) => {
+    const input = minimum(sources, "input")
+    const cache = minimum(sources, "cache")
+    return input === undefined || cache === undefined || cache <= input
+  }
+  const validSources = FastCheck.array(source, { maxLength: 20 }).filter((items) =>
+    consistent(items as LimitSource[]),
+  )
 
   test("each effective metric is the minimum positive known bound and preserves unknowns", () => {
     FastCheck.assert(
-      FastCheck.property(FastCheck.array(source, { maxLength: 20 }), (sources) => {
+      FastCheck.property(validSources, (sources) => {
         const limits = strictest(...(sources as LimitSource[]))
         for (const metric of METRICS) {
           const known = sources.map((item) => item[metric]).filter((item): item is number => item !== undefined)
@@ -26,9 +38,14 @@ describe("D1 member and tier token limits", () => {
 
   test("adding or tightening caps cannot increase an effective metric", () => {
     FastCheck.assert(
-      FastCheck.property(FastCheck.array(source, { maxLength: 20 }), source, (sources, added) => {
+      FastCheck.property(validSources, source, (sources, added) => {
+        const all = [...sources, added] as LimitSource[]
+        if (!consistent(all)) {
+          expect(() => strictest(...all)).toThrow("cache limit cannot exceed input limit")
+          return
+        }
         const before = strictest(...(sources as LimitSource[]))
-        const after = strictest(...(sources as LimitSource[]), added as LimitSource)
+        const after = strictest(...all)
         for (const metric of METRICS) {
           if (before[metric] !== null) expect(after[metric]).toBeLessThanOrEqual(before[metric]!)
           else if (added[metric] !== undefined) expect(after[metric]).toBe(added[metric])
