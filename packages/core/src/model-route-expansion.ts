@@ -462,6 +462,19 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
     const referenceResults: EffortOverlayReferenceResult[] = []
     for (const action of actions) {
       if (action.kind === "reference") {
+        // Proposed references are evidence metadata only. They remain visible in the
+        // result, but they must not resolve or import a source tier (which could
+        // otherwise create a false dependency or cycle through an unverified claim).
+        if (action.reference.qualityBand.status !== "measured") {
+          referenceResults.push({
+            destinationPool: name,
+            destinationTier: tier,
+            reference: action.reference,
+            outcome: "proposed",
+            importedMembers: [],
+          })
+          continue
+        }
         const source = findPool(action.reference.sourcePool, name, tier)
         if (source === undefined) {
           referenceResults.push({
@@ -481,16 +494,6 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
             destinationTier: tier,
             reference: action.reference,
             outcome: sourceResult.origin === "cycle-skipped" ? "cycle-skipped" : "invalid",
-            importedMembers: [],
-          })
-          continue
-        }
-        if (action.reference.qualityBand.status !== "measured") {
-          referenceResults.push({
-            destinationPool: name,
-            destinationTier: tier,
-            reference: action.reference,
-            outcome: "proposed",
             importedMembers: [],
           })
           continue
