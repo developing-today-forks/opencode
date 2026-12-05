@@ -686,7 +686,6 @@ export const authorize = (input: {
     const { port } = yield* OauthLoopback.listenLoopback({
       port: pinned ?? reusable ?? 0,
       fallbackPort: pinned === undefined && reusable !== undefined ? 0 : undefined,
-      closeConnections: true,
       handler,
     })
 

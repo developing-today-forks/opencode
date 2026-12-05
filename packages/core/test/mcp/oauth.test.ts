@@ -287,8 +287,19 @@ const signIns: ReadonlyArray<{
             if (state !== undefined) back.searchParams.set("state", state)
             const response = yield* Effect.promise(() => fetch(back))
             expect(response.status).toBe(400)
+            const page = yield* Effect.promise(() => response.text())
+            if (state === undefined) {
+              expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
+              return page
+            }
+            const matching = redirect()
+            matching.searchParams.delete("code")
+            matching.searchParams.set("error", "access_denied")
+            const completed = yield* Effect.promise(() => fetch(matching))
+            expect(completed.status).toBe(400)
+            yield* Effect.promise(() => completed.text())
             expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
-            return yield* Effect.promise(() => response.text())
+            return page
           })
         expect(yield* deny()).toContain("Authorization cancelled")
         const stale = yield* deny("another-sign-in")
