@@ -1785,6 +1785,7 @@ function applyRouteEffortOverlays(
     if (!validSource && !overlayRoute) continue
     const low = overlayRoute ? convertTier(route.effort?.tiers?.low) : undefined
     const high = overlayRoute ? convertTier(route.effort?.tiers?.high) : undefined
+    if (id === "summit") console.log("D1_DEBUG_INPUT", JSON.stringify(route.effort?.tiers?.low?.references))
     if (overlayRoute) {
       for (const overlay of [route.effort?.tiers?.low, route.effort?.tiers?.high]) {
         for (const operation of overlay?.operations ?? []) {
@@ -1838,6 +1839,7 @@ function applyRouteEffortOverlays(
   }
   for (const id of invalid) inputs.delete(id)
   const resolution = ModelRouteExpansion.resolveEffortOverlays(inputs)
+  if (resolution.pools.has("summit")) console.log("D1_DEBUG_RESULT", JSON.stringify(resolution.pools.get("summit")?.tiers.low.references))
   for (const error of resolution.errors) {
     invalid.add(error.pool)
     diagnostics.push("pool " + error.pool + " tier " + error.tier + " is invalid: " + error.message)
