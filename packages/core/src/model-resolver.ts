@@ -26,6 +26,7 @@ import { Config } from "./config.js"
 import { ModelAlias } from "./model-alias.js"
 import { Location } from "./location.js"
 import { ModelRoute } from "./model-route.js"
+import { ModelRouteExpansion } from "./model-route-expansion.js"
 import { ModelRouteAutonomy } from "./model-route-autonomy.js"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ModelPlan } from "./model-plan.js"
@@ -45,6 +46,28 @@ export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailab
 ) {
   override get message() {
     return `Variant unavailable for ${this.providerID}/${this.modelID}: ${this.variant}`
+  }
+}
+
+/** A D1 effort tier could not select any configured member before provider dispatch. */
+export class UnsupportedTierError extends Schema.TaggedError<UnsupportedTierError>()(
+  "SessionRunnerModel.UnsupportedTierError",
+  {
+    routeID: ID,
+    requested: Schema.String,
+    tier: Schema.Literals(["low", "medium", "high"]).pipe(Schema.optional),
+    reason: Schema.Literals(["unknown-tier", "no-supported-members"]),
+    skipped: Schema.Array(
+      Schema.Struct({
+        door: Provider.ID,
+        model: ID,
+        reason: Schema.String,
+      }),
+    ),
+  },
+) {
+  override get message() {
+    return `Effort tier ${JSON.stringify(this.requested)} is unsupported for route ${this.routeID}`
   }
 }
 
@@ -145,6 +168,7 @@ export class AliasResolutionError extends Schema.TaggedError<AliasResolutionErro
 export type Error =
   | AliasResolutionError
   | VariantUnavailableError
+  | UnsupportedTierError
   | UnsupportedPackageError
   | ModelConfigurationError
   | ModelInitializationError
@@ -945,6 +969,11 @@ export const layer = Layer.effect(
       if (target.variant) return target.variant
       const targetVariants = definition.targetVariants[index]
       if (requestedVariant === undefined) return targetVariants?.default
+      const tier = ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
+      if (tier !== undefined && targetVariants?.effort !== undefined) {
+        const rung = targetVariants.effort[tier]
+        return typeof rung === "string" ? rung : undefined
+      }
       const remapped = targetVariants?.map?.[requestedVariant]
       if (remapped === false) return undefined
       if (typeof remapped === "string") return remapped
@@ -1513,20 +1542,36 @@ export const layer = Layer.effect(
           // target has it natively. A target that can do neither sits the level out: its remap says
           // false, so it was never a candidate (config/plugin/model-routes.ts routeVariants and expand).
           const remapped = requestedVariant === undefined ? undefined : targetVariants?.map?.[requestedVariant]
+          const effortTier =
+            requestedVariant === undefined
+              ? undefined
+              : ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
+          const effortRung = effortTier === undefined ? undefined : targetVariants?.effort?.[effortTier]
           const mapped =
-            requestedVariant !== undefined
-              ? remapped === false
-                ? undefined
-                : typeof ownValue(targetVariants?.map ?? {}, requestedVariant) === "string"
-                  ? (ownValue(targetVariants?.map ?? {}, requestedVariant) as string)
-                  : source.variants.some((item) => item.id === requestedVariant)
-                    ? requestedVariant
-                    : undefined
-              : targetVariants?.default
+            effortTier !== undefined && targetVariants?.effort !== undefined
+              ? typeof effortRung === "string"
+                ? effortRung
+                : undefined
+              : requestedVariant !== undefined
+                ? remapped === false
+                  ? undefined
+                  : typeof ownValue(targetVariants?.map ?? {}, requestedVariant) === "string"
+                    ? (ownValue(targetVariants?.map ?? {}, requestedVariant) as string)
+                    : source.variants.some((item) => item.id === requestedVariant)
+                      ? requestedVariant
+                      : undefined
+                : targetVariants?.default
+          const hasEffortRung = effortTier !== undefined && targetVariants?.effort !== undefined
+          const servedVariant = hasEffortRung
+            ? typeof effortRung === "string"
+              ? VariantID.make(effortRung)
+              : undefined
+            : target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped))
+          const sourceForLoad = hasEffortRung ? { ...source, defaultVariant: undefined, lockVariant: false } : source
           const resolved = yield* Effect.result(
             load(
-              source,
-              target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped)),
+              sourceForLoad,
+              servedVariant,
               definition.targetCacheFormats?.[index]?.cacheFormat,
             ),
           )
@@ -1541,7 +1586,7 @@ export const layer = Layer.effect(
               undefined,
               locationDirectory,
               probeClaim,
-              target.variant ?? mapped,
+              servedVariant,
             )
             lastError = resolved.failure
             // A request never went out, but the reason a configured target could not be used is
@@ -1600,7 +1645,7 @@ export const layer = Layer.effect(
                     connection.type === "credential" &&
                     connection.id !== servingID &&
                     !tried.has(connection.id) &&
-                    ModelRoute.credentialCooldownUntil(target, connection.id, at, target.variant ?? mapped) <= at &&
+                    ModelRoute.credentialCooldownUntil(target, connection.id, at, servedVariant) <= at &&
                     ModelRoute.credentialQuotaBlocked(connection.id, at, locationDirectory) === undefined &&
                     !ModelRoute.demoted(target, at, connection.id, locationDirectory),
                 )
@@ -1615,7 +1660,7 @@ export const layer = Layer.effect(
                     .resolve(candidate)
                     .pipe(Effect.orElseSucceed(() => undefined))
                   const account = value?.metadata?.accountID
-                  const sourceEntries = Object.entries(source.headers ?? {})
+                  const sourceEntries = Object.entries(sourceForLoad.headers ?? {})
                   // Only a catalog that already carries the account header gets it rewritten:
                   // other providers' credentials can also expose an accountID metadata value
                   // (the OpenCode provider stores user.id there), and it must not leak into a
@@ -1626,12 +1671,12 @@ export const layer = Layer.effect(
                   )
                   const refreshed =
                     hadAccountHeader && typeof account === "string"
-                      ? { ...source, headers: { ...headers, "chatgpt-account-id": account } }
-                      : { ...source, headers }
+                      ? { ...sourceForLoad, headers: { ...headers, "chatgpt-account-id": account } }
+                      : { ...sourceForLoad, headers }
                   const retried = yield* Effect.result(
                     load(
                       refreshed,
-                      target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped)),
+                      servedVariant,
                       definition.targetCacheFormats?.[index]?.cacheFormat,
                     ),
                   )
@@ -2056,62 +2101,118 @@ export const layer = Layer.effect(
       sessionID?: string,
       requestTokens?: number,
       parentID?: string,
-    ) => {
-      const definition = ModelRoute.definition(selected)
-      if (selected.providerID !== ModelRoute.PROVIDER_ID && !definition)
-        return attachDirectRoute(selected, variant, sessionID, requestTokens, parentID)
-      if (!definition || definition.targets.length === 0)
-        return Effect.fail(new RouteUnavailableError({ routeID: selected.id, providerID: selected.providerID }))
-      // A pool's own configured default or locked effort (providers.opencode-route.models.<id>) applies here.
-      const requestedVariant = chosenVariant(selected, variant)
-      if (requestedVariant && !selected.variants.some((item) => item.id === requestedVariant))
-        return Effect.fail(
-          new VariantUnavailableError({
+    ) =>
+      Effect.gen(function* () {
+        const definition = ModelRoute.definition(selected)
+        if (selected.providerID !== ModelRoute.PROVIDER_ID && !definition)
+          return yield* attachDirectRoute(selected, variant, sessionID, requestTokens, parentID)
+        if (!definition || definition.targets.length === 0)
+          return yield* new RouteUnavailableError({ routeID: selected.id, providerID: selected.providerID })
+        const effortEnabled = definition.targetVariants.some((target) => target.effort !== undefined)
+        let requestedVariant = chosenVariant(selected, variant)
+        if (effortEnabled) {
+          const requestedTier = variant === undefined || variant === "default" ? "medium" : String(variant)
+          const members: ModelRouteExpansion.EffortMember[] = []
+          for (const [index, target] of definition.targets.entries()) {
+            const source = yield* models.get(target.providerID, target.id)
+            const rungTable = definition.targetVariants[index]?.effort ?? { low: false, medium: false, high: false }
+            members.push({
+              door: String(target.providerID),
+              model: String(target.id),
+              variants: source?.variants.map((item) => String(item.id)) ?? [],
+              effort: rungTable,
+            })
+          }
+          const resolution = ModelRouteExpansion.resolveEffortTier(members, requestedTier)
+          if (resolution._tag === "unsupported-tier")
+            return yield* new UnsupportedTierError({
+              routeID: selected.id,
+              requested: resolution.requested,
+              ...(resolution.tier ? { tier: resolution.tier } : {}),
+              reason: resolution.reason,
+              skipped: resolution.skipped.map(({ door, model, reason }) => ({
+                door: Provider.ID.make(door),
+                model: ID.make(model),
+                reason,
+              })),
+            })
+          for (const skipped of resolution.skipped)
+            ModelRouteLog.record({
+              kind: "decision",
+              row: {
+                time: Date.now(),
+                session_id: sessionID,
+                route_id: String(definition.id),
+                selection: "effort-tier",
+                variant: resolution.tier,
+                candidates: [`${skipped.door}/${skipped.model}`],
+                reason: "unsupported-tier",
+                detail: {
+                  _tag: skipped._tag,
+                  requested_tier: requestedTier,
+                  canonical_tier: resolution.tier,
+                  reason: skipped.reason,
+                },
+              },
+            })
+          requestedVariant = VariantID.make(resolution.tier)
+        }
+        // Legacy routes retain their free-form variant behavior. D1 routes normalize only their opt-in tier table.
+        if (requestedVariant && !selected.variants.some((item) => item.id === requestedVariant)) {
+          if (effortEnabled)
+            return yield* new UnsupportedTierError({
+              routeID: selected.id,
+              requested: String(requestedVariant),
+              tier: ModelRouteExpansion.canonicalEffortTier(String(requestedVariant)),
+              reason: "no-supported-members",
+              skipped: [],
+            })
+          return yield* new VariantUnavailableError({
             providerID: selected.providerID,
             modelID: selected.id,
             variant: requestedVariant,
+          })
+        }
+        const cascade: CascadeState = {
+          kind: sessionID === undefined ? undefined : ModelRoute.sessionKind(parentID),
+          triedRefs: new Set(),
+          visitedRoutes: new Set([String(definition.id)]),
+          chain: [],
+          loadErrors: [],
+        }
+        const initialTried = new Set<number>()
+        return yield* resolveRouteWithin(
+          selected,
+          definition,
+          requestedVariant,
+          initialTried,
+          true,
+          sessionID,
+          requestTokens,
+          cascade,
+        ).pipe(
+          // Exhausted through load failures is a cascade boundary too (#1014
+          // Codex P2): the parents still get their chance, and the typed
+          // failure is recorded so it — not a bare RouteUnavailableError —
+          // surfaces when no ancestor can serve the request either.
+          Effect.catch((error) => {
+            cascade.loadErrors.push(error)
+            return Effect.succeed(undefined)
           }),
+          Effect.flatMap((resolved) =>
+            resolved
+              ? Effect.succeed(resolved)
+              : cascadeToParent(definition, initialTried, requestedVariant, sessionID, requestTokens, cascade),
+          ),
+          Effect.flatMap((resolved) =>
+            resolved
+              ? Effect.succeed(resolved)
+              : cascade.loadErrors.length > 0
+                ? Effect.fail(cascade.loadErrors[0])
+                : Effect.fail(new RouteUnavailableError({ routeID: selected.id, providerID: selected.providerID })),
+          ),
         )
-      const cascade: CascadeState = {
-        kind: sessionID === undefined ? undefined : ModelRoute.sessionKind(parentID),
-        triedRefs: new Set(),
-        visitedRoutes: new Set([String(definition.id)]),
-        chain: [],
-        loadErrors: [],
-      }
-      const initialTried = new Set<number>()
-      return resolveRouteWithin(
-        selected,
-        definition,
-        requestedVariant,
-        initialTried,
-        true,
-        sessionID,
-        requestTokens,
-        cascade,
-      ).pipe(
-        // Exhausted through load failures is a cascade boundary too (#1014
-        // Codex P2): the parents still get their chance, and the typed
-        // failure is recorded so it — not a bare RouteUnavailableError —
-        // surfaces when no ancestor can serve the request either.
-        Effect.catch((error) => {
-          cascade.loadErrors.push(error)
-          return Effect.succeed(undefined)
-        }),
-        Effect.flatMap((resolved) =>
-          resolved
-            ? Effect.succeed(resolved)
-            : cascadeToParent(definition, initialTried, requestedVariant, sessionID, requestTokens, cascade),
-        ),
-        Effect.flatMap((resolved) =>
-          resolved
-            ? Effect.succeed(resolved)
-            : cascade.loadErrors.length > 0
-              ? Effect.fail(cascade.loadErrors[0])
-              : Effect.fail(new RouteUnavailableError({ routeID: selected.id, providerID: selected.providerID })),
-        ),
-      )
-    }
+      })
 
     return Service.of({
       resolve: Effect.fn("ModelResolver.resolve")(function* (requested, requestTokens, sessionID, parentID) {

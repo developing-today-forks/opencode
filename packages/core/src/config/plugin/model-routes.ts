@@ -36,6 +36,8 @@ type SourceModel = {
   readonly budget?: ModelRoute.Budget
   /** Route-level variant -> this target's variant, or `false` when the target sits that level out. */
   readonly variantMap?: Readonly<Record<string, Model.VariantID | false>>
+  /** Explicit D1 provider/model rung table. */
+  readonly effort?: ConfigModelRoutes.EffortRungs
   /** Prompt-cache format in force for this leaf: its own declaration, else the route's. */
   readonly cacheFormat?: CacheFormat
   /** Effective per-target context ceiling from config: the smallest `limit.context` on the path that
@@ -410,6 +412,7 @@ function routeModel(
   direct?: { readonly providerID: Provider.ID; readonly routeID: string },
 ): Model.Info {
   const first = expanded[0].model
+  const hasEffortRungs = expanded.some((target) => target.effort !== undefined)
   // A leaf serves at most its own limit and the per-target ceilings on the path that reached it.
   const leafCeiling = (target: (typeof expanded)[number]) =>
     Math.min(target.model.limit.context, target.contextLimit ?? Number.POSITIVE_INFINITY)
@@ -432,6 +435,7 @@ function routeModel(
         targetVariants: expanded.map((target) => ({
           ...(target.defaultVariant ? { default: target.defaultVariant } : {}),
           ...(target.variantMap ? { map: target.variantMap } : {}),
+          ...(hasEffortRungs ? { effort: modelEffortRungs(target.effort ?? unsupportedEffortRungs) } : {}),
         })),
         // Routes that declare no cache format keep their stored settings unchanged.
         ...(targetCacheFormats.some((item) => item.cacheFormat !== undefined) ? { targetCacheFormats } : {}),
@@ -689,25 +693,28 @@ function isDirectRouteProvider(
 function configuredTuning(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
-    .reduce<
-      ModelRouteTuning.Settings | undefined
-    >((found, entry) => entry.info.experimental?.routes?.tuning ?? found, undefined)
+    .reduce<ModelRouteTuning.Settings | undefined>(
+      (found, entry) => entry.info.experimental?.routes?.tuning ?? found,
+      undefined,
+    )
 }
 
 function configuredLog(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
-    .reduce<
-      ConfigModelRoutes.Log | undefined
-    >((found, entry) => entry.info.experimental?.routes?.log ?? found, undefined)
+    .reduce<ConfigModelRoutes.Log | undefined>(
+      (found, entry) => entry.info.experimental?.routes?.log ?? found,
+      undefined,
+    )
 }
 
 function configuredDemotion(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
-    .reduce<
-      ConfigExperimental.ModelRouteDemotion | undefined
-    >((found, entry) => entry.info.experimental?.model_route_demotion ?? found, undefined)
+    .reduce<ConfigExperimental.ModelRouteDemotion | undefined>(
+      (found, entry) => entry.info.experimental?.model_route_demotion ?? found,
+      undefined,
+    )
 }
 
 /** The demotion policy in the core's shape: only the fields config actually set — a decoded
@@ -757,9 +764,10 @@ export function configuredWallScope(entries: readonly Entry[], providerID: strin
 function configuredSettings(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
-    .reduce<
-      ConfigModelRoutes.Settings | undefined
-    >((found, entry) => entry.info.experimental?.routes?.settings ?? found, undefined)
+    .reduce<ConfigModelRoutes.Settings | undefined>(
+      (found, entry) => entry.info.experimental?.routes?.settings ?? found,
+      undefined,
+    )
 }
 
 /** The machinery settings in the core's shape: only the fields config actually set, group by
@@ -1254,6 +1262,12 @@ function expandCollected(
     for (const target of current.targets ?? []) {
       const spec = targetSpec(target)
       const ref = targetRef(spec.model)
+      if (spec.effort !== undefined && (ref.variant !== undefined || inheritedVariant !== undefined)) {
+        diagnostics.push(
+          `pool ${routeID} target ${ref.providerID}/${ref.id} combines a D1 effort table with a pinned variant, so the target is skipped`,
+        )
+        continue
+      }
       if (spec.until !== undefined && Date.now() >= spec.until) continue
       // A per-target limit composes down the reach path: the smallest ceiling wins, so a
       // nested-route reference's own limit caps every leaf reached through it.
@@ -1514,7 +1528,10 @@ function expandCollected(
             spec.defaultVariant && model.variants.some((item) => item.id === spec.defaultVariant)
               ? Model.VariantID.make(spec.defaultVariant)
               : undefined
-          const variantMap = levelMap({ providerID: door, id: Model.ID.make(id) }, model, spec.variants ?? {})
+          const variantMap = {
+            ...levelMap({ providerID: door, id: Model.ID.make(id) }, model, spec.variants ?? {}),
+            ...(spec.effort ? effortVariantMap(model, spec.effort) : {}),
+          }
           seen.add(key)
           seen.add(seenKey)
           placed.add(leafKey)
@@ -1538,6 +1555,7 @@ function expandCollected(
             fixedVariant: ref.variant !== undefined || inheritedVariant !== undefined,
             ...(defaultVariant ? { defaultVariant } : {}),
             ...(Object.keys(variantMap).length ? { variantMap } : {}),
+            ...(spec.effort ? { effort: spec.effort } : {}),
             ...(cacheFormat ? { cacheFormat } : {}),
             ...(ceiling !== undefined ? { contextLimit: ceiling } : {}),
             path: [...nextTrail],
@@ -1849,9 +1867,11 @@ export function retargetDefinition(
   // same rule the provider transform used over the catalog alone (#869).
   const variants = routeVariants(leaves)
   const targets = leaves.map((leaf) => leaf.ref)
+  const hasEffortRungs = leaves.some((leaf) => leaf.effort !== undefined)
   const targetVariants = leaves.map((leaf) => ({
     ...(leaf.defaultVariant ? { default: leaf.defaultVariant } : {}),
     ...(leaf.variantMap ? { map: leaf.variantMap } : {}),
+    ...(hasEffortRungs ? { effort: modelEffortRungs(leaf.effort ?? unsupportedEffortRungs) } : {}),
   }))
   const same =
     targets.length === current.targets.length &&
@@ -1874,7 +1894,18 @@ export function retargetDefinition(
       const map = entry.map ?? {}
       const storedMap = storedEntry.map ?? {}
       const keys = Object.keys(map)
-      return keys.length === Object.keys(storedMap).length && keys.every((key) => map[key] === storedMap[key])
+      const effort = entry.effort ?? {}
+      const storedEffort = storedEntry.effort ?? {}
+      return (
+        keys.length === Object.keys(storedMap).length &&
+        keys.every((key) => map[key] === storedMap[key]) &&
+        Object.keys(effort).length === Object.keys(storedEffort).length &&
+        Object.keys(effort).every(
+          (key) =>
+            JSON.stringify(effort[key as keyof typeof effort]) ===
+            JSON.stringify(storedEffort[key as keyof typeof storedEffort]),
+        )
+      )
     })
   if (same && sameVariants) return { definition: undefined, variants }
   const targetCacheFormats = leaves.map((leaf) => (leaf.cacheFormat ? { cacheFormat: leaf.cacheFormat } : {}))
@@ -1936,10 +1967,36 @@ function intersect(values: readonly (readonly string[])[]) {
 /** Whether a target runs `level` when its pool is selected at it: a pinned target always does, at its
  * pin; any other through its remap or its own variant of that name. A remap to `false` sits it out. */
 function runs(target: SourceModel, level: string) {
+  const tier = ModelRouteExpansion.canonicalEffortTier(level)
+  if (tier !== undefined && target.effort !== undefined) {
+    const native = target.effort[tier]
+    if (native === false) return false
+    if (typeof native === "object") return true
+    return target.model.variants.some((item) => item.id === native)
+  }
   const mapped = target.variantMap?.[level]
   if (mapped === false) return false
   return target.fixedVariant || mapped !== undefined || target.model.variants.some((item) => item.id === level)
 }
+
+const modelEffortRungs = (effort: ConfigModelRoutes.EffortRungs) => ({
+  low: typeof effort.low === "string" ? Model.VariantID.make(effort.low) : effort.low,
+  medium: typeof effort.medium === "string" ? Model.VariantID.make(effort.medium) : effort.medium,
+  high: typeof effort.high === "string" ? Model.VariantID.make(effort.high) : effort.high,
+})
+
+const unsupportedEffortRungs = { low: false, medium: false, high: false } as const
+
+const effortVariantMap = (model: Model.Info, effort: ConfigModelRoutes.EffortRungs) =>
+  Object.fromEntries(
+    Object.entries(effort).flatMap(([tier, native]): (readonly [string, Model.VariantID | false])[] => {
+      if (native === false) return [[tier, false]]
+      if (typeof native !== "string") return []
+      return model.variants.some((item) => item.id === native)
+        ? [[tier, Model.VariantID.make(native)]]
+        : [[tier, false]]
+    }),
+  ) as Record<string, Model.VariantID | false>
 
 /** A member of a pool that declares `levels`, sitting out each declared level it cannot run. */
 /** Level remaps for a target: each map in order, a later one overriding an earlier one level by level. A
@@ -1960,21 +2017,37 @@ function effort(
 }
 
 export function routeVariants(targets: readonly SourceModel[], levels?: readonly string[]) {
+  const effortEnabled = targets.some((target) => target.effort !== undefined)
+  const runsTarget = (target: SourceModel, level: string) => {
+    if (effortEnabled && ModelRouteExpansion.canonicalEffortTier(level) !== undefined && target.effort === undefined)
+      return false
+    return runs(target, level)
+  }
   const offer = (list: readonly string[]) => list.map((id) => ({ id: Model.VariantID.make(id) }))
   if (levels !== undefined)
-    return offer([...new Set(levels)].filter((level) => targets.some((target) => runs(target, level))))
+    return offer([...new Set(levels)].filter((level) => targets.some((target) => runsTarget(target, level))))
   if (targets.some((target) => target.fixedVariant)) return []
   const candidates = new Set(
     targets.flatMap((target) => [
       ...target.model.variants.map((variant) => variant.id),
       ...Object.keys(target.variantMap ?? {}),
+      ...(target.effort ? Object.keys(target.effort) : []),
     ]),
   )
   return offer(
     [...candidates].filter(
       (level) =>
-        targets.some((target) => runs(target, level)) &&
-        targets.every((target) => runs(target, level) || target.variantMap?.[level] === false),
+        targets.some((target) => runsTarget(target, level)) &&
+        targets.every(
+          (target) =>
+            runsTarget(target, level) ||
+            (effortEnabled &&
+              ModelRouteExpansion.canonicalEffortTier(level) !== undefined &&
+              target.effort === undefined) ||
+            (target.effort !== undefined &&
+              target.effort[ModelRouteExpansion.canonicalEffortTier(level) ?? "low"] === false) ||
+            target.variantMap?.[level] === false,
+        ),
     ),
   )
 }

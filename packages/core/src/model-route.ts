@@ -41,6 +41,12 @@ const TargetVariant = Schema.Struct({
   /** Route-level variant → the variant this target runs it at, or `false` when the target sits that level
    * out and is never used at it. */
   map: Schema.Record(Schema.String, Schema.Union([Model.VariantID, Schema.Literal(false)])).pipe(optional),
+  /** Opt-in D1 mapping from canonical effort tiers to this target's exact provider-native rung. */
+  effort: Schema.Struct({
+    low: Schema.Union([Model.VariantID, Schema.Literal(false), Schema.Struct({ omitted: Schema.Literal(true) })]),
+    medium: Schema.Union([Model.VariantID, Schema.Literal(false), Schema.Struct({ omitted: Schema.Literal(true) })]),
+    high: Schema.Union([Model.VariantID, Schema.Literal(false), Schema.Struct({ omitted: Schema.Literal(true) })]),
+  }).pipe(optional),
 })
 
 /** A leaf's declared prompt-cache format; empty means the target keeps its own compatibility. */
