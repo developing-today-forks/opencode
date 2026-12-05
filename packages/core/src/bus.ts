@@ -826,21 +826,44 @@ export function configured(options?: Options) {
             // raw tail seq keeps cursors advancing across the resulting gaps.
             // Rows of a known type whose stored payload no longer decodes are
             // skipped the same way: one corrupt row must not die the whole read.
-            Effect.map((rows) => ({
-              seq: rows.at(-1)?.seq,
-              events: rows.flatMap((event) => {
-                if (!Durable.get(event.type)?.durable) return []
-                const decoded = decodeSerializedEvent({
-                  id: event.id,
-                  created: event.created,
-                  aggregateID: event.aggregate_id,
-                  seq: event.seq,
-                  type: event.type,
-                  data: event.data,
-                })
-                return Exit.isSuccess(decoded) ? [decoded.value] : []
+            Effect.flatMap((rows) =>
+              Effect.gen(function* () {
+                const events: Event.Payload[] = []
+                const warnings: Array<{ sequence: number; eventType: string; error: string }> = []
+                for (const event of rows) {
+                  if (!Durable.get(event.type)?.durable) continue
+                  const decoded = decodeSerializedEvent({
+                    id: event.id,
+                    created: event.created,
+                    aggregateID: event.aggregate_id,
+                    seq: event.seq,
+                    type: event.type,
+                    data: event.data,
+                  })
+                  if (Exit.isSuccess(decoded)) {
+                    events.push(decoded.value)
+                    continue
+                  }
+                  const error = undecodableError(event.type, decoded.cause)
+                  warnings.push({ sequence: event.seq, eventType: event.type, error: error.message })
+                }
+                yield* Effect.forEach(
+                  warnings,
+                  ({ sequence, eventType, error }) =>
+                    Effect.logWarning("durable bus row skipped: stored event does not decode", {
+                      aggregateID,
+                      sequence,
+                      eventType,
+                      error,
+                    }),
+                  { concurrency: 1 },
+                )
+                return {
+                  seq: rows.at(-1)?.seq,
+                  events,
+                }
               }),
-            })),
+            ),
           )
 
         const subscribeDurable = (aggregateID: string) =>

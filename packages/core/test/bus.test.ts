@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Cause, Data, Deferred, Effect, Exit, Fiber, Layer, Ref, Schema, Stream } from "effect"
+import { Cause, Data, Deferred, Effect, Exit, Fiber, Layer, Logger, Ref, Schema, Stream } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Session } from "@opencode/schema/session"
@@ -1298,12 +1298,16 @@ describe("Bus", () => {
       if (!corrupt) throw new Error("expected the middle stored row to corrupt")
       yield* db
         .update(EventTable)
-        .set({ data: { sessionID: aggregateID, title: 42 } })
+        .set({ data: { sessionID: aggregateID, title: 42, privateNote: "do-not-log-this-payload" } })
         .where(eq(EventTable.id, corrupt.id))
         .run()
         .pipe(Effect.orDie)
 
-      const items = yield* Stream.runCollect(bus.log({ aggregateID }))
+      const warnings: string[] = []
+      const logger = Logger.make((entry) => {
+        if (entry.logLevel === "Warn") warnings.push(Bun.inspect(entry, { depth: 8 }))
+      })
+      const items = yield* Stream.runCollect(bus.log({ aggregateID })).pipe(Effect.provide(Logger.layer([logger])))
 
       expect(items.map((item) => (Bus.isSynced(item) ? item.type : item.durable?.seq))).toEqual([
         Event.Seq.make(0),
@@ -1311,6 +1315,14 @@ describe("Bus", () => {
         "log.synced",
       ])
       expect(items.at(-1)).toEqual({ type: "log.synced", aggregateID, seq: Event.Seq.make(2) })
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain(aggregateID)
+      expect(warnings[0]).toContain("sequence")
+      expect(warnings[0]).toContain(String(corrupt.seq))
+      expect(warnings[0]).toContain("eventType")
+      expect(warnings[0]).toContain(DurableMessage.type)
+      expect(warnings[0]).toContain("Undecodable stored data")
+      expect(warnings[0]).not.toContain("do-not-log-this-payload")
     }),
   )
 
