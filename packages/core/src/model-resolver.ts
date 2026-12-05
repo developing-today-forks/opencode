@@ -1280,7 +1280,7 @@ export const layer = Layer.effect(
             : ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
         if (effortTier !== undefined && definition.targetTierLimits !== undefined && requestTokens !== undefined) {
           const applicable = definition.targets.flatMap((_, index) => {
-            const rung = definition.targetVariants[index]?.effort?.[effortTier]
+            const rung = ModelRoute.effortForTarget(definition, index, effortTier)
             return sitsOut(index) || rung === false ? [] : [index]
           })
           const exceededTargets = applicable.filter((index) =>
