@@ -73,8 +73,9 @@ const settleAnswer = (key: string, result: Promise<QuotaResult>, answer: QuotaRe
  * The quota of a provider that is answered from the session cookie the server holds for it (code#5060).
  * The cookie is used here, inside the server, and only the quota result leaves: no caller receives the
  * cookie, and the result carries none. The answer comes from the integration's selected credential (the
- * active one, as Credential.list orders it last); when that is not a session cookie, or no credential is
- * stored, this resolves undefined, even if a deselected session cookie is still stored (opencode#2804).
+ * active one, as Credential.list orders it last). An inactive cookie is eligible only when explicitly
+ * marked quotaOnly; this lets the quota route use its own cookie without replacing the active inference
+ * key. Ordinary deselected cookies remain ignored (opencode#2804).
  * Resolves undefined too for a provider with no session-cookie quota.
  */
 export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* (
@@ -85,14 +86,17 @@ export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* 
   const credentials = yield* Credential.Service
   const stored = yield* credentials.list(Integration.ID.make(providerID))
   const selected = stored.at(-1)
-  if (!selected || !Credential.isSessionCookie(selected.value)) return undefined
-  const cookie = selected.value
-  const credential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
-  if (!credential) return undefined
+  const selectedCredential = selected && Credential.isSessionCookie(selected.value)
+    ? selected
+    : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
+  if (!selectedCredential || !Credential.isSessionCookie(selectedCredential.value)) return undefined
+  const cookie = selectedCredential.value
+  const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
+  if (!quotaCredential) return undefined
   const now = yield* Clock.currentTimeMillis
-  const key = [providerID, selected.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join("\u0000")
+  const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join("\u0000")
   const sharedAnswer = shared(key, now, () =>
-    fetchOpenDesignSessionQuota(emptyContext(options?.fetchImpl), credential),
+    fetchOpenDesignSessionQuota(emptyContext(options?.fetchImpl), quotaCredential),
   )
   const result: QuotaResult = yield* Effect.promise(() => sharedAnswer.result)
   // Only the caller that started the fetch stamps its reuse window, at settlement time.

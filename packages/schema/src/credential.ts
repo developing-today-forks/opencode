@@ -65,6 +65,8 @@ export const SessionCookie = Schema.Struct({
   type: Schema.Literal("session-cookie"),
   cookie: Schema.String,
   workspaceID: Schema.String,
+  /** Explicitly reserve this inactive credential for the provider-only quota route. */
+  quotaOnly: optional(Schema.Boolean),
   metadata: optional(Schema.Record(Schema.String, Schema.Unknown)),
 }).annotate({ identifier: "Credential.SessionCookie" })
 

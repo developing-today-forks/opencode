@@ -153,6 +153,40 @@ describe("ProviderQuota.sessionCookie", () => {
     }),
   )
 
+  it.effect("uses an explicitly quota-only inactive cookie without replacing the active inference key", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const activeKey = yield* credentials.create({
+        integrationID: Integration.ID.make("opendesign"),
+        label: "API key",
+        value: Credential.Key.make({ type: "key", key: "fixture-api-key" }),
+      })
+      const quotaCookie = yield* credentials.create({
+        integrationID: Integration.ID.make("opendesign"),
+        label: "Open Design quota session",
+        value: Credential.SessionCookie.make({
+          type: "session-cookie",
+          cookie: "quota-only-cookie",
+          workspaceID: "wrk_quota_only",
+          quotaOnly: true,
+        }),
+        activate: false,
+      })
+      const stub = upstream({ status: 200, body: usagePayload })
+      expect(yield* ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })).toMatchObject({
+        providerId: "opendesign",
+        ok: true,
+      })
+      expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=quota-only-cookie")
+      const stored = yield* credentials.list(Integration.ID.make("opendesign"))
+      expect(stored.at(-1)?.id).toBe(activeKey.id)
+      expect(stored.at(0)?.id).toBe(quotaCookie.id)
+      const redacted = Credential.redactedValue(quotaCookie.value)
+      expect(redacted).toMatchObject({ type: "session-cookie", cookie: "", quotaOnly: true })
+      expect(JSON.stringify(redacted)).not.toContain("quota-only-cookie")
+    }),
+  )
+
   it.effect("reuses one upstream fetch for repeated and concurrent calls (opencode#2804)", () =>
     Effect.gen(function* () {
       yield* storeCookie("shared-fetch-cookie", "wrk_shared")

@@ -53,7 +53,8 @@ export const isSessionCookie = (value: Value): value is SessionCookie => value.t
  * The value as the generic credential read path may present it. A session cookie is a
  * provider-only credential (code#5060): the server holds the cookie so it can perform
  * the provider's calls itself, and generic readers receive metadata only — type,
- * workspace, metadata — never the cookie itself. Every other kind passes through.
+ * workspace, metadata — never the cookie itself. The quotaOnly selector is safe metadata
+ * and remains visible. Every other kind passes through.
  */
 export const redactedValue = (value: Value): Value =>
   value.type === "session-cookie"
@@ -61,6 +62,7 @@ export const redactedValue = (value: Value): Value =>
         type: "session-cookie",
         cookie: "",
         workspaceID: value.workspaceID,
+        ...(value.quotaOnly === undefined ? {} : { quotaOnly: value.quotaOnly }),
         ...(value.metadata === undefined ? {} : { metadata: value.metadata }),
       })
     : value

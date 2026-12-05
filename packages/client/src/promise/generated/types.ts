@@ -314,6 +314,7 @@ export type CredentialSessionCookie = {
   type: "session-cookie"
   cookie: string
   workspaceID: string
+  quotaOnly?: boolean
   metadata?: { [x: string]: JsonValue }
 }
 
@@ -660,6 +661,12 @@ export type ConfigModelReasoning =
 
 export type ConfigModelDesignations = {
   [x: string]: { purposes: Array<string>; capabilities?: Array<string>; source?: string }
+}
+
+export type ConfigModelRouteEffortRungs = {
+  low: string | false | { omitted: true }
+  medium: string | false | { omitted: true }
+  high: string | false | { omitted: true }
 }
 
 export type ConfigModelRouteProviderRoutes = {
@@ -1613,18 +1620,34 @@ export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
 
-export type ConfigModelRouteTarget =
-  | ConfigModelShort
-  | { providerID: string; model: string; variant?: string }
+export type ConfigModelRouteEffortOverlayOperation =
+  | { op: "set"; member: string; native: string | false | { omitted: true }; priority: number; source: string }
   | {
+      op: "add"
+      member: string
       model: ConfigModelShort | { providerID: string; model: string; variant?: string }
-      exclude?: Array<string>
-      defaultVariant?: string
-      variants?: { [x: string]: string | false }
-      until?: number
-      limit?: { context: number }
-      cache_format?: ModelCacheFormat
-      window?: string | { name: string; invert?: boolean }
+      native: string | false | { omitted: true }
+      position: string
+      priority: number
+      source: string
+    }
+  | { op: "remove"; member: string; priority: number; source: string }
+  | {
+      op: "replace"
+      members: Array<{
+        member: string
+        model: ConfigModelShort | { providerID: string; model: string; variant?: string }
+        native: string | false | { omitted: true }
+      }>
+      priority: number
+      source: string
+    }
+  | {
+      op: "replace-effort"
+      member: string
+      native: string | false | { omitted: true }
+      priority: number
+      source: string
     }
 
 export type ConfigModelCapabilities = {
@@ -1635,6 +1658,21 @@ export type ConfigModelCapabilities = {
   temperature?: boolean
   reasoning?: ConfigModelReasoning
 }
+
+export type ConfigModelRouteTarget =
+  | ConfigModelShort
+  | { providerID: string; model: string; variant?: string }
+  | {
+      model: ConfigModelShort | { providerID: string; model: string; variant?: string }
+      exclude?: Array<string>
+      defaultVariant?: string
+      variants?: { [x: string]: string | false }
+      effort?: ConfigModelRouteEffortRungs
+      until?: number
+      limit?: { context: number }
+      cache_format?: ModelCacheFormat
+      window?: string | { name: string; invert?: boolean }
+    }
 
 export type SessionMessageLocationSwitched = {
   id: SessionMessageID
@@ -3138,89 +3176,21 @@ export type MessagingLog = {
   note?: string
 }
 
-export type ConfigModelRoutes = {
-  [x: string]: {
-    name?: string
-    system?: string
-    class?: string
-    purpose?: string
-    targets?: Array<ConfigModelRouteTarget>
-    include?: Array<string>
-    exclude?: Array<string>
-    contains?: Array<string>
-    notContains?: Array<string>
-    match?: string
-    levels?: Array<string>
-    variantRules?: Array<{ match: string; map: { [x: string]: string | false } }>
-    cache_format?: ModelCacheFormat
-    health?: {
-      firstTokenTimeoutMs?: number | false
-      lastTargetTimeoutMs?: number | false
-      maxResponseTimeMs?: number
-      minOutputTokensPerSecond?: number
-      sampleWindow?: number
-      slowThreshold?: number
-      cooldownMs?: number
-      quotaCooldownMs?: number
-    }
-    nestedTimeout?: "longest" | "shortest" | "own"
-    budgets?: {
-      [x: string]: {
-        requestsPerMinute?: number
-        requestsPerDay?: number
-        tokensPerMinute?: number
-        tokensPerDay?: number
-        softLimit?: number
-      }
-    }
-    hedgeAfterMs?: number
-    attempts?: number
-    autonomy?: "fixed" | "rules" | "adaptive" | "predictive" | "agent"
-    selection?: "ordered" | "round-robin" | "weighted"
-    weights?: { [x: string]: number }
-    schedules?: Array<{
-      id?: string
-      targets?: Array<string>
-      when:
-        | {
-            daysOfWeek?: Array<
-              | "sun"
-              | "sunday"
-              | "mon"
-              | "monday"
-              | "tue"
-              | "tuesday"
-              | "tues"
-              | "wed"
-              | "wednesday"
-              | "thu"
-              | "thursday"
-              | "thur"
-              | "thurs"
-              | "fri"
-              | "friday"
-              | "sat"
-              | "saturday"
-              | number
-              | string
-            >
-            daysOfMonth?: Array<-1 | number | string>
-            dates?: Array<string>
-            excludeDates?: Array<string>
-            excludeWindows?: Array<string>
-            start?: string
-            end?: string
-            timezone?: string
-            from?: number
-            until?: number
-          }
-        | string
-      factor?: number
-      weight?: number
-      note?: string
-    }>
-    limit?: { context: number }
-  }
+export type ConfigModelRouteEffortTierOverlay = {
+  operations?: Array<ConfigModelRouteEffortOverlayOperation>
+  references?: Array<{
+    sourcePool: string
+    sourceTier: "low" | "medium" | "high"
+    position: string
+    priority: number
+    source: string
+    provenance: string
+    evidenceDate: string
+    supportedAxes: Array<"quality" | "cost" | "speed">
+    qualityBand: { status: "proposed" | "measured"; value: string }
+    sourceMeasurements?: { [x: string]: number }
+    sampleCount?: number
+  }>
 }
 
 export type SessionInboxMove = {
@@ -3416,6 +3386,321 @@ export type MessagingTopicList = { topics: Array<MessagingTopic>; total: number 
 export type MessagingChain = { chain: Array<MessagingSessionNode>; root: string; depth: number }
 
 export type MessagingSessionList = { sessions: Array<MessagingSessionNode>; total: number }
+
+export type ConfigModelRouteEffortOverlay = {
+  default: "medium"
+  tiers?: { low?: ConfigModelRouteEffortTierOverlay; high?: ConfigModelRouteEffortTierOverlay }
+}
+
+export type SessionInfo = {
+  id: SessionID
+  parentID?: SessionID
+  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
+  projectID: ProjectID
+  agent?: AgentID
+  model?: ModelRef
+  cost: MoneyUSD
+  costAuthoritative?: SessionAuthoritativeCost
+  route_usage?: SessionRouteUsage
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
+  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
+  title?: string
+  subpath?: RelativePath
+  metadata?: SessionMetadata
+  subagentPolicy?: SessionSubagentPolicy
+  permissions?: PermissionRuleset
+  detached?: true
+  revert?: SessionRevert
+  location: LocationPublicRef
+}
+
+export type SessionCreated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.created"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: {
+    sessionID: SessionID
+    projectID: ProjectID
+    location: LocationRef
+    subpath?: RelativePath
+    parentID?: SessionID
+    slug: string
+    title?: string
+    agent?: AgentID
+    model?: ModelRef
+    metadata?: SessionMetadata
+    fleetCtxID?: string
+    subagentPolicy?: SessionSubagentPolicy
+    permissions?: PermissionRuleset
+    detached?: true
+    version: string
+  }
+}
+
+export type SessionSubagentPolicyUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.subagent-policy.updated"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; subagentPolicy: SessionSubagentPolicy }
+}
+
+export type AgentInfo = {
+  id: AgentID
+  name: string
+  model?: ModelRef
+  models?: Array<string>
+  excludedModels?: Array<string>
+  subagentModels?: Array<string>
+  subagentExcludedModels?: Array<string>
+  maxDepth?: number
+  request: ProviderRequest
+  system?: string
+  instructions?: string | { selected: string; unselected: string }
+  description?: string
+  mode: "subagent" | "primary" | "all"
+  hidden: boolean
+  color?: AgentColor
+  steps?: number
+  permissions: PermissionRuleset
+}
+
+export type ProviderInfoWithModels = {
+  id: ProviderID
+  canonical?: ProviderID
+  integrationID?: IntegrationID
+  instanceOf?: ProviderID
+  name: string
+  activation: "auto" | "enabled" | "disabled"
+  package: string
+  compatibility?: ProviderCompatibility
+  settings?: ProviderSettings
+  headers?: { [x: string]: string }
+  body?: { [x: string]: any }
+  models: Array<ModelInfo>
+}
+
+export type AutomationInfo = {
+  id: AutomationID
+  name: string
+  projectID: ProjectID
+  sessionID?: SessionID
+  directory: string
+  trigger: AutomationTrigger
+  tz: string
+  action: AutomationAction
+  expires?: number
+  status: AutomationStatus
+  nextDueAt?: number
+  runCount: number
+  lastRunAt?: number
+  lastOutcome?: AutomationOutcome
+  lastOutput?: string
+  state?: JsonValue
+  time: { created: number; updated: number }
+}
+
+export type SessionInboxInfo =
+  | SessionInboxUser
+  | SessionInboxSynthetic
+  | SessionInboxCompaction
+  | SessionInboxMove
+  | SessionInboxShell
+  | SessionInboxCommand
+
+export type SessionMessageAssistant = {
+  id: SessionMessageID
+  metadata?: { [x: string]: JsonValue }
+  time: { created: number; firstToken?: number; streamed?: number; completed?: number }
+  type: "assistant"
+  agent: AgentID
+  model: ModelRef
+  content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
+  snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
+  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  rawFinish?: string
+  native?: SessionMessageNative
+  cost?: MoneyUSD
+  tokens?: TokenUsageInfo
+  error?: SessionStructuredError
+  retry?: SessionMessageAssistantRetry
+}
+
+export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
+
+export type FormDetail = {
+  id: FormID
+  sessionID: string
+  title: string
+  metadata?: FormMetadata
+  fields: FormFields
+  state: FormState
+}
+
+export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; label: string; form?: FormFields }
+
+export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
+
+export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
+
+export type SessionInboxEnqueued = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.inbox.enqueued"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; inboxID: SessionMessageID; item: SessionInboxItem }
+}
+
+export type SessionMessageAssistantContentEncoded =
+  | SessionMessageAssistantText1
+  | SessionMessageAssistantReasoning1
+  | SessionMessageAssistantTool1
+
+export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | GenerateVideoError
+
+export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
+
+export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
+
+export type ConfigModelRoutes = {
+  [x: string]: {
+    name?: string
+    system?: string
+    class?: string
+    purpose?: string
+    targets?: Array<ConfigModelRouteTarget>
+    include?: Array<string>
+    exclude?: Array<string>
+    contains?: Array<string>
+    notContains?: Array<string>
+    match?: string
+    effort?: ConfigModelRouteEffortOverlay
+    levels?: Array<string>
+    variantRules?: Array<{ match: string; map: { [x: string]: string | false } }>
+    cache_format?: ModelCacheFormat
+    health?: {
+      firstTokenTimeoutMs?: number | false
+      lastTargetTimeoutMs?: number | false
+      maxResponseTimeMs?: number
+      minOutputTokensPerSecond?: number
+      sampleWindow?: number
+      slowThreshold?: number
+      cooldownMs?: number
+      quotaCooldownMs?: number
+    }
+    nestedTimeout?: "longest" | "shortest" | "own"
+    budgets?: {
+      [x: string]: {
+        requestsPerMinute?: number
+        requestsPerDay?: number
+        tokensPerMinute?: number
+        tokensPerDay?: number
+        softLimit?: number
+      }
+    }
+    hedgeAfterMs?: number
+    attempts?: number
+    autonomy?: "fixed" | "rules" | "adaptive" | "predictive" | "agent"
+    selection?: "ordered" | "round-robin" | "weighted"
+    weights?: { [x: string]: number }
+    schedules?: Array<{
+      id?: string
+      targets?: Array<string>
+      when:
+        | {
+            daysOfWeek?: Array<
+              | "sun"
+              | "sunday"
+              | "mon"
+              | "monday"
+              | "tue"
+              | "tuesday"
+              | "tues"
+              | "wed"
+              | "wednesday"
+              | "thu"
+              | "thursday"
+              | "thur"
+              | "thurs"
+              | "fri"
+              | "friday"
+              | "sat"
+              | "saturday"
+              | number
+              | string
+            >
+            daysOfMonth?: Array<-1 | number | string>
+            dates?: Array<string>
+            excludeDates?: Array<string>
+            excludeWindows?: Array<string>
+            start?: string
+            end?: string
+            timezone?: string
+            from?: number
+            until?: number
+          }
+        | string
+      factor?: number
+      weight?: number
+      note?: string
+    }>
+    limit?: { context: number }
+  }
+}
+
+export type SessionsResponse = {
+  data: Array<SessionInfo>
+  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
+}
+
+export type SessionMessageInfo =
+  | SessionMessageAgentSelected
+  | SessionMessageModelSelected
+  | SessionMessageLocationSwitched
+  | SessionMessageUser
+  | SessionMessageSynthetic
+  | SessionMessageSystem
+  | SessionMessageSkill
+  | SessionMessageShell
+  | SessionMessageAssistant
+  | SessionMessageCompaction
+  | SessionMessageIdle
+
+export type IntegrationMethod =
+  | IntegrationOAuthMethod
+  | IntegrationCommandMethod
+  | IntegrationKeyMethod
+  | IntegrationExternalMethod
+  | IntegrationEnvMethod
+
+export type SessionMessageContentUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.message.content.updated"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; messageID: SessionMessageID; content: Array<SessionMessageAssistantContentEncoded> }
+}
+
+export type GenerateVideoGetResponse = { data: GenerateVideoJob }
+
+export type FormCreated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "form.created"
+  location?: LocationRef
+  data: { form: FormInfo1 }
+}
 
 export type ConfigEntry =
   | {
@@ -3653,6 +3938,20 @@ export type ConfigEntry =
             models?: { [x: string]: string }
             variants?: { [x: string]: string }
           }
+          decision?: {
+            default: string
+            default_answers?: {
+              [x: string]:
+                | { type: "noul"; noul: 0 | 1 }
+                | { type: "choice"; choice: string }
+                | { type: "score"; score: number }
+            }
+            cloudflare?: { enabled?: boolean; neurons_per_utc_day?: number; paid_neuron_cap?: number | null }
+            lean?: { delta?: number; step?: number }
+            fallback_pools?: { low?: string; medium?: string; high?: string }
+            max_tries?: 1 | 2
+            max_repairs_per_answer?: 0 | 1
+          }
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
@@ -3855,230 +4154,6 @@ export type ConfigEntry =
       }
     }
   | { type: "directory"; path: AbsolutePath }
-
-export type SessionInfo = {
-  id: SessionID
-  parentID?: SessionID
-  fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
-  projectID: ProjectID
-  agent?: AgentID
-  model?: ModelRef
-  cost: MoneyUSD
-  costAuthoritative?: SessionAuthoritativeCost
-  route_usage?: SessionRouteUsage
-  tokens: TokenUsageInfo
-  outcome?: "succeeded" | "failed" | "interrupted"
-  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
-  title?: string
-  subpath?: RelativePath
-  metadata?: SessionMetadata
-  subagentPolicy?: SessionSubagentPolicy
-  permissions?: PermissionRuleset
-  detached?: true
-  revert?: SessionRevert
-  location: LocationPublicRef
-}
-
-export type SessionCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.created"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    projectID: ProjectID
-    location: LocationRef
-    subpath?: RelativePath
-    parentID?: SessionID
-    slug: string
-    title?: string
-    agent?: AgentID
-    model?: ModelRef
-    metadata?: SessionMetadata
-    fleetCtxID?: string
-    subagentPolicy?: SessionSubagentPolicy
-    permissions?: PermissionRuleset
-    detached?: true
-    version: string
-  }
-}
-
-export type SessionSubagentPolicyUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.subagent-policy.updated"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; subagentPolicy: SessionSubagentPolicy }
-}
-
-export type AgentInfo = {
-  id: AgentID
-  name: string
-  model?: ModelRef
-  models?: Array<string>
-  excludedModels?: Array<string>
-  subagentModels?: Array<string>
-  subagentExcludedModels?: Array<string>
-  maxDepth?: number
-  request: ProviderRequest
-  system?: string
-  instructions?: string | { selected: string; unselected: string }
-  description?: string
-  mode: "subagent" | "primary" | "all"
-  hidden: boolean
-  color?: AgentColor
-  steps?: number
-  permissions: PermissionRuleset
-}
-
-export type ProviderInfoWithModels = {
-  id: ProviderID
-  canonical?: ProviderID
-  integrationID?: IntegrationID
-  instanceOf?: ProviderID
-  name: string
-  activation: "auto" | "enabled" | "disabled"
-  package: string
-  compatibility?: ProviderCompatibility
-  settings?: ProviderSettings
-  headers?: { [x: string]: string }
-  body?: { [x: string]: any }
-  models: Array<ModelInfo>
-}
-
-export type AutomationInfo = {
-  id: AutomationID
-  name: string
-  projectID: ProjectID
-  sessionID?: SessionID
-  directory: string
-  trigger: AutomationTrigger
-  tz: string
-  action: AutomationAction
-  expires?: number
-  status: AutomationStatus
-  nextDueAt?: number
-  runCount: number
-  lastRunAt?: number
-  lastOutcome?: AutomationOutcome
-  lastOutput?: string
-  state?: JsonValue
-  time: { created: number; updated: number }
-}
-
-export type SessionInboxInfo =
-  | SessionInboxUser
-  | SessionInboxSynthetic
-  | SessionInboxCompaction
-  | SessionInboxMove
-  | SessionInboxShell
-  | SessionInboxCommand
-
-export type SessionMessageAssistant = {
-  id: SessionMessageID
-  metadata?: { [x: string]: JsonValue }
-  time: { created: number; firstToken?: number; streamed?: number; completed?: number }
-  type: "assistant"
-  agent: AgentID
-  model: ModelRef
-  content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
-  snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
-  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-  rawFinish?: string
-  native?: SessionMessageNative
-  cost?: MoneyUSD
-  tokens?: TokenUsageInfo
-  error?: SessionStructuredError
-  retry?: SessionMessageAssistantRetry
-}
-
-export type FormInfo = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata; fields: FormFields }
-
-export type FormDetail = {
-  id: FormID
-  sessionID: string
-  title: string
-  metadata?: FormMetadata
-  fields: FormFields
-  state: FormState
-}
-
-export type IntegrationOAuthMethod = { id: IntegrationMethodID; type: "oauth"; label: string; form?: FormFields }
-
-export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFields }
-
-export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
-
-export type SessionInboxEnqueued = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.inbox.enqueued"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; inboxID: SessionMessageID; item: SessionInboxItem }
-}
-
-export type SessionMessageAssistantContentEncoded =
-  | SessionMessageAssistantText1
-  | SessionMessageAssistantReasoning1
-  | SessionMessageAssistantTool1
-
-export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | GenerateVideoError
-
-export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
-
-export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
-
-export type SessionsResponse = {
-  data: Array<SessionInfo>
-  cursor: { previous?: SessionsCursor | null; next?: SessionsCursor | null }
-}
-
-export type SessionMessageInfo =
-  | SessionMessageAgentSelected
-  | SessionMessageModelSelected
-  | SessionMessageLocationSwitched
-  | SessionMessageUser
-  | SessionMessageSynthetic
-  | SessionMessageSystem
-  | SessionMessageSkill
-  | SessionMessageShell
-  | SessionMessageAssistant
-  | SessionMessageCompaction
-  | SessionMessageIdle
-
-export type IntegrationMethod =
-  | IntegrationOAuthMethod
-  | IntegrationCommandMethod
-  | IntegrationKeyMethod
-  | IntegrationExternalMethod
-  | IntegrationEnvMethod
-
-export type SessionMessageContentUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.message.content.updated"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; messageID: SessionMessageID; content: Array<SessionMessageAssistantContentEncoded> }
-}
-
-export type GenerateVideoGetResponse = { data: GenerateVideoJob }
-
-export type FormCreated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "form.created"
-  location?: LocationRef
-  data: { form: FormInfo1 }
-}
 
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
 
@@ -5729,6 +5804,7 @@ export type CredentialCreateInput = {
         readonly type: "session-cookie"
         readonly cookie: string
         readonly workspaceID: string
+        readonly quotaOnly?: boolean
         readonly metadata?: { readonly [x: string]: JsonValue }
       }
   readonly activate?: boolean | undefined
