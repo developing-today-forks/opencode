@@ -1083,6 +1083,7 @@ type ExpandShared = {
   readonly candidate: CandidateFn
   readonly members: Map<string, ReadonlySet<string>>
   readonly models: () => readonly { readonly providerID: Provider.ID; readonly id: Model.ID }[]
+  readonly effortOrder: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
 }
 
 function expandCollected(
@@ -1213,7 +1214,8 @@ function expandCollected(
     nodes.push(node)
     const attached = new Set<string>()
     const attach = (child: ModelRoute.Node["children"][number], key: string) => {
-      node.children.push(child)
+      const effortOrder = shared.effortOrder.get(routeID)?.get(key)
+      node.children.push({ ...child, ...(effortOrder ? { effortOrder } : {}) })
       // A nested pool's weight key names a pool, so it matches in any case.
       const weight =
         (current.weights ? ownValue(current.weights, key) : undefined) ??
@@ -1656,6 +1658,253 @@ function keptTo(target: SourceModel, levels: readonly string[]): SourceModel {
   )
 }
 
+type EffortOrder = Partial<Record<ModelRouteExpansion.EffortTier, number>>
+
+type RouteEffortOverlayApplication = {
+  readonly routes: ReadonlyMap<string, ConfigModelRoutes.Route>
+  readonly diagnostics: readonly string[]
+  readonly resolution: ModelRouteExpansion.EffortOverlayResolution<ConfigModelRoutes.Target>
+  readonly orderByPool: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
+}
+
+/** Adapt the D1 keyed overlay contract to the route expander's concrete targets. */
+function applyRouteEffortOverlays(
+  routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
+  candidate: CandidateFn,
+): RouteEffortOverlayApplication {
+  const diagnostics: string[] = []
+  const inputs = new Map<string, ModelRouteExpansion.EffortOverlayPool<ConfigModelRoutes.Target>>()
+  const invalid = new Set<string>()
+  const targetByKey = new Map<string, ConfigModelRoutes.Target>()
+  const canonical = ModelRouteExpansion.EFFORT_TIERS
+  const keyFor = (target: ConfigModelRoutes.Target) => {
+    const spec = targetSpec(target)
+    const ref = targetRef(spec.model)
+    const provider = String(ref.providerID)
+    if (provider === "*" || provider === String(ModelRoute.PROVIDER_ID) || ref.variant !== undefined) return undefined
+    return provider + "/" + String(ref.id)
+  }
+  const modelTarget = (model: ConfigModel.Selection): ConfigModelRoutes.Target => ({ model })
+  const convertTier = (tier: ConfigModelRoutes.EffortTierOverlay | undefined) => {
+    if (tier === undefined) return undefined
+    const operations: ModelRouteExpansion.EffortOverlayOperation<ConfigModelRoutes.Target>[] = []
+    for (const operation of tier.operations ?? []) {
+      if (operation.op === "add") {
+        const { model, ...rest } = operation
+        operations.push({ ...rest, value: modelTarget(model) })
+        continue
+      }
+      if (operation.op === "replace") {
+        operations.push({
+          ...operation,
+          members: operation.members.map(({ member, model, native }) => ({
+            member,
+            value: modelTarget(model),
+            native,
+          })),
+        })
+        continue
+      }
+      operations.push(operation)
+    }
+    return { operations, ...(tier.references === undefined ? {} : { references: tier.references }) }
+  }
+  for (const [id, route] of routes) {
+    if (route.effort === undefined) continue
+    const invalidForPool = (message: string) => {
+      invalid.add(id)
+      diagnostics.push("pool " + id + " is skipped: " + message)
+    }
+    if (route.levels !== undefined && canonical.some((tier) => !route.levels?.includes(tier)))
+      invalidForPool("D1 effort overlays require low, medium, and high canonical levels")
+    if (
+      route.include?.length ||
+      route.exclude?.length ||
+      route.contains?.length ||
+      route.notContains?.length ||
+      route.match !== undefined
+    )
+      invalidForPool("D1 effort overlays require explicit targets, not dynamic selectors")
+    if (route.targets === undefined || route.targets.length === 0)
+      invalidForPool("D1 effort overlays require a non-empty explicit medium target list")
+    const seen = new Set<string>()
+    const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    for (const target of route.targets ?? []) {
+      const spec = targetSpec(target)
+      const member = keyFor(target)
+      if (member === undefined) {
+        invalidForPool("D1 effort overlays require unpinned concrete provider/model targets")
+        continue
+      }
+      if (seen.has(member)) {
+        invalidForPool("duplicate medium member key " + JSON.stringify(member))
+        continue
+      }
+      seen.add(member)
+      targetByKey.set(member, target)
+      if (spec.effort === undefined) {
+        invalidForPool("medium target " + JSON.stringify(member) + " has no D1 native rung table")
+        continue
+      }
+      medium.push({ member, value: target, native: spec.effort.medium })
+    }
+    const low = convertTier(route.effort.tiers?.low)
+    const high = convertTier(route.effort.tiers?.high)
+    for (const overlay of [route.effort.tiers?.low, route.effort.tiers?.high]) {
+      for (const operation of overlay?.operations ?? []) {
+        if (operation.op === "add") {
+          const value = modelTarget(operation.model)
+          const actual = keyFor(value)
+          if (actual !== operation.member) invalidForPool("add member key must match its provider/model target")
+          targetByKey.set(operation.member, value)
+        }
+        if (operation.op === "replace")
+          operation.members.forEach((item) => {
+            const value = modelTarget(item.model)
+            if (keyFor(value) !== item.member)
+              invalidForPool("replace member key must match its provider/model target")
+            targetByKey.set(item.member, value)
+          })
+      }
+    }
+    inputs.set(id, { medium, ...(low ? { low } : {}), ...(high ? { high } : {}) })
+  }
+  for (const [id, route] of routes) {
+    if (route.effort === undefined) continue
+    const invalidForPool = (message: string) => {
+      invalid.add(id)
+      diagnostics.push("pool " + id + " is skipped: " + message)
+    }
+    const checkNative = (tier: string, member: string, target: ConfigModelRoutes.Target | undefined, native: EffortRung) => {
+      if (target === undefined || native === false || typeof native !== "string") return
+      const ref = targetRef(targetSpec(target).model)
+      const found = candidate(ref.providerID, ref.id)
+      if (found === undefined) {
+        invalidForPool("tier " + tier + " operation names unknown model " + member)
+        return
+      }
+      if (!found.variants.some((item) => item.id === native))
+        invalidForPool("tier " + tier + " maps " + member + " to unavailable native variant " + native)
+    }
+    for (const tier of ["low", "high"] as const) {
+      for (const operation of route.effort.tiers?.[tier]?.operations ?? []) {
+        if (operation.op === "set" || operation.op === "replace-effort")
+          checkNative(tier, operation.member, targetByKey.get(operation.member), operation.native)
+        if (operation.op === "add")
+          checkNative(tier, operation.member, modelTarget(operation.model), operation.native)
+        if (operation.op === "replace")
+          operation.members.forEach((member) =>
+            checkNative(tier, member.member, modelTarget(member.model), member.native),
+          )
+      }
+    }
+  }
+  for (const id of invalid) inputs.delete(id)
+  const resolution = ModelRouteExpansion.resolveEffortOverlays(inputs)
+  for (const error of resolution.errors) {
+    invalid.add(error.pool)
+    diagnostics.push("pool " + error.pool + " tier " + error.tier + " is invalid: " + error.message)
+  }
+  for (const cycle of resolution.cycleSkipped)
+    diagnostics.push("pool " + cycle.pool + " tier " + cycle.tier + " cycle-skipped: " + cycle.path.join(" -> "))
+  const orderByPool = new Map<string, ReadonlyMap<string, EffortOrder>>()
+  const effective = new Map(routes)
+  for (const [id, route] of routes) {
+    if (route.effort === undefined || invalid.has(id)) continue
+    const pool = resolution.pools.get(id)
+    if (pool === undefined) {
+      invalid.add(id)
+      diagnostics.push("pool " + id + " is skipped: its D1 effort tiers did not resolve")
+      continue
+    }
+    const tierOrder = new Map<string, EffortOrder>()
+    for (const tier of canonical) {
+      const members = pool.tiers[tier].members
+      members.forEach((member, index) => {
+        const prior = tierOrder.get(member.member) ?? {}
+        tierOrder.set(member.member, { ...prior, [tier]: index })
+        if (member.native === false) return
+        const target = member.value
+        const spec = targetSpec(target)
+        const ref = targetRef(spec.model)
+        const found = candidate(ref.providerID, ref.id)
+        if (found === undefined) {
+          invalid.add(id)
+          diagnostics.push("pool " + id + " tier " + tier + " names unknown model " + member.member)
+          return
+        }
+        if (typeof member.native === "string" && !found.variants.some((item) => item.id === member.native)) {
+          invalid.add(id)
+          diagnostics.push(
+            "pool " + id + " tier " + tier + " maps " + member.member + " to unavailable native variant " + member.native,
+          )
+        }
+      })
+    }
+    for (const tier of ["low", "high"] as const) {
+      for (const operation of route.effort.tiers?.[tier]?.operations ?? []) {
+        if (operation.op !== "set" && operation.op !== "replace-effort") continue
+        const target = targetByKey.get(operation.member)
+        if (target === undefined || operation.native === false || typeof operation.native !== "string") continue
+        const spec = targetSpec(target)
+        const ref = targetRef(spec.model)
+        const found = candidate(ref.providerID, ref.id)
+        if (found && !found.variants.some((item) => item.id === operation.native)) {
+          invalid.add(id)
+          diagnostics.push(
+            "pool " + id + " tier " + tier + " maps " + operation.member + " to unavailable native variant " + operation.native,
+          )
+        }
+      }
+    }
+    for (const tier of ["low", "high"] as const) {
+      for (const reference of pool.tiers[tier].references) {
+        diagnostics.push(
+          "pool " + id + " tier " + tier + " cross-pool reference " + reference.reference.sourcePool + "#" +
+            reference.reference.sourceTier + " is " + reference.outcome + "; provenance=" + reference.reference.provenance +
+            "; evidenceDate=" + reference.reference.evidenceDate + "; axes=" + reference.reference.supportedAxes.join(",") +
+            "; qualityBand=" + reference.reference.qualityBand.status + ":" + reference.reference.qualityBand.value +
+            "; sourceMeasurements=" + JSON.stringify(reference.reference.sourceMeasurements ?? {}) +
+            "; sampleCount=" + (reference.reference.sampleCount ?? "none"),
+        )
+      }
+    }
+    orderByPool.set(id, tierOrder)
+    if (invalid.has(id)) continue
+    const order: string[] = []
+    const values = new Map<string, ConfigModelRoutes.Target>()
+    for (const tier of ["medium", "low", "high"] as const) {
+      for (const member of pool.tiers[tier].members) {
+        if (!values.has(member.member)) {
+          order.push(member.member)
+          values.set(member.member, member.value)
+        }
+      }
+    }
+    const memberByTier = new Map<TierKey, Map<string, EffortRung>>()
+    for (const tier of canonical) memberByTier.set(tier, new Map(pool.tiers[tier].members.map((member) => [member.member, member.native])))
+    const targets = order.map((member) => {
+      const value = values.get(member)!
+      const spec = targetSpec(value)
+      return {
+        ...spec,
+        effort: {
+          low: memberByTier.get("low")?.get(member) ?? false,
+          medium: memberByTier.get("medium")?.get(member) ?? false,
+          high: memberByTier.get("high")?.get(member) ?? false,
+        },
+      } as ConfigModelRoutes.Target
+    })
+    const next = { ...route, levels: route.levels ?? [...canonical], targets }
+    delete next.effort
+    effective.set(id, next)
+  }
+  for (const id of invalid) effective.delete(id)
+  return { routes: effective, diagnostics, resolution, orderByPool }
+}
+
+type TierKey = ModelRouteExpansion.EffortTier
+
 export function expand(
   id: string,
   routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
@@ -1674,13 +1923,16 @@ export function expand(
       : (providerID, modelID) => definitions.get(providerID)?.get(modelID))
   const memo = new Map<string, Model.Info | undefined>()
   let catalog: readonly { readonly providerID: Provider.ID; readonly id: Model.ID }[] | undefined
+  const candidate: CandidateFn = (providerID, modelID) => {
+    const key = `${providerID}/${modelID}`
+    if (!memo.has(key)) memo.set(key, rawCandidate(providerID, modelID))
+    return memo.get(key)
+  }
+  const overlays = applyRouteEffortOverlays(routes, candidate)
   const shared: ExpandShared = {
-    candidate: (providerID, modelID) => {
-      const key = `${providerID}/${modelID}`
-      if (!memo.has(key)) memo.set(key, rawCandidate(providerID, modelID))
-      return memo.get(key)
-    },
+    candidate,
     members: new Map(),
+    effortOrder: overlays.orderByPool,
     models: () =>
       (catalog ??= [...definitions].flatMap(([providerID, models]) =>
         [...models.keys()].map((modelID) => ({ providerID, id: Model.ID.make(modelID) })),
@@ -1688,7 +1940,7 @@ export function expand(
   }
   const collected = expandCollected(
     id,
-    routes,
+    overlays.routes,
     definitions,
     windows,
     providerRoutes,
@@ -1696,7 +1948,7 @@ export function expand(
     trailArg,
     shared,
   )
-  const levels = routes.get(id)?.levels
+  const levels = overlays.routes.get(id)?.levels
   const asked = [
     ...new Set([
       ...collected.leaves.flatMap((leaf) => [
@@ -1716,17 +1968,24 @@ export function expand(
         )
   })
   if (levels === undefined || opened.length === 0)
-    return { leaves: opened, nodes: collected.nodes, diagnostics: collected.diagnostics }
+    return {
+      leaves: opened,
+      nodes: collected.nodes,
+      diagnostics: [...overlays.diagnostics, ...collected.diagnostics],
+      effortOverlays: overlays.resolution,
+    }
   const leaves = opened.map((leaf) => keptTo(leaf, levels))
   return {
     leaves,
     nodes: collected.nodes,
     diagnostics: [
+      ...overlays.diagnostics,
       ...collected.diagnostics,
       ...[...new Set(levels)]
         .filter((level) => !leaves.some((leaf) => runs(leaf, level)))
         .map((level) => `pool ${id} declares level ${level}, but none of its models can run it, so it is not offered`),
     ],
+    effortOverlays: overlays.resolution,
   }
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
 import FastCheck from "fast-check"
 import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
 import { expand } from "@opencode/core/config/plugin/model-routes"
@@ -95,6 +96,25 @@ const measuredReference = (sourcePool: string, sourceTier: Tier, position = "las
 })
 
 describe("D1 keyed effort overlays", () => {
+  test("the route schema decodes keyed overlays and evidence-bearing references", () => {
+    const decoded = Schema.decodeUnknownSync(ConfigModelRoutes.Route)({
+      levels: ["low", "medium", "high"],
+      targets: [{ model: "openai/a", effort: rungs("low", "medium", "xhigh") }],
+      effort: {
+        default: "medium",
+        tiers: {
+          low: {
+            operations: [
+              { op: "replace-effort", member: "openai/a", native: "low", priority: 100, source: "D4-trial" },
+            ],
+            references: [measuredReference("workhorse", "high")],
+          },
+        },
+      },
+    })
+    expect(decoded.effort).toMatchObject({ default: "medium", tiers: { low: { operations: [{ op: "replace-effort" }] } } })
+  })
+
   test("an empty pool overlay inherits the medium member set and exact medium rung mapping", () => {
     const expanded = expandPools(
       "workhorse",
@@ -104,6 +124,8 @@ describe("D1 keyed effort overlays", () => {
 
     expect(expanded.leaves).toHaveLength(1)
     expect(expanded.leaves[0]?.effort).toEqual({ low: "medium", medium: "medium", high: "medium" })
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.low.origin).toBe("inherited-medium")
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.high.origin).toBe("inherited-medium")
   })
 
   test("keyed add, remove, replace, set and replace-effort preserve stable per-tier ordering", () => {
@@ -207,55 +229,6 @@ describe("D1 keyed effort overlays", () => {
     expect(order("medium")).toEqual(["openai/a", "openai/b"])
   })
 
-  test("the runtime walker honors the requested tier's ordered member list", () => {
-    const expanded = expandPools(
-      "workhorse",
-      new Map([
-        [
-          "workhorse",
-          pool([target("a"), target("b")], {
-            low: {
-              operations: [
-                {
-                  op: "replace",
-                  members: [
-                    { member: "openai/b", model: model("b"), native: "medium" },
-                    { member: "openai/a", model: model("a"), native: "medium" },
-                  ],
-                  priority: 100,
-                  source: "low-order",
-                },
-              ],
-            },
-          }),
-        ],
-      ]),
-      ["a", "b"],
-    )
-    const definition = {
-      id: "workhorse",
-      targets: expanded.leaves.map((leaf) => leaf.ref),
-      targetVariants: [],
-      health: ModelRoute.policy(),
-      nodes: expanded.nodes,
-    } as unknown as ModelRoute.Definition
-    const selectOrder = (variant: string) => {
-      const ready = new Set(definition.targets.map((_, index) => index))
-      const tried = new Set<number>()
-      const order: string[] = []
-      while (tried.size < ready.size) {
-        const next = ModelRoute.nextTarget(definition, ready, tried, undefined, false, variant)
-        if (next === undefined) break
-        order.push(key(expanded.leaves[next]!))
-        tried.add(next)
-      }
-      return order
-    }
-
-    expect(selectOrder("low")).toEqual(["openai/b", "openai/a"])
-    expect(selectOrder("medium")).toEqual(["openai/a", "openai/b"])
-  })
-
   test("dispatch selection follows the requested tier's stable order", () => {
     const expanded = expandPools(
       "workhorse",
@@ -288,8 +261,17 @@ describe("D1 keyed effort overlays", () => {
       health: ModelRoute.policy(),
       nodes: expanded.nodes,
     } as unknown as ModelRoute.Definition
-    const selectedOrder = (variant: string) => {
-      const ready = new Set(definition.targets.map((_, index) => index))
+    const selectedOrder = (variant: Tier) => {
+      const supported = new Set(
+        overlayView(expanded)?.pools.get("workhorse")?.tiers[variant].members
+          .filter((member) => member.native !== false)
+          .map((member) => member.member) ?? [],
+      )
+      const ready = new Set(
+        definition.targets.flatMap((target, index) =>
+          supported.has(`${target.providerID}/${target.id}`) ? [index] : [],
+        ),
+      )
       const tried = new Set<number>()
       const selected: string[] = []
       while (tried.size < ready.size) {
@@ -439,6 +421,62 @@ describe("D1 keyed effort overlays", () => {
       sampleCount: 120,
     })
     expect(low?.references[1]?.importedMembers).toEqual([])
+  })
+
+  test("measured references require evidence while no-evidence references stay proposed", () => {
+    const proposed = Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+      sourcePool: "workhorse",
+      sourceTier: "high",
+      position: "last",
+      priority: 100,
+      source: "reviewed-candidate",
+      provenance: "proposed",
+      evidenceDate: "2026-12-05",
+      supportedAxes: ["quality"],
+      qualityBand: { status: "proposed", value: "candidate" },
+    })
+    expect(proposed.qualityBand.status).toBe("proposed")
+    expect(() =>
+      Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+        sourcePool: "workhorse",
+        sourceTier: "high",
+        position: "last",
+        priority: 100,
+        source: "missing-evidence",
+        provenance: "measured",
+        evidenceDate: "2026-12-05",
+        supportedAxes: ["quality"],
+        qualityBand: { status: "measured", value: "within-1-percent" },
+      }),
+    ).toThrow()
+  })
+
+  test("measured references require source measurements while proposals remain candidates", () => {
+    const proposed = Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+      sourcePool: "workhorse",
+      sourceTier: "high",
+      position: "last",
+      priority: 100,
+      source: "reviewed-candidate",
+      provenance: "proposed",
+      evidenceDate: "2026-12-05",
+      supportedAxes: ["quality"],
+      qualityBand: { status: "proposed", value: "candidate" },
+    })
+    expect(proposed.qualityBand.status).toBe("proposed")
+    expect(() =>
+      Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+        sourcePool: "workhorse",
+        sourceTier: "high",
+        position: "last",
+        priority: 100,
+        source: "missing-evidence",
+        provenance: "measured",
+        evidenceDate: "2026-12-05",
+        supportedAxes: ["quality"],
+        qualityBand: { status: "measured", value: "within-1-percent" },
+      }),
+    ).toThrow()
   })
 
   test("cross-pool cycles are rejected and guarded as cycle-skipped at runtime", () => {
