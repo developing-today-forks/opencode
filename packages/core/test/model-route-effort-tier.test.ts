@@ -140,17 +140,21 @@ describe("D1 canonical effort tiers", () => {
       { door: "openai", model: "gpt-5.6", medium: "medium" },
       { door: "openai-compatible", model: "gpt-5.6", medium: "medium" },
     ])
-    expect(
-      ModelRouteExpansion.resolveEffortTier(
-        expanded.leaves.map((leaf) => ({
-          door: String(leaf.ref.providerID),
-          model: String(leaf.ref.id),
-          variants: leaf.model.variants.map((item) => String(item.id)),
-          effort: leaf.effort!,
-        })),
-        "medium",
-      ).members.map((member) => `${member.door}/${member.model}#${member.nativeVariant}`),
-    ).toEqual(["openai/gpt-5.6#medium", "openai-compatible/gpt-5.6#medium"])
+    const medium = ModelRouteExpansion.resolveEffortTier(
+      expanded.leaves.map((leaf) => ({
+        door: String(leaf.ref.providerID),
+        model: String(leaf.ref.id),
+        variants: leaf.model.variants.map((item) => String(item.id)),
+        effort: leaf.effort!,
+      })),
+      "medium",
+    )
+    expect(medium._tag).toBe("resolved")
+    if (medium._tag !== "resolved") throw new Error("medium fixture should resolve")
+    expect(medium.members.map((member) => `${member.door}/${member.model}#${member.nativeVariant}`)).toEqual([
+      "openai/gpt-5.6#medium",
+      "openai-compatible/gpt-5.6#medium",
+    ])
   })
 
   test("records explicit unsupported members while retaining supported members", () => {
