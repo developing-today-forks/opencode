@@ -42,7 +42,9 @@ export * as SystemOne from "./systemone.js"
  * tokens are recorded as 0/0 like the embeddings door records its
  * backend-reported counts.
  */
-import { Context, Effect, Layer, Schema } from "effect"
+import { DecisionQuestion, type DecisionAnswer, type DecisionInput, type DecisionQuestions } from "@opencode/ai/effect"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
@@ -56,6 +58,7 @@ import { timeoutMs } from "./util/number.js"
 // ------------------------------------------------------------ translation
 
 export const DEFAULT_MODEL = "@cf/cloudflare/clef-flash"
+export const NATIVE_PROTOCOL_ID = "system-one"
 
 /** The door's model grammar (#2410 in the door): the resolved model is
  * interpolated raw into the gateway run URL, so it is confined to the
@@ -65,14 +68,193 @@ export const DEFAULT_MODEL = "@cf/cloudflare/clef-flash"
  * spend the token on a non-Clef model. */
 export const CLEF_MODEL_GRAMMAR = /^@cf\/cloudflare\/clef[A-Za-z0-9._-]*$/
 
-/** The door's model resolution, verbatim semantics. */
+/** Legacy aliases resolve to the Clef family; an unknown explicit ref is kept for the façade to reject. */
 export const resolveModel = (model: unknown): string => {
-  if (!model || typeof model !== "string") return DEFAULT_MODEL
+  if (model === undefined || model === null || model === "") return DEFAULT_MODEL
+  if (typeof model !== "string") return String(model)
   if (model.startsWith("@cf/")) return model
   if (model === "clef") return "@cf/cloudflare/clef"
   if (model === "clef-flash") return "@cf/cloudflare/clef-flash"
-  if (model.includes("clef")) return `@cf/cloudflare/${model}`
-  return DEFAULT_MODEL
+  if (!model.includes("/") && model.includes("clef")) return `@cf/cloudflare/${model}`
+  return model
+}
+
+export const isClefModel = (model: string) => CLEF_MODEL_GRAMMAR.test(model)
+
+/** Decision routes use the reserved prefix to classify a catalogued route, never to accept a wildcard ref. */
+export const isDecisionRouteID = (id: string) =>
+  id === "decision" || (id.startsWith("decision-") && id.length > "decision-".length)
+
+/** System One native legs in D5 §2.3 order. The live decision catalog and adapter are intersected at request time. */
+export const NATIVE_MODEL_ORDER = [
+  "opencode-zen/jev-1.13-free",
+  "typesafe-ai/jev-latest",
+  "openrouter/typesafe/jev-1.13",
+  "vercel-ai-gateway/typesafe-ai/jev",
+  "opencode-zen/jev-1.13",
+] as const
+
+export const acceptedModels = (routeIDs: readonly string[], nativeRefs: readonly string[]) => [
+  ...Array.from(new Set(routeIDs.filter(isDecisionRouteID)))
+    .toSorted()
+    .map((id) => `opencode-route/${id}`),
+  ...NATIVE_MODEL_ORDER.filter((ref) => nativeRefs.includes(ref)),
+  "@cf/cloudflare/clef*",
+]
+
+export const unsupportedModelBody = (model: string, models: readonly string[]) =>
+  errorBody(`Refused model '${model}': accepted models are ${models.join(", ")}`)
+
+export interface ParsedDecisionQuestions {
+  readonly ok: true
+  readonly value: DecisionQuestions
+}
+
+export type DecisionQuestionsResult = ParsedDecisionQuestions | { readonly ok: false; readonly error: string }
+
+const decodeDecisionQuestion = Schema.decodeUnknownOption(DecisionQuestion)
+
+/** The native System One adapters accept the standard keyed question map and map it to their own wire shape. */
+export const parseDecisionQuestions = (raw: unknown): DecisionQuestionsResult => {
+  if (!isRecord(raw)) return { ok: false, error: "questions must be an object" }
+  const entries = Object.entries(raw)
+  if (entries.length === 0) return { ok: false, error: "questions must not be empty" }
+  const questions: DecisionQuestions[number][] = []
+  for (const [name, value] of entries) {
+    if (!isRecord(value) || typeof value.instructions !== "string")
+      return { ok: false, error: `question '${name}' must have a type and instructions` }
+    let candidate: unknown
+    if (value.type === "noul") {
+      candidate = {
+        name,
+        type: "predicate",
+        instructions: value.instructions,
+        ...(value.criteria === undefined ? {} : { criteria: value.criteria }),
+      }
+    } else if (value.type === "choice") {
+      if (!isRecord(value.criteria) || Object.keys(value.criteria).length === 0)
+        return { ok: false, error: `choice question '${name}' must have criteria` }
+      const choices: Array<{ value: string; description?: string }> = []
+      for (const [choice, description] of Object.entries(value.criteria)) {
+        if (description !== null && typeof description !== "string")
+          return { ok: false, error: `choice question '${name}' criteria must be strings or null` }
+        choices.push({ value: choice, ...(typeof description === "string" ? { description } : {}) })
+      }
+      candidate = { name, type: "choice", instructions: value.instructions, choices }
+    } else if (value.type === "score") {
+      if (
+        !Array.isArray(value.criteria) ||
+        value.criteria.length === 0 ||
+        !value.criteria.every((item) => typeof item === "string")
+      )
+        return { ok: false, error: `score question '${name}' must have a non-empty string criteria list` }
+      candidate = {
+        name,
+        type: "score",
+        instructions: value.instructions,
+        levels: value.criteria.map((label) => ({ label: String(label) })),
+      }
+    } else {
+      return { ok: false, error: `question '${name}' has an unsupported type` }
+    }
+    const decoded = decodeDecisionQuestion(candidate)
+    if (Option.isNone(decoded)) return { ok: false, error: `question '${name}' is invalid` }
+    questions.push(decoded.value)
+  }
+  return { ok: true, value: questions }
+}
+
+/** A System One state is JSON; the native decision API takes a JSON object or typed parts. */
+export const decisionInput = (state: unknown): DecisionInput => {
+  const value = state ?? {}
+  if (isRecord(value)) return value as Record<string, typeof Schema.Json.Type>
+  return [{ type: "json", value: value as typeof Schema.Json.Type }]
+}
+
+/** Converts the native decision API's typed answer list back to the System One keyed wire map. */
+export const standardAnswers = (answers: ReadonlyArray<DecisionAnswer>) =>
+  Object.fromEntries(
+    answers.map((answer) => {
+      if (answer.type === "predicate") return [answer.name, { type: "noul", noul: answer.probability }]
+      if (answer.type === "choice")
+        return [
+          answer.name,
+          {
+            type: "choice",
+            choice: String(answer.choice),
+            probabilities: Object.fromEntries(
+              answer.probabilities.map((item) => [String(item.value), item.probability]),
+            ),
+            confidence: answer.confidence,
+          },
+        ]
+      if (answer.type === "score")
+        return [
+          answer.name,
+          {
+            type: "score",
+            score: answer.score,
+            probabilities: Object.fromEntries(
+              answer.probabilities.map((item) => [String(item.value), item.probability]),
+            ),
+            confidence: answer.confidence,
+          },
+        ]
+      return [answer.name, { type: "refusal", message: answer.message ?? answer.reason }]
+    }),
+  )
+
+export interface ParsedDecisionEnvelope {
+  readonly full: boolean
+  /** Recognized, validated request fields passed to the executor. */
+  readonly values: Readonly<Record<string, unknown>>
+  /** Recognized fields eligible for a full echo; excludes control and identity. */
+  readonly echo: Readonly<Record<string, unknown>>
+}
+
+export type DecisionEnvelopeResult =
+  { readonly ok: true; readonly value: ParsedDecisionEnvelope } | { readonly ok: false; readonly error: string }
+
+const decodeDecisionConfig = Schema.decodeUnknownOption(ConfigExperimental.Decision)
+
+/** Validate known x-fields only on configured decision routes; unknown extensions stay forward-compatible. */
+export const parseDecisionEnvelope = (body: Record<string, unknown>): DecisionEnvelopeResult => {
+  const values: Record<string, unknown> = {}
+  const stringArray = (key: string) =>
+    !Object.hasOwn(body, key) || (Array.isArray(body[key]) && body[key].every((item) => typeof item === "string"))
+  if (
+    Object.hasOwn(body, "x-effort") &&
+    (typeof body["x-effort"] !== "string" || !["low", "medium", "high"].includes(body["x-effort"]))
+  )
+    return { ok: false, error: "x-effort must be low, medium, or high" }
+  if (!stringArray("x-lean-order")) return { ok: false, error: "x-lean-order must be an array of strings" }
+  if (!stringArray("x-tags")) return { ok: false, error: "x-tags must be an array of strings" }
+  if (Object.hasOwn(body, "x-clauses") && !Array.isArray(body["x-clauses"]))
+    return { ok: false, error: "x-clauses must be an array" }
+  for (const key of ["x-session", "x-decision-id"])
+    if (Object.hasOwn(body, key) && typeof body[key] !== "string")
+      return { ok: false, error: `${key} must be a string` }
+  if (Object.hasOwn(body, "x-max-tries") && body["x-max-tries"] !== 1 && body["x-max-tries"] !== 2)
+    return { ok: false, error: "x-max-tries must be 1 or 2" }
+  if (Object.hasOwn(body, "x-envelope") && body["x-envelope"] !== "full")
+    return { ok: false, error: 'x-envelope must be "full" when present' }
+  if (Object.hasOwn(body, "x-default")) {
+    const decoded = decodeDecisionConfig({ default: "validation-only", default_answers: body["x-default"] })
+    if (Option.isNone(decoded)) return { ok: false, error: "x-default must map question IDs to typed decision seeds" }
+  }
+  for (const key of [
+    "x-effort",
+    "x-lean-order",
+    "x-tags",
+    "x-clauses",
+    "x-session",
+    "x-decision-id",
+    "x-max-tries",
+    "x-default",
+  ])
+    if (Object.hasOwn(body, key)) values[key] = body[key]
+  const echo = Object.fromEntries(Object.entries(values).filter(([key]) => key !== "x-decision-id"))
+  return { ok: true, value: { full: body["x-envelope"] === "full", values, echo } }
 }
 
 export interface ParsedSystemOneRequest {
@@ -83,8 +265,7 @@ export interface ParsedSystemOneRequest {
 }
 
 export type ParseSystemOneResult =
-  | { readonly ok: true; readonly value: ParsedSystemOneRequest }
-  | { readonly ok: false; readonly error: string }
+  { readonly ok: true; readonly value: ParsedSystemOneRequest } | { readonly ok: false; readonly error: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -100,7 +281,10 @@ export const parseSystemOneRequest = (body: unknown): ParseSystemOneResult => {
   if (!isRecord(body)) return { ok: false, error: "Invalid JSON body: expected an object" }
   const model = resolveModel(body.model)
   if (!CLEF_MODEL_GRAMMAR.test(model))
-    return { ok: false, error: `Refused model '${model}': only Clef-family models (@cf/cloudflare/clef*) are served by this proxy` }
+    return {
+      ok: false,
+      error: `Refused model '${model}': only Clef-family models (@cf/cloudflare/clef*) are served by this proxy`,
+    }
   return {
     ok: true,
     value: {
@@ -151,7 +335,8 @@ const readConfigFileSync = (filename: string, fallback = ""): string => {
  * same fallbacks (Gate 1: read-in-place). The account fallback is the
  * door source's own hardcoded value. */
 export const resolveCredentials = (authHeader: string | undefined): Credentials => {
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || readConfigFileSync("account-id", "234b866b99ce2b142d7963d8d139cbfa")
+  const accountId =
+    process.env.CLOUDFLARE_ACCOUNT_ID || readConfigFileSync("account-id", "234b866b99ce2b142d7963d8d139cbfa")
   const gatewayId = process.env.CLOUDFLARE_GATEWAY_ID || readConfigFileSync("gateway-id", "opencode-gateway")
   let token = ""
   if (authHeader && authHeader.startsWith("Bearer ")) token = authHeader.slice("Bearer ".length).trim()
@@ -182,8 +367,29 @@ export interface EvaluateResult {
   readonly answers: unknown
 }
 
+export interface DecisionExecutorInput {
+  readonly model: string
+  readonly state: unknown
+  readonly questions: unknown
+  readonly envelope: Readonly<Record<string, unknown>>
+}
+
+export interface DecisionExecutorResult {
+  readonly model: string
+  readonly answers: unknown
+  readonly usage?: unknown
+  readonly decisionId: string
+  readonly finalLeg: string
+  readonly pool: string
+}
+
+export interface DecisionExecutor {
+  readonly run: (input: DecisionExecutorInput) => Effect.Effect<DecisionExecutorResult, UnavailableError>
+}
+
 export interface Interface {
   readonly evaluate: (input: EvaluateInput) => Effect.Effect<EvaluateResult, Error>
+  readonly decisionExecutor: DecisionExecutor
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SystemOne") {}
@@ -231,7 +437,11 @@ export const layer = Layer.effect(
         }
         const credentials = resolveCredentials(input.authHeader)
         if (!credentials.token)
-          return yield* fail(401, errorBody("Missing Cloudflare AI inference API token"), "Missing Cloudflare AI inference API token")
+          return yield* fail(
+            401,
+            errorBody("Missing Cloudflare AI inference API token"),
+            "Missing Cloudflare AI inference API token",
+          )
         const gatewayBase = (process.env[GATEWAY_BASE_ENV] ?? DEFAULT_GATEWAY_BASE).replace(/\/+$/, "")
         const url = `${gatewayBase}/${credentials.accountId}/${credentials.gatewayId}/workers-ai/run/${input.model}`
         const result = yield* Effect.result(
@@ -242,7 +452,11 @@ export const layer = Layer.effect(
             )
             const response = yield* http.execute(request)
             const raw = yield* Effect.scoped(
-              collectBoundedResponseBody(response, maxResponseBytes, () => new Error("systemone response exceeded the size bound")),
+              collectBoundedResponseBody(
+                response,
+                maxResponseBytes,
+                () => new Error("systemone response exceeded the size bound"),
+              ),
             )
             let data: unknown = null
             try {
@@ -261,7 +475,12 @@ export const layer = Layer.effect(
         if (result._tag === "Failure") {
           const message = result.failure instanceof Error ? result.failure.message : String(result.failure)
           if (message === "systemone data path timed out") {
-            return yield* fail(504, errorBody("Cloudflare Workers AI Clef request timed out"), "Cloudflare Workers AI Clef request timed out", "timeout")
+            return yield* fail(
+              504,
+              errorBody("Cloudflare Workers AI Clef request timed out"),
+              "Cloudflare Workers AI Clef request timed out",
+              "timeout",
+            )
           }
           return yield* fail(500, errorBody(message || "Internal proxy error"), message || "Internal proxy error")
         }
@@ -280,7 +499,19 @@ export const layer = Layer.effect(
         return yield* fail(answerStatus, upstreamFailureBody(data), "Cloudflare Workers AI Clef execution failed")
       })
 
-    return Service.of({ evaluate })
+    return Service.of({
+      evaluate,
+      decisionExecutor: {
+        run: () =>
+          Effect.fail(
+            new UnavailableError({
+              message: "Decision executor is not configured",
+              status: 503,
+              body: errorBody("Decision executor is not configured"),
+            }),
+          ),
+      },
+    })
   }),
 )
 

@@ -10,6 +10,7 @@ import { Api } from "../api"
 import { locationErrors } from "../location"
 import { Completions } from "@opencode/core/completions"
 import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { ModelRoute } from "@opencode/core/model-route"
 import { Embeddings } from "@opencode/core/embeddings"
 import { SystemOne } from "@opencode/core/systemone"
@@ -148,6 +149,18 @@ const messagesServiceError = (error: Generate.CompletionError) =>
     : error._tag === "Generate.QuotaError"
       ? messagesErrorResponse(429, error.message, "rate_limit_error")
       : messagesErrorResponse(502, error.message, "api_error")
+
+const systemOneGenerateError = (error: Generate.Error) => {
+  if (error instanceof Generate.InvalidRequestError)
+    return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(error.message), { status: 400 })
+  if (error instanceof Generate.ModelNotFoundError || error instanceof Generate.UnsupportedModelError)
+    return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(error.message), { status: 400 })
+  if (error instanceof Generate.ProviderRequestError)
+    return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(error.message), {
+      status: error.status ?? 502,
+    })
+  return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(error.message), { status: 503 })
+}
 
 export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions", (handlers) =>
   Effect.gen(function* () {
@@ -379,7 +392,86 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
             return HttpServerResponse.jsonUnsafe(SystemOne.errorBody("Invalid JSON body: not valid JSON"), {
               status: 400,
             })
-          const parsed = SystemOne.parseSystemOneRequest(body)
+          if (typeof body !== "object" || body === null || Array.isArray(body))
+            return HttpServerResponse.jsonUnsafe(SystemOne.errorBody("Invalid JSON body: expected an object"), {
+              status: 400,
+            })
+          const request = body as Record<string, unknown>
+          const modelRef = SystemOne.resolveModel(request.model)
+          const models = yield* Model.Service
+          const catalog = yield* models.available(["decision"])
+          const routes = yield* models.catalog()
+          const routeIDs = routes
+            .filter((model) => model.providerID === ModelRoute.PROVIDER_ID)
+            .map((model) => String(model.id))
+            .filter(SystemOne.isDecisionRouteID)
+          const catalogNativeRefs = new Set(
+            catalog.filter((model) => model.type === "decision").map((model) => `${model.providerID}/${model.id}`),
+          )
+          const nativeCandidates = SystemOne.NATIVE_MODEL_ORDER.filter((ref) => catalogNativeRefs.has(ref))
+          const resolver = yield* ModelResolver.Service
+          const nativeRefs = yield* Effect.forEach(nativeCandidates, (ref) =>
+            resolver.resolveDecision(Model.Ref.parse(ref)).pipe(
+              Effect.map((model) => (model?.route.id === SystemOne.NATIVE_PROTOCOL_ID ? ref : undefined)),
+              Effect.catchAll(() => Effect.succeed(undefined)),
+            ),
+          )
+          const accepted = SystemOne.acceptedModels(
+            routeIDs,
+            nativeRefs.filter((ref) => ref !== undefined),
+          )
+          const decisionRouteRef = routeIDs.map((id) => `opencode-route/${id}`).find((ref) => ref === modelRef)
+          if (decisionRouteRef !== undefined) {
+            const envelope = SystemOne.parseDecisionEnvelope(request)
+            if (!envelope.ok) return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(envelope.error), { status: 400 })
+            const systemone = yield* SystemOne.Service
+            const result = yield* Effect.result(
+              systemone.decisionExecutor.run({
+                model: decisionRouteRef,
+                state: request.state ?? {},
+                questions: request.questions ?? {},
+                envelope: envelope.value.values,
+              }),
+            )
+            if (Result.isFailure(result))
+              return HttpServerResponse.jsonUnsafe(result.failure.body, { status: result.failure.status })
+            return HttpServerResponse.jsonUnsafe(
+              {
+                model: result.success.model,
+                answers: result.success.answers,
+                ...(result.success.usage === undefined ? {} : { usage: result.success.usage }),
+                ...(envelope.value.full ? envelope.value.echo : {}),
+              },
+              {
+                headers: {
+                  "x-opencode-decision-id": result.success.decisionId,
+                  "x-opencode-decision-leg": result.success.finalLeg,
+                  "x-opencode-decision-pool": result.success.pool,
+                },
+              },
+            )
+          }
+          if (nativeRefs.includes(modelRef)) {
+            const questions = SystemOne.parseDecisionQuestions(request.questions ?? {})
+            if (!questions.ok)
+              return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(questions.error), { status: 400 })
+            const generate = yield* Generate.Service
+            const result = yield* Effect.result(
+              generate.decisions({
+                model: Model.Ref.parse(modelRef),
+                input: SystemOne.decisionInput(request.state),
+                questions: questions.value,
+              }),
+            )
+            if (Result.isFailure(result)) return systemOneGenerateError(result.failure)
+            return HttpServerResponse.jsonUnsafe({
+              model: modelRef,
+              answers: SystemOne.standardAnswers(result.success.answers),
+            })
+          }
+          if (!SystemOne.isClefModel(modelRef))
+            return HttpServerResponse.jsonUnsafe(SystemOne.unsupportedModelBody(modelRef, accepted), { status: 400 })
+          const parsed = SystemOne.parseSystemOneRequest(request)
           if (!parsed.ok) return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(parsed.error), { status: 400 })
           const systemone = yield* SystemOne.Service
           const result = yield* Effect.result(
@@ -392,7 +484,10 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
           )
           if (Result.isFailure(result))
             return HttpServerResponse.jsonUnsafe(result.failure.body, { status: result.failure.status })
-          return HttpServerResponse.jsonUnsafe(SystemOne.answersBody(result.success.answers))
+          return HttpServerResponse.jsonUnsafe({
+            model: parsed.value.model,
+            answers: result.success.answers,
+          })
         }).pipe(Effect.provide(services), locationErrors),
       )
       .handleRaw("completions.messages", (ctx) =>
