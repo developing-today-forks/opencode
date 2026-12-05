@@ -222,7 +222,10 @@ export const parseDecisionEnvelope = (body: Record<string, unknown>): DecisionEn
   const values: Record<string, unknown> = {}
   const stringArray = (key: string) =>
     !Object.hasOwn(body, key) || (Array.isArray(body[key]) && body[key].every((item) => typeof item === "string"))
-  if (Object.hasOwn(body, "x-effort") && !["low", "medium", "high"].includes(String(body["x-effort"])))
+  if (
+    Object.hasOwn(body, "x-effort") &&
+    (typeof body["x-effort"] !== "string" || !["low", "medium", "high"].includes(body["x-effort"]))
+  )
     return { ok: false, error: "x-effort must be low, medium, or high" }
   if (!stringArray("x-lean-order")) return { ok: false, error: "x-lean-order must be an array of strings" }
   if (!stringArray("x-tags")) return { ok: false, error: "x-tags must be an array of strings" }

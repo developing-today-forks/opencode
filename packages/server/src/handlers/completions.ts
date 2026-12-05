@@ -399,8 +399,9 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
           const request = body as Record<string, unknown>
           const modelRef = SystemOne.resolveModel(request.model)
           const models = yield* Model.Service
-          const catalog = yield* models.available(["chat", "decision"])
-          const routeIDs = catalog
+          const catalog = yield* models.available(["decision"])
+          const routes = yield* models.catalog()
+          const routeIDs = routes
             .filter((model) => model.providerID === ModelRoute.PROVIDER_ID)
             .map((model) => String(model.id))
             .filter(SystemOne.isDecisionRouteID)

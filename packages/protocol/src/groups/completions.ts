@@ -89,7 +89,93 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
         identifier: "completions.systemone",
         summary: "Evaluate a System One decision request (systemone-standard)",
         description:
-          "The systemone-standard door for decision-model JSON traffic (#1410): state + typed questions in, probabilities out, never text. Reproduces the standalone clef proxy's caller-visible contract exactly — the plain {error} envelope, the Clef model grammar, the {answers} success shape — so existing systemone clients (OpenChamber's Jev classifier client, clef callers) repoint with no contract change. Routed to the Cloudflare AI gateway Workers AI run endpoint for the Clef family through the fork's read-in-place credential resolution (caller Bearer, then env, then the Cloudflare config files). No session is created or stored; every attempt records a route_attempt row with session_id NULL like the other doors.",
+          "System One façade for the standard {model,state,questions} body. Decision model refs are accepted only when the exact opencode-route/decision* route exists in the loaded route registry; native refs are drawn from the current decision catalog and System One adapters; Clef refs keep the @cf/cloudflare/clef* grammar. Native and Clef requests forward only state and questions, preserving provider request/auth/error behavior and ignoring x-fields. Configured decision routes validate known x-fields before dispatch and ignore unknown x-fields. x-envelope: full echoes only recognized validated decision fields other than x-envelope and x-decision-id. Every successful response uses {model,answers,usage?}; decision identity is returned in x-opencode-decision-id, x-opencode-decision-leg, and x-opencode-decision-pool headers. Clef keeps its upstream request/auth/status/error behavior; its success body is normalized to the standard response. No session is created or stored by this façade.",
+        // Raw handling owns model-dependent validation. Document the wire contract without
+        // applying decision-only x-field validation to native or Clef requests.
+        transform: (operation) => ({
+          ...operation,
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["model", "state", "questions"],
+                  properties: {
+                    model: {
+                      type: "string",
+                      description: "A configured opencode-route/decision* ref, a registered native System One ref, or a Clef ref matching @cf/cloudflare/clef*.",
+                    },
+                    state: {},
+                    questions: { type: "object", additionalProperties: { type: "object" } },
+                    "x-effort": { type: "string", enum: ["low", "medium", "high"] },
+                    "x-lean-order": { type: "array", items: { type: "string" } },
+                    "x-tags": { type: "array", items: { type: "string" } },
+                    "x-clauses": { type: "array", items: {} },
+                    "x-session": { type: "string" },
+                    "x-decision-id": { type: "string" },
+                    "x-max-tries": { type: "integer", enum: [1, 2] },
+                    "x-default": {
+                      type: "object",
+                      additionalProperties: {
+                        oneOf: [
+                          {
+                            type: "object", required: ["type", "noul"],
+                            properties: { type: { const: "noul" }, noul: { type: "integer", enum: [0, 1] } },
+                            additionalProperties: false,
+                          },
+                          {
+                            type: "object", required: ["type", "choice"],
+                            properties: { type: { const: "choice" }, choice: { type: "string", minLength: 1 } },
+                            additionalProperties: false,
+                          },
+                          {
+                            type: "object", required: ["type", "score"],
+                            properties: { type: { const: "score" }, score: { type: "integer", minimum: 0 } },
+                            additionalProperties: false,
+                          },
+                        ],
+                      },
+                    },
+                    "x-envelope": { type: "string", enum: ["full"] },
+                  },
+                  additionalProperties: true,
+                },
+              },
+            },
+          },
+          responses: {
+            ...operation.responses,
+            "200": {
+              description: "Success",
+              headers: {
+                "x-opencode-decision-id": { description: "Generated decision identity, present for configured decision routes.", schema: { type: "string" } },
+                "x-opencode-decision-leg": { description: "Final provider leg selected for a configured decision route.", schema: { type: "string" } },
+                "x-opencode-decision-pool": { description: "Decision pool used for a configured decision route.", schema: { type: "string" } },
+              },
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object", required: ["model", "answers"],
+                    properties: {
+                      model: { type: "string" },
+                      answers: { type: "object", additionalProperties: true },
+                      usage: { type: "object", additionalProperties: true },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              },
+            },
+            "400": {
+              description: "InvalidRequestError",
+              content: { "application/json": { schema: {
+                type: "object", required: ["error"],
+                properties: { error: { type: "string" } }, additionalProperties: true,
+              } } },
+            },
+          },
+        }),
       }),
     ),
   )

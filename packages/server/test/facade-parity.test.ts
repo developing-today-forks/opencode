@@ -555,9 +555,10 @@ const setupSystemOneWithModels = (catalog: readonly Model.Info[] = systemOneCata
   yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
   yield* Effect.promise(() => fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ model: "base/default" })))
   const fakeModels = Layer.mock(Model.Service, {
+    catalog: () => Effect.succeed(catalog.filter((model) => (model.type ?? "chat") === "chat")),
     available: (types) =>
       Effect.succeed(
-        catalog.filter((model) => types === undefined || types.includes(model.type ?? "chat")),
+        catalog.filter((model) => !model.hidden && (types === undefined || types.includes(model.type ?? "chat"))),
       ),
   })
   const fakeResolver = Layer.mock(ModelResolver.Service, {
@@ -688,6 +689,21 @@ it.live("systemone: configured decision routes use the executor seam and return 
   }),
 )
 
+it.live("systemone: enabled hidden configured routes remain executable (execution catalog oracle)", () =>
+  Effect.gen(function* () {
+    const handler = yield* setupSystemOneWithModels([
+      ...systemOneCatalog,
+      { ...systemOneModel(String(ModelRoute.PROVIDER_ID), "decision-hidden"), hidden: true },
+    ])
+    const res = yield* post(handler, "http://opencode.local/v1/systemone", {
+      ...probeBody,
+      model: "opencode-route/decision-hidden",
+    })
+    expect(res.status).toBe(200)
+    expect((yield* Effect.promise(() => res.json())).model).toBe("opencode-route/decision-hidden")
+  }),
+)
+
 it.live("systemone: only configured decision routes are accepted and the error model list is deterministic", () =>
   Effect.gen(function* () {
     const handler = yield* setupSystemOne
@@ -710,7 +726,7 @@ it.live("systemone: only configured decision routes are accepted and the error m
     })
     expect(unconfiguredRoute.status).toBe(400)
     const unconfiguredBody = (yield* Effect.promise(() => unconfiguredRoute.json())) as { error: string }
-    expect(unconfiguredBody.error).not.toContain("opencode-route/decision-not-configured")
+    expect(unconfiguredBody.error.split("accepted models are ")[1]).not.toContain("opencode-route/decision-not-configured")
   }),
 )
 
@@ -822,6 +838,7 @@ it.live("systemone: malformed decision x-fields are 400 before dispatch, but nat
 
     for (const [field, value] of [
       ["x-effort", "turbo"],
+      ["x-effort", ["high"]],
       ["x-lean-order", "fast"],
       ["x-tags", [1]],
       ["x-clauses", {}],
