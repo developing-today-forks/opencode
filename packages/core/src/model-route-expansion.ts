@@ -624,6 +624,9 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
       tombstones.delete(member.member)
       putNative(member.member, member.native, operation.priority, operation.source)
     }
+    // Actions are applied by priority, but expose reference records in the order
+    // they were declared so consumers see a stable, user-authored candidate list.
+    referenceResults.sort((left, right) => references.indexOf(left.reference) - references.indexOf(right.reference))
     for (const operation of operations) {
       if ((operation.op === "set" || operation.op === "replace-effort" || operation.op === "remove") && !known.has(operation.member))
         addError(name, tier, operation.op + " names unknown member " + JSON.stringify(operation.member))
