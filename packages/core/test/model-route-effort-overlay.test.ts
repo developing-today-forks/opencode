@@ -26,6 +26,7 @@ type OverlayReferenceView = {
   readonly importedMembers: readonly string[]
 }
 type OverlayTierView = {
+  readonly origin: string
   readonly members: readonly OverlayMemberView[]
   readonly references: readonly OverlayReferenceView[]
 }
@@ -184,8 +185,8 @@ describe("D1 keyed effort overlays", () => {
         })
         .sort((left, right) => left.rank - right.rank)
         .map((item) => item.member)
-    expect(nodeOrder("low")).toEqual(resolved?.tiers.low.members.map((member) => member.member))
-    expect(nodeOrder("high")).toEqual(resolved?.tiers.high.members.map((member) => member.member))
+    expect(nodeOrder("low")).toEqual(resolved?.tiers.low.members.map((member) => member.member) ?? [])
+    expect(nodeOrder("high")).toEqual(resolved?.tiers.high.members.map((member) => member.member) ?? [])
     expect(new Set(expanded.leaves.map(key)).size).toBe(expanded.leaves.length)
   })
 

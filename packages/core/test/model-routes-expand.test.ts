@@ -1022,7 +1022,7 @@ describe("provider routes", () => {
       health: ModelRoute.policy(),
       nodes: expanded.nodes,
     }) as unknown as ModelRoute.Definition
-  const refs = (expanded: ReturnType<typeof expand>) =>
+  const refs = (expanded: Pick<ReturnType<typeof expand>, "leaves">) =>
     expanded.leaves.map((leaf) => `${leaf.ref.providerID}/${leaf.ref.id}`)
 
   test("a provider route target expands to a marked group of the members' leaves for the model, in member order", () => {

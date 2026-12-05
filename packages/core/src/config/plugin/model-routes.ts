@@ -1812,7 +1812,12 @@ function applyRouteEffortOverlays(
       invalid.add(id)
       diagnostics.push("pool " + id + " is skipped: " + message)
     }
-    const checkNative = (tier: string, member: string, target: ConfigModelRoutes.Target | undefined, native: EffortRung) => {
+    const checkNative = (
+      tier: string,
+      member: string,
+      target: ConfigModelRoutes.Target | undefined,
+      native: ModelRouteExpansion.EffortRung,
+    ) => {
       if (target === undefined || native === false || typeof native !== "string") return
       const ref = targetRef(targetSpec(target).model)
       const found = candidate(ref.providerID, ref.id)
@@ -1918,7 +1923,7 @@ function applyRouteEffortOverlays(
         }
       }
     }
-    const memberByTier = new Map<TierKey, Map<string, EffortRung>>()
+    const memberByTier = new Map<TierKey, Map<string, ModelRouteExpansion.EffortRung>>()
     for (const tier of canonical) memberByTier.set(tier, new Map(pool.tiers[tier].members.map((member) => [member.member, member.native])))
     const targets = order.map((member) => {
       const value = values.get(member)!

@@ -273,7 +273,7 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
     if (value === "first" || value === "last") return { kind: value } as const
     const match = /^(before|after):(.+)$/.exec(value)
     if (!match || match[2] === "") return undefined
-    return { kind: match[1] as "before" | "after", anchor: match[2] } as const
+    return { kind: match[1] as "before" | "after", anchor: match[2]! } as const
   }
   const insert = (
     order: readonly string[],
