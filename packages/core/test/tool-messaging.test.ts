@@ -39,6 +39,7 @@ import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
 import { Tool } from "@opencode/core/tool"
+import { McpxTool } from "@opencode/core/tool/plugin/mcpx"
 import { MessagingTools } from "@opencode/core/tool/plugin/messaging"
 import { Vcs } from "@opencode/core/vcs"
 import { WebSearch } from "@opencode/core/websearch"
@@ -150,18 +151,18 @@ const it = testEffect(
       Mcp.node.replace(emptyMcpLayer),
       Generate.node.replace(
         Layer.succeed(Generate.Service, Generate.Service.of({
-            text: () => Effect.succeed('["2", "1"]'),
-            complete: () => Effect.die("unused"),
-            stream: () => Stream.die("unused"),
-            image: () => Effect.die("unused"),
-            decisions: () => Effect.die("unused"),
-            video: {
-              start: () => Effect.die("unused"),
-              status: () => Effect.die("unused"),
-              result: () => Effect.die("unused"),
-              cancel: () => Effect.die("unused"),
-            },
-          })),
+          text: () => Effect.succeed('["2", "1"]'),
+          complete: () => Effect.die("unused"),
+          stream: () => Stream.die("unused"),
+          image: () => Effect.die("unused"),
+          decisions: () => Effect.die("unused"),
+          video: {
+            start: () => Effect.die("unused"),
+            status: () => Effect.die("unused"),
+            result: () => Effect.die("unused"),
+            cancel: () => Effect.die("unused"),
+          },
+        })),
       ),
     ],
   ).pipe(Layer.provideMerge(config)),
@@ -192,6 +193,42 @@ const setup = Effect.gen(function* () {
 })
 
 describe("MessagingTools", () => {
+  it.effect("uses discovered comms entry points to message between sessions", () =>
+    Effect.gen(function* () {
+      const { root, child, registry, run } = yield* setup
+      const plugins = yield* Plugin.Service
+      yield* McpxTool.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+      const discovery = yield* executeTool(registry, {
+        sessionID: child.id,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-discover-comms",
+          name: "mcpx_discover",
+          input: { namespace: "comms" },
+        },
+      })
+      expect(discovery.status).toBe("completed")
+      expect(discovery.output?.output).toContain("OpenCode's execute tool (Code Mode)")
+      expect(discovery.output?.output).toContain("mcpx_exec runs in the mcpx daemon or CLI")
+
+      const sent = yield* run(
+        child.id,
+        `return await tools.comms.msg({ to: "parent", text: "message via discovered comms", deliver: "none" })`,
+      )
+      expect(sent.value).toMatchObject({ topic: `${root.id}/bidi/${child.id}`, seq: 1 })
+
+      const unread = yield* run(root.id, `return await tools.comms.msg({ mode: "unread" })`)
+      expect(unread.value.messages).toEqual([
+        expect.objectContaining({
+          ref: `${root.id}/bidi/${child.id}#1`,
+          from: child.id,
+          text: "message via discovered comms",
+        }),
+      ])
+    }),
+  )
+
   it.effect("registers three Code Mode tools in the comms namespace", () =>
     Effect.gen(function* () {
       const { registry } = yield* setup
