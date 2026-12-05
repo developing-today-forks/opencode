@@ -5,7 +5,6 @@ import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
 import { expand } from "@opencode/core/config/plugin/model-routes"
 import { Model } from "@opencode/core/model"
 import { ModelRoute } from "@opencode/core/model-route"
-import { ModelRoute } from "@opencode/core/model-route"
 import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 
