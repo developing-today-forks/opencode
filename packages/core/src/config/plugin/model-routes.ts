@@ -1983,7 +1983,7 @@ const unsupportedEffortRungs = { low: false, medium: false, high: false } as con
 
 const effortVariantMap = (model: Model.Info, effort: ConfigModelRoutes.EffortRungs) =>
   Object.fromEntries(
-    Object.entries(effort).flatMap(([tier, native]) => {
+    Object.entries(effort).flatMap(([tier, native]): (readonly [string, Model.VariantID | false])[] => {
       if (native === false) return [[tier, false]]
       if (typeof native !== "string") return []
       return model.variants.some((item) => item.id === native)
