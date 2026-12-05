@@ -296,6 +296,19 @@ export const parseSystemOneRequest = (body: unknown): ParseSystemOneResult => {
   }
 }
 
+/**
+ * D5-S04 (#20094): the pure decision-envelope strip. Removing a decision
+ * `x-` envelope from a parsed System One request returns exactly the
+ * standard request: only top-level keys whose names start with `x-` are
+ * dropped; every non-x field and its nested values (including nested
+ * `x-*` data inside `state` or `questions`) are preserved untouched.
+ * The oracle is semantic equality after JSON parsing (the #9399
+ * parsed-object decision), never raw-byte preservation, and the strip
+ * is idempotent: strip(strip(body)) deep-equals strip(body).
+ */
+export const stripSystemOneEnvelope = (body: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(body).filter(([key]) => !key.startsWith("x-")))
+
 /** The door's plain `{error}` envelope (NOT the OpenAI error shape —
  * systemone callers read `error` as a string; preserving that is the
  * no-contract-change rule for this family). */
