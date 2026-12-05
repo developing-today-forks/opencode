@@ -31,6 +31,28 @@ export const NOTE_LINE = /^[^:\r\n]*[^\s:][^:\r\n]*:[^\r\n]*\S[^\r\n]*$/
  * sits that level out. */
 const VariantChoice = Schema.Union([Schema.String, Schema.Literal(false)])
 
+/** The only canonical effort tiers in D1. Provider variants remain provider-specific data. */
+export const EffortTier = Schema.Literals(["low", "medium", "high"])
+export type EffortTier = typeof EffortTier.Type
+
+/** A provider/model's exact native rung, an explicitly unsupported rung, or a supported rung that omits the
+ * provider's effort parameter. Omission is not the same as unsupported: the provider default is a valid mapping. */
+const EffortRung = Schema.Union([
+  Schema.String,
+  Schema.Literal(false),
+  Schema.Struct({ omitted: Schema.Literal(true) }),
+])
+export const EffortRungs = Schema.Struct({
+  low: EffortRung,
+  medium: EffortRung,
+  high: EffortRung,
+}).annotate({
+  identifier: "Config.ModelRoute.EffortRungs",
+  description:
+    'Exact native provider variants for canonical low, medium, and high tiers. Use false for an unsupported tier and { "omitted": true } when the provider has no effort parameter.',
+})
+export type EffortRungs = typeof EffortRungs.Type
+
 /** A reference to a named window in experimental.routes.windows: the name alone, or
  * `{ "name": ..., "invert": true }` for eligibility only while the window is NOT active.
  * Shared by model-route targets and provider-route members so a window gate means the
@@ -68,6 +90,10 @@ const TargetObject = Schema.Struct({
         'Remaps a route-level variant to this target\'s variant, e.g. { "low": "high" } runs this target at high when the route is selected at low. false makes the target sit that level out, e.g. { "max": false }: it is never used at that level, not even as a last resort. Overrides the route\'s variantRules level by level. On a nested route only false applies, and the whole route sits that level out; a string remap, defaultVariant and until are ignored there, with a config warning.',
     })
     .pipe(optional),
+  effort: EffortRungs.annotate({
+    description:
+      "Opt-in D1 rung map for this exact provider/model target. Each canonical tier names its exact native variant; false skips this member for that tier; { omitted: true } runs with the provider's default. This is separate from the legacy free-form variants map.",
+  }).pipe(optional),
   until: PositiveInt.annotate({
     description:
       "Epoch milliseconds after which this target leaves the route. Used for time-limited pool membership; takes effect when the configuration reloads. A nested route ignores it.",
@@ -276,8 +302,7 @@ const DateEntry = Schema.String.check(
     const end = match[2]
     if (!isRealDate(start) || (end !== undefined && !isRealDate(end)))
       return `invalid window date entry "${value}": not a real calendar date`
-    if (end !== undefined && end < start)
-      return `invalid window date entry "${value}": range end is before its start`
+    if (end !== undefined && end < start) return `invalid window date entry "${value}": range end is before its start`
     return undefined
   }),
 )
@@ -348,8 +373,12 @@ class WindowClass extends Schema.Class<WindowClass>("Config.ModelRoute.Window")(
         "Names of windows defined in experimental.routes.windows; while any named window is active, this window is not. A named window that is only a list of dates is a reusable holiday calendar shared by many windows. An unknown name or a reference cycle drops this window rather than applying it without its exclusion. An empty list is invalid.",
     })
     .pipe(optional),
-  start: timeOfDay('Local start of the daily window as "HH:mm". Unset means from the start of the day. A start later than the end runs past midnight into the following morning.').pipe(optional),
-  end: timeOfDay('Local end of the daily window as "HH:mm", exclusive. Unset means to the end of the day.').pipe(optional),
+  start: timeOfDay(
+    'Local start of the daily window as "HH:mm". Unset means from the start of the day. A start later than the end runs past midnight into the following morning.',
+  ).pipe(optional),
+  end: timeOfDay('Local end of the daily window as "HH:mm", exclusive. Unset means to the end of the day.').pipe(
+    optional,
+  ),
   timezone: timezone('IANA timezone such as "America/Chicago". Unset means the host\'s local timezone.').pipe(optional),
   from: Schema.Finite.annotate({
     description: "Epoch milliseconds before which the window never applies.",
@@ -363,8 +392,7 @@ export const Window = WindowClass.check(
   routeFilter("window", (window: WindowClass) => {
     // An empty list is unreadable to the runtime parser, which drops the window (#1681
     // for the date lists, #2041 for the day and exclusion lists).
-    if (window.daysOfWeek !== undefined && window.daysOfWeek.length === 0)
-      return "window daysOfWeek must not be empty"
+    if (window.daysOfWeek !== undefined && window.daysOfWeek.length === 0) return "window daysOfWeek must not be empty"
     if (window.daysOfMonth !== undefined && window.daysOfMonth.length === 0)
       return "window daysOfMonth must not be empty"
     if (window.dates !== undefined && window.dates.length === 0) return "window dates must not be empty"
@@ -374,11 +402,7 @@ export const Window = WindowClass.check(
       return "window excludeWindows must not be empty"
     // Equal start/end after normalization (seconds round down, "9:30" is "09:30") is an
     // empty daily range the runtime parser drops; an all-day window omits both fields.
-    if (
-      window.start !== undefined &&
-      window.end !== undefined &&
-      timeMinutes(window.start) === timeMinutes(window.end)
-    )
+    if (window.start !== undefined && window.end !== undefined && timeMinutes(window.start) === timeMinutes(window.end))
       return "window start and end must differ"
     return window.from === undefined || window.until === undefined || window.from < window.until
       ? undefined
@@ -490,11 +514,11 @@ export class Route extends Schema.Class<Route>("Config.ModelRoute.Route")({
   }).pipe(optional),
   class: Schema.String.annotate({
     description:
-      "The route's cost/capability class, e.g. \"frontier\" or \"frontier-acp\". When a session's whole route is walled, failover may substitute another route of the SAME class, ordered by the doors' measured record; it never substitutes across classes, so a session never lands on a more expensive or differently-capable route by failing over. A route with no class neither substitutes nor is substituted into. ACP routes are their own class: name them separately (e.g. \"frontier-acp\") so ACP traffic only ever substitutes within ACP. Class names match in any case.",
+      'The route\'s cost/capability class, e.g. "frontier" or "frontier-acp". When a session\'s whole route is walled, failover may substitute another route of the SAME class, ordered by the doors\' measured record; it never substitutes across classes, so a session never lands on a more expensive or differently-capable route by failing over. A route with no class neither substitutes nor is substituted into. ACP routes are their own class: name them separately (e.g. "frontier-acp") so ACP traffic only ever substitutes within ACP. Class names match in any case.',
   }).pipe(optional),
   purpose: Schema.String.annotate({
     description:
-      "The pool's declared purpose, e.g. \"chat\", \"decision\", \"embed\", \"transcribe\", \"speak\" or \"guard\". Absent means the pool is unrestricted here; external readers (such as the route proxy in developing-today/code, code#13675) use it to seat only models designated for that purpose. Kept as a plain string so new purposes never fail decode.",
+      'The pool\'s declared purpose, e.g. "chat", "decision", "embed", "transcribe", "speak" or "guard". Absent means the pool is unrestricted here; external readers (such as the route proxy in developing-today/code, code#13675) use it to seat only models designated for that purpose. Kept as a plain string so new purposes never fail decode.',
   }).pipe(optional),
   // The descriptions of the keys below sit inside optional(...): annotated outside it, a description never
   // reaches the generated JSON schema, so editors could not show it.
@@ -581,10 +605,12 @@ export class Route extends Schema.Class<Route>("Config.ModelRoute.Route")({
         'Relative weights keyed by target model reference. They rank targets in every selection mode, failover included: ordered tries the heaviest first, round-robin rotates in proportion, and weighted draws in proportion, so { "openai/gpt-6-luna": 3, "github-copilot/gpt-6-luna": 1 } sends about 3/4 of new weighted sessions to the first target. Targets without a weight count as 1, and a fixed route ignores weights. A nested route is keyed as "opencode-route/<id>", in any case, and is chosen as one unit by this route; it then picks among its own members using its own selection and weights.',
     })
     .pipe(optional),
-  schedules: Schema.Array(Schedule).annotate({
-    description:
-      "Time-bound weight changes for this route's targets, e.g. peak hours that make a provider lighter. Weights order every selection mode: inside an active window the targets are ranked by effective weight, and equal weights keep their configured order.",
-  }).pipe(optional),
+  schedules: Schema.Array(Schedule)
+    .annotate({
+      description:
+        "Time-bound weight changes for this route's targets, e.g. peak hours that make a provider lighter. Weights order every selection mode: inside an active window the targets are ranked by effective weight, and equal weights keep their configured order.",
+    })
+    .pipe(optional),
   limit: Schema.Struct({
     context: PositiveInt.annotate({
       description:
@@ -636,7 +662,8 @@ export class Log extends Schema.Class<Log>("Config.ModelRoute.Log")({
  * authentication benches are not bounded by it. */
 export class Bench extends Schema.Class<Bench>("Config.ModelRoute.Settings.Bench")({
   maxCooldownMs: LongDurationMs.annotate({
-    description: "The longest bench any failure can impose, however far the ladder escalates. Defaults to 86400000 (24h).",
+    description:
+      "The longest bench any failure can impose, however far the ladder escalates. Defaults to 86400000 (24h).",
   }).pipe(optional),
   multiplier: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))
     .annotate({
@@ -753,7 +780,8 @@ export class Network extends Schema.Class<Network>("Config.ModelRoute.Settings.N
     })
     .pipe(optional),
   providerModels: PositiveInt.annotate({
-    description: "Models of one provider cooling at once that demote the provider itself to last resort. Defaults to 2.",
+    description:
+      "Models of one provider cooling at once that demote the provider itself to last resort. Defaults to 2.",
   }).pipe(optional),
 }) {}
 
@@ -791,9 +819,7 @@ export class Overrides extends Schema.Class<Overrides>("Config.ModelRoute.Settin
 export class Settings extends Schema.Class<Settings>("Config.ModelRoute.Settings")({
   bench: Bench.annotate({ description: "The bench ladder for failed or degraded targets." }).pipe(optional),
   demotion: Demotion.annotate({ description: "Quota-error demotion." }).pipe(optional),
-  quotaGate: QuotaGate.annotate({ description: "How long quota exhaustion readings hold targets out." }).pipe(
-    optional,
-  ),
+  quotaGate: QuotaGate.annotate({ description: "How long quota exhaustion readings hold targets out." }).pipe(optional),
   escalation: Escalation.annotate({ description: "Racing the next target after give-ups." }).pipe(optional),
   network: Network.annotate({ description: "Telling a provider-wide fault from a local network fault." }).pipe(
     optional,
@@ -818,11 +844,14 @@ export type Info = typeof Info.Type
  * capabilities never fail decode. */
 export class ModelDesignation extends Schema.Class<ModelDesignation>("Config.ModelRoute.ModelDesignation")({
   purposes: Schema.Array(Schema.String).annotate({
-    description: "Purposes this model may serve, e.g. chat, decision, embed, rerank, recommend, transcribe, speak, guard.",
+    description:
+      "Purposes this model may serve, e.g. chat, decision, embed, rerank, recommend, transcribe, speak, guard.",
   }),
-  capabilities: Schema.Array(Schema.String).annotate({
-    description: "Capabilities this model has, e.g. visual, pdf, audio-in, audio-bidir, tts, stt.",
-  }).pipe(optional),
+  capabilities: Schema.Array(Schema.String)
+    .annotate({
+      description: "Capabilities this model has, e.g. visual, pdf, audio-in, audio-bidir, tts, stt.",
+    })
+    .pipe(optional),
   source: Schema.String.annotate({
     description: "Where the classification was verified, so a stale entry is traceable.",
   }).pipe(optional),
