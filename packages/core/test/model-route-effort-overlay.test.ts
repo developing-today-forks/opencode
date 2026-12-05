@@ -39,6 +39,9 @@ type OverlayRoute = {
     readonly ref: { readonly providerID: string; readonly id: string }
     readonly effort?: Readonly<Record<Tier, Rung>>
   }[]
+  readonly nodes: readonly {
+    readonly children: readonly { readonly leaf?: number; readonly effortOrder?: Partial<Record<Tier, number>> }[]
+  }[]
 }
 
 const tiers = ["low", "medium", "high"] as const
@@ -149,7 +152,57 @@ describe("D1 keyed effort overlays", () => {
     expect(resolved?.tiers.low.members.map((member) => member.member)).toEqual(["openai/b", "openai/a"])
     expect(resolved?.tiers.low.members.map((member) => member.native)).toEqual(["medium", "low"])
     expect(resolved?.tiers.high.members.map((member) => member.member)).toEqual(["openai/d", "openai/a", "openai/b", "openai/c"])
+    const nodeOrder = (tier: Tier) =>
+      expanded.nodes[0]?.children
+        .flatMap((child) => {
+          const rank = child.effortOrder?.[tier]
+          const leaf = child.leaf === undefined ? undefined : expanded.leaves[child.leaf]
+          return rank === undefined || leaf === undefined ? [] : [{ rank, member: key(leaf) }]
+        })
+        .sort((left, right) => left.rank - right.rank)
+        .map((item) => item.member)
+    expect(nodeOrder("low")).toEqual(resolved?.tiers.low.members.map((member) => member.member))
+    expect(nodeOrder("high")).toEqual(resolved?.tiers.high.members.map((member) => member.member))
     expect(new Set(expanded.leaves.map(key)).size).toBe(expanded.leaves.length)
+  })
+
+  test("per-tier stable order reaches the runtime route children", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a"), target("b")], {
+            low: {
+              operations: [
+                {
+                  op: "replace",
+                  members: [
+                    { member: "openai/b", model: model("b"), native: "medium" },
+                    { member: "openai/a", model: model("a"), native: "medium" },
+                  ],
+                  priority: 100,
+                  source: "low-order",
+                },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a", "b"],
+    )
+    const order = (tier: Tier) =>
+      expanded.nodes[0]?.children
+        .flatMap((child) => {
+          const rank = child.effortOrder?.[tier]
+          const leaf = child.leaf === undefined ? undefined : expanded.leaves[child.leaf]
+          return rank === undefined || leaf === undefined ? [] : [{ rank, member: key(leaf) }]
+        })
+        .sort((left, right) => left.rank - right.rank)
+        .map((item) => item.member)
+
+    expect(order("low")).toEqual(["openai/b", "openai/a"])
+    expect(order("medium")).toEqual(["openai/a", "openai/b"])
   })
 
   test("lower numeric priority wins regardless of config order", () => {
