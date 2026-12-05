@@ -3391,11 +3391,14 @@ describe("ModelResolver routes", () => {
     return withResolver([a], (resolver) =>
       Effect.gen(function* () {
         const error = yield* resolver.resolveModel(route, VariantID.make("low")).pipe(Effect.flip)
-        expect(error).toMatchObject({
-          _tag: "SessionRunnerModel.UnsupportedTierError",
-          reason: "conflicting-path-mappings",
-          skipped: [{ door: Provider.ID.make("pa"), model: ID.make("luna") }],
-        })
+        expect(error.reason).toBe("conflicting-path-mappings")
+        expect(error.skipped).toEqual([
+          {
+            door: Provider.ID.make("pa"),
+            model: ID.make("luna"),
+            reason: "conflicting effective D1 mappings across nested paths",
+          },
+        ])
       }),
     )
   })
