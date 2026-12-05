@@ -28,6 +28,10 @@ import { RouteUsageTool } from "../../tool/plugin/route-usage.js"
 import { ownValue } from "../../util/record.js"
 import { strictest } from "../../model-tier-limits.js"
 
+/** Catalog zeroes and negative values mean unknown; route config caps are positive by schema. */
+const knownModelLimit = (value: number | undefined) =>
+  value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
+
 type SourceModel = {
   readonly ref: Model.Ref
   readonly model: Model.Info
@@ -433,9 +437,9 @@ function routeModel(
           if (target.effort === undefined || target.effort[tier] === false) return undefined
           return strictest(
             {
-              input: target.model.limit.input,
-              output: target.model.limit.output,
-              total: target.model.limit.context,
+              input: knownModelLimit(target.model.limit.input),
+              output: knownModelLimit(target.model.limit.output),
+              total: knownModelLimit(target.model.limit.context),
             },
             { input: target.contextLimit, total: target.contextLimit },
             { input: route.limit?.context, total: route.limit?.context },
@@ -2254,9 +2258,9 @@ export function retargetDefinition(
           if (target.effort === undefined || target.effort[tier] === false) return undefined
           return strictest(
             {
-              input: target.model.limit.input,
-              output: target.model.limit.output,
-              total: target.model.limit.context,
+              input: knownModelLimit(target.model.limit.input),
+              output: knownModelLimit(target.model.limit.output),
+              total: knownModelLimit(target.model.limit.context),
             },
             { input: target.contextLimit, total: target.contextLimit },
             { input: current.limit?.context, total: current.limit?.context },

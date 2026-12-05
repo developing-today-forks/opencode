@@ -38,6 +38,12 @@ describe("D1 member and tier token limits", () => {
     )
   })
 
+  test("rejects non-positive caps and inconsistent cache bounds", () => {
+    expect(() => strictest({ input: 0 })).toThrow("input limit must be a positive integer or null")
+    expect(() => strictest({ output: -1 })).toThrow("output limit must be a positive integer or null")
+    expect(() => strictest({ input: 100, cache: 101 })).toThrow("cache limit cannot exceed input limit")
+  })
+
   test("unknown request sizes do not gate, while a known total over cap does", () => {
     const limits = strictest({ input: 100, output: 64, total: 120 })
     expect(exceeded({ total: undefined }, limits)).toEqual([])
