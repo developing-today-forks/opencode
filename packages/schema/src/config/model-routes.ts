@@ -53,6 +53,167 @@ export const EffortRungs = Schema.Struct({
 })
 export type EffortRungs = typeof EffortRungs.Type
 
+const EffortMemberKey = Schema.String.check(
+  routeFilter("effort-member-key", (value: string) =>
+    value.trim() === value && /^[^/\s#]+\/[^\s#]+$/.test(value)
+      ? undefined
+      : `invalid effort member key ${JSON.stringify(value)}: expected provider/model`,
+  ),
+)
+
+/** Stable insertion points use member identities rather than list indexes. */
+export const EffortOverlayPosition = Schema.String.check(
+  routeFilter("effort-overlay-position", (value: string) =>
+    value === "first" || value === "last" || /^(before|after):[^\s/#]+\/[^\s#]+$/.test(value)
+      ? undefined
+      : `invalid effort overlay position ${JSON.stringify(value)}: expected first, last, before:<provider/model>, or after:<provider/model>`,
+  ),
+)
+export type EffortOverlayPosition = typeof EffortOverlayPosition.Type
+
+const EffortOverlaySource = Schema.String.check(
+  routeFilter("effort-overlay-source", (value: string) =>
+    value.trim().length > 0 ? undefined : "effort overlay source must not be empty",
+  ),
+)
+
+/** A concrete member entry used by add and replace operations. */
+export const EffortOverlayMember = Schema.Struct({
+  member: EffortMemberKey,
+  model: ConfigModel.Selection,
+  native: EffortRung,
+})
+export type EffortOverlayMember = typeof EffortOverlayMember.Type
+
+const EffortOverlayPriority = PositiveInt.annotate({
+  description: "Lower numbers have higher precedence; equal-priority conflicts are rejected.",
+})
+
+/** A keyed operation over the medium member set for one canonical tier. */
+export const EffortOverlayOperation = Schema.Union([
+  Schema.Struct({
+    op: Schema.Literal("set"),
+    member: EffortMemberKey,
+    native: EffortRung,
+    priority: EffortOverlayPriority,
+    source: EffortOverlaySource,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("add"),
+    member: EffortMemberKey,
+    model: ConfigModel.Selection,
+    native: EffortRung,
+    position: EffortOverlayPosition,
+    priority: EffortOverlayPriority,
+    source: EffortOverlaySource,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("remove"),
+    member: EffortMemberKey,
+    priority: EffortOverlayPriority,
+    source: EffortOverlaySource,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("replace"),
+    members: Schema.Array(EffortOverlayMember),
+    priority: EffortOverlayPriority,
+    source: EffortOverlaySource,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("replace-effort"),
+    member: EffortMemberKey,
+    native: EffortRung,
+    priority: EffortOverlayPriority,
+    source: EffortOverlaySource,
+  }),
+]).annotate({
+  identifier: "Config.ModelRoute.EffortOverlayOperation",
+  description: "Stable-key operations that change one low/high tier over the behavior-preserving medium baseline.",
+})
+export type EffortOverlayOperation = typeof EffortOverlayOperation.Type
+
+const EffortComparisonAxis = Schema.Literals(["quality", "cost", "speed"])
+const EvidenceDate = Schema.String.check(
+  routeFilter("effort-evidence-date", (value: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value))
+      return `invalid effort evidence date ${JSON.stringify(value)}: expected YYYY-MM-DD`
+    const timestamp = Date.parse(`${value}T00:00:00Z`)
+    return !Number.isNaN(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === value
+      ? undefined
+      : `invalid effort evidence date ${JSON.stringify(value)}: expected a real YYYY-MM-DD date`
+  }),
+)
+
+/** Explicit evidence attached to a cross-pool tier candidate. Proposed references are metadata only. */
+export const EffortTierReference = Schema.Struct({
+  sourcePool: Schema.String.check(
+    routeFilter("effort-source-pool", (value: string) =>
+      value.trim().length > 0 ? undefined : "effort reference source pool must not be empty",
+    ),
+  ),
+  sourceTier: EffortTier,
+  position: EffortOverlayPosition,
+  priority: EffortOverlayPriority,
+  source: EffortOverlaySource,
+  provenance: Schema.String.check(
+    routeFilter("effort-reference-provenance", (value: string) =>
+      value.trim().length > 0 ? undefined : "effort reference provenance must not be empty",
+    ),
+  ),
+  evidenceDate: EvidenceDate,
+  supportedAxes: Schema.Array(EffortComparisonAxis).check(
+    routeFilter("effort-reference-axes", (value: readonly string[]) =>
+      new Set(value).size === value.length ? undefined : "effort reference axes must be unique",
+    ),
+  ),
+  qualityBand: Schema.Struct({
+    status: Schema.Literals(["proposed", "measured"]),
+    value: Schema.String.check(
+      routeFilter("effort-quality-band", (value: string) =>
+        value.trim().length > 0 ? undefined : "effort quality band must not be empty",
+      ),
+    ),
+  }),
+  sourceMeasurements: Schema.Record(Schema.String, Schema.Finite).pipe(optional),
+  sampleCount: PositiveInt.pipe(optional),
+}).check(
+  routeFilter("effort-tier-reference", (reference) => {
+    if (reference.qualityBand.status !== "measured") return undefined
+    if (reference.supportedAxes.length === 0) return "a measured effort reference must name at least one supported axis"
+    if (reference.sourceMeasurements === undefined || Object.keys(reference.sourceMeasurements).length === 0)
+      return "a measured effort reference must include source measurements"
+    const supportedAxes: readonly string[] = reference.supportedAxes
+    if (Object.keys(reference.sourceMeasurements).some((axis) => !supportedAxes.includes(axis)))
+      return "effort reference measurements must use supported comparison axes"
+    return undefined
+  }),
+).annotate({
+  identifier: "Config.ModelRoute.EffortTierReference",
+  description: "A provenance-bearing candidate to a source pool/tier; only measured, evidence-bearing references import members.",
+})
+export type EffortTierReference = typeof EffortTierReference.Type
+
+/** Pool-level low/high overlays. An absent tier inherits medium membership and rung mappings. */
+export const EffortTierOverlay = Schema.Struct({
+  operations: Schema.Array(EffortOverlayOperation).pipe(optional),
+  references: Schema.Array(EffortTierReference).pipe(optional),
+}).annotate({
+  identifier: "Config.ModelRoute.EffortTierOverlay",
+})
+export type EffortTierOverlay = typeof EffortTierOverlay.Type
+
+export const EffortOverlay = Schema.Struct({
+  default: Schema.Literal("medium"),
+  tiers: Schema.Struct({
+    low: EffortTierOverlay.pipe(optional),
+    high: EffortTierOverlay.pipe(optional),
+  }).pipe(optional),
+}).annotate({
+  identifier: "Config.ModelRoute.EffortOverlay",
+  description: "Canonical pool tiers with medium as the behavior-preserving default and keyed low/high overlays.",
+})
+export type EffortOverlay = typeof EffortOverlay.Type
+
 /** A reference to a named window in experimental.routes.windows: the name alone, or
  * `{ "name": ..., "invert": true }` for eligibility only while the window is NOT active.
  * Shared by model-route targets and provider-route members so a window gate means the
@@ -552,6 +713,10 @@ export class Route extends Schema.Class<Route>("Config.ModelRoute.Route")({
   match: Schema.String.annotate({
     description:
       "One expression whose models join the route: patterns and route names joined by and, or, not and parentheses, e.g. \"(*luna* or *haiku*) and not *-mini\". Quote a term that has spaces or parentheses, such as 're:gpt-(5|6)$'. There is no xor.",
+  }).pipe(optional),
+  effort: EffortOverlay.annotate({
+    description:
+      'Canonical pool effort tiers. Low/high are keyed overlays over the medium membership and native rung map; absent tiers inherit medium.',
   }).pipe(optional),
   levels: Schema.Array(Schema.String)
     .annotate({

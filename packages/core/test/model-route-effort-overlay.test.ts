@@ -1,0 +1,518 @@
+import { describe, expect, test } from "bun:test"
+import { Schema } from "effect"
+import FastCheck from "fast-check"
+import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
+import { expand } from "@opencode/core/config/plugin/model-routes"
+import { Model } from "@opencode/core/model"
+import { ModelRoute } from "@opencode/core/model-route"
+import { Provider } from "@opencode/core/provider"
+import { Variant } from "@opencode/core/variant"
+
+type Rung = string | false | { readonly omitted: true }
+type Tier = "low" | "medium" | "high"
+type OverlayMemberView = { readonly member: string; readonly native: Rung }
+type OverlayReferenceView = {
+  readonly reference: {
+    readonly sourcePool: string
+    readonly sourceTier: Tier
+    readonly provenance: string
+    readonly evidenceDate: string
+    readonly supportedAxes: readonly string[]
+    readonly qualityBand: { readonly status: "proposed" | "measured"; readonly value: string }
+    readonly sourceMeasurements?: Readonly<Record<string, number>>
+    readonly sampleCount?: number
+  }
+  readonly outcome: "proposed" | "imported" | "cycle-skipped" | "invalid"
+  readonly importedMembers: readonly string[]
+}
+type OverlayTierView = {
+  readonly origin: string
+  readonly members: readonly OverlayMemberView[]
+  readonly references: readonly OverlayReferenceView[]
+}
+type OverlayResultView = {
+  readonly pools: ReadonlyMap<string, { readonly tiers: Readonly<Record<Tier, OverlayTierView>> }>
+  readonly cycleSkipped: readonly { readonly path: readonly string[] }[]
+}
+
+type OverlayRoute = {
+  readonly effortOverlays?: OverlayResultView
+  readonly diagnostics: readonly string[]
+  readonly leaves: readonly {
+    readonly ref: { readonly providerID: string; readonly id: string }
+    readonly effort?: Readonly<Record<Tier, Rung>>
+  }[]
+  readonly nodes: readonly {
+    readonly children: readonly { readonly leaf?: number; readonly effortOrder?: Partial<Record<Tier, number>> }[]
+  }[]
+}
+
+const tiers = ["low", "medium", "high"] as const
+const rungs = (low: Rung = "low", medium: Rung = "medium", high: Rung = "xhigh") => ({ low, medium, high })
+const model = (id: string) => ({ providerID: "openai", model: id })
+const target = (id: string, effort: ReturnType<typeof rungs> = rungs()) => ({ model: model(id), effort })
+const pool = (
+  targets: readonly ReturnType<typeof target>[],
+  overlays: unknown = {},
+  levels: readonly string[] = tiers,
+) =>
+  ({
+    levels,
+    targets,
+    effort: { default: "medium", tiers: overlays },
+  }) as unknown as ConfigModelRoutes.Route
+const expandPools = (id: string, routes: ReadonlyMap<string, ConfigModelRoutes.Route>, names: readonly string[]) => {
+  const providerID = Provider.ID.make("openai")
+  const models = new Map<string, Model.Info>(
+    names.map((name) => {
+      const base = Model.Info.default(providerID, Model.ID.make(name))
+      return [
+        name,
+        {
+          ...base,
+          variants: Variant.resolve({ ...base, package: "@opencode/ai/providers/openai" }).map((item) => ({
+            id: item.id,
+          })),
+        },
+      ]
+    }),
+  )
+  return expand(id, routes, new Map([[providerID, models]])) as unknown as OverlayRoute
+}
+const key = (leaf: OverlayRoute["leaves"][number]) => `${leaf.ref.providerID}/${leaf.ref.id}`
+const overlayView = (expanded: OverlayRoute) => expanded.effortOverlays
+const measuredReference = (sourcePool: string, sourceTier: Tier, position = "last") => ({
+  sourcePool,
+  sourceTier,
+  position,
+  priority: 200,
+  source: "d4-trial-7",
+  provenance: "measured",
+  evidenceDate: "2026-12-05",
+  supportedAxes: ["quality", "cost"],
+  qualityBand: { status: "measured", value: "within-1-percent" },
+  sourceMeasurements: { quality: 0.94, cost: 0.021 },
+  sampleCount: 120,
+})
+
+describe("D1 keyed effort overlays", () => {
+  test("the route schema decodes keyed overlays and evidence-bearing references", () => {
+    const decoded = Schema.decodeUnknownSync(ConfigModelRoutes.Route)({
+      levels: ["low", "medium", "high"],
+      targets: [{ model: "openai/a", effort: rungs("low", "medium", "xhigh") }],
+      effort: {
+        default: "medium",
+        tiers: {
+          low: {
+            operations: [
+              { op: "replace-effort", member: "openai/a", native: "low", priority: 100, source: "D4-trial" },
+            ],
+            references: [measuredReference("workhorse", "high")],
+          },
+        },
+      },
+    })
+    expect(decoded.effort).toMatchObject({ default: "medium", tiers: { low: { operations: [{ op: "replace-effort" }] } } })
+  })
+
+  test("an empty pool overlay inherits the medium member set and exact medium rung mapping", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([["workhorse", pool([target("fixture-model")])]]),
+      ["fixture-model"],
+    )
+
+    expect(expanded.leaves).toHaveLength(1)
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "medium", medium: "medium", high: "medium" })
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.low.origin).toBe("inherited-medium")
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.high.origin).toBe("inherited-medium")
+  })
+
+  test("keyed add, remove, replace, set and replace-effort preserve stable per-tier ordering", () => {
+    const route = pool([target("a"), target("b"), target("c")], {
+      low: {
+        operations: [
+          {
+            op: "replace",
+            members: [
+              { member: "openai/b", model: model("b"), native: "medium" },
+              { member: "openai/a", model: model("a"), native: "xhigh" },
+            ],
+            priority: 400,
+            source: "weak-complete-list",
+          },
+          {
+            op: "add",
+            member: "openai/d",
+            model: model("d"),
+            native: "low",
+            position: "after:openai/a",
+            priority: 300,
+            source: "weak-add",
+          },
+          { op: "set", member: "openai/a", native: "xhigh", priority: 200, source: "measured-set" },
+          { op: "remove", member: "openai/d", priority: 100, source: "high-priority-tombstone" },
+          { op: "replace-effort", member: "openai/a", native: "low", priority: 100, source: "override-rung" },
+        ],
+      },
+      high: {
+        operations: [
+          {
+            op: "add",
+            member: "openai/d",
+            model: model("d"),
+            native: "high",
+            position: "first",
+            priority: 100,
+            source: "high-first-member",
+          },
+        ],
+      },
+    })
+    const expanded = expandPools("workhorse", new Map([["workhorse", route]]), ["a", "b", "c", "d"])
+    const view = overlayView(expanded)
+    const resolved = view?.pools.get("workhorse")
+
+    expect(resolved?.tiers.low.members.map((member) => member.member)).toEqual(["openai/b", "openai/a"])
+    expect(resolved?.tiers.low.members.map((member) => member.native)).toEqual(["medium", "low"])
+    expect(resolved?.tiers.high.members.map((member) => member.member)).toEqual(["openai/d", "openai/a", "openai/b", "openai/c"])
+    const nodeOrder = (tier: Tier) =>
+      expanded.nodes[0]?.children
+        .flatMap((child) => {
+          const rank = child.effortOrder?.[tier]
+          const leaf = child.leaf === undefined ? undefined : expanded.leaves[child.leaf]
+          return rank === undefined || leaf === undefined ? [] : [{ rank, member: key(leaf) }]
+        })
+        .sort((left, right) => left.rank - right.rank)
+        .map((item) => item.member)
+    expect(nodeOrder("low")).toEqual(resolved?.tiers.low.members.map((member) => member.member) ?? [])
+    expect(nodeOrder("high")).toEqual(resolved?.tiers.high.members.map((member) => member.member) ?? [])
+    expect(new Set(expanded.leaves.map(key)).size).toBe(expanded.leaves.length)
+  })
+
+  test("per-tier stable order reaches the runtime route children", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a"), target("b")], {
+            low: {
+              operations: [
+                {
+                  op: "replace",
+                  members: [
+                    { member: "openai/b", model: model("b"), native: "medium" },
+                    { member: "openai/a", model: model("a"), native: "medium" },
+                  ],
+                  priority: 100,
+                  source: "low-order",
+                },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a", "b"],
+    )
+    const order = (tier: Tier) =>
+      expanded.nodes[0]?.children
+        .flatMap((child) => {
+          const rank = child.effortOrder?.[tier]
+          const leaf = child.leaf === undefined ? undefined : expanded.leaves[child.leaf]
+          return rank === undefined || leaf === undefined ? [] : [{ rank, member: key(leaf) }]
+        })
+        .sort((left, right) => left.rank - right.rank)
+        .map((item) => item.member)
+
+    expect(order("low")).toEqual(["openai/b", "openai/a"])
+    expect(order("medium")).toEqual(["openai/a", "openai/b"])
+  })
+
+  test("dispatch selection follows the requested tier's stable order", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a"), target("b")], {
+            low: {
+              operations: [
+                {
+                  op: "replace",
+                  members: [
+                    { member: "openai/b", model: model("b"), native: "medium" },
+                    { member: "openai/a", model: model("a"), native: "medium" },
+                  ],
+                  priority: 100,
+                  source: "low-order",
+                },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a", "b"],
+    )
+    const definition = {
+      id: "workhorse",
+      targets: expanded.leaves.map((leaf) => leaf.ref),
+      targetVariants: [],
+      health: ModelRoute.policy(),
+      nodes: expanded.nodes,
+    } as unknown as ModelRoute.Definition
+    const selectedOrder = (variant: Tier) => {
+      const supported = new Set(
+        overlayView(expanded)?.pools.get("workhorse")?.tiers[variant].members
+          .filter((member) => member.native !== false)
+          .map((member) => member.member) ?? [],
+      )
+      const ready = new Set(
+        definition.targets.flatMap((target, index) =>
+          supported.has(`${target.providerID}/${target.id}`) ? [index] : [],
+        ),
+      )
+      const tried = new Set<number>()
+      const selected: string[] = []
+      while (tried.size < ready.size) {
+        const next = ModelRoute.nextTarget(definition, ready, tried, undefined, false, variant)
+        if (next === undefined) break
+        selected.push(key(expanded.leaves[next]!))
+        tried.add(next)
+      }
+      return selected
+    }
+
+    expect(selectedOrder("low")).toEqual(["openai/b", "openai/a"])
+    expect(selectedOrder("medium")).toEqual(["openai/a", "openai/b"])
+  })
+
+  test("lower numeric priority wins regardless of config order", () => {
+    FastCheck.assert(
+      FastCheck.property(
+        FastCheck.integer({ min: 1, max: 100 }),
+        FastCheck.integer({ min: 1, max: 100 }),
+        FastCheck.boolean(),
+        (first, second, reverse) => {
+          if (first === second) return true
+          const setLow = { op: "set", member: "openai/a", native: "xhigh", priority: first, source: "first-source" }
+          const setHigh = { op: "replace-effort", member: "openai/a", native: "low", priority: second, source: "second-source" }
+          const operations = reverse ? [setHigh, setLow] : [setLow, setHigh]
+          const expanded = expandPools(
+            "workhorse",
+            new Map([["workhorse", pool([target("a")], { low: { operations } })]]),
+            ["a"],
+          )
+          const winner = first < second ? "xhigh" : "low"
+          return expanded.leaves[0]?.effort?.low === winner
+        },
+      ),
+      { numRuns: 40 },
+    )
+  })
+
+  test("conflicting priorities, duplicate keys, dangling anchors, and missing tiers fail closed", () => {
+    const conflict = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a")], {
+            low: {
+              operations: [
+                { op: "set", member: "openai/a", native: "low", priority: 100, source: "one" },
+                { op: "replace-effort", member: "openai/a", native: "high", priority: 100, source: "two" },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a"],
+    )
+    const duplicate = expandPools(
+      "workhorse",
+      new Map([["workhorse", pool([target("a"), target("a")])]]),
+      ["a"],
+    )
+    const anchor = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a")], {
+            low: {
+              operations: [
+                {
+                  op: "add",
+                  member: "openai/b",
+                  model: model("b"),
+                  native: "low",
+                  position: "after:openai/missing",
+                  priority: 100,
+                  source: "bad-anchor",
+                },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a", "b"],
+    )
+    const missingTier = expandPools(
+      "workhorse",
+      new Map([["workhorse", pool([target("a")], {}, ["medium"])]]),
+      ["a"],
+    )
+
+    expect(conflict.leaves).toHaveLength(0)
+    expect(conflict.diagnostics.join("\n")).toContain("equal-priority")
+    expect(duplicate.leaves).toHaveLength(0)
+    expect(duplicate.diagnostics.join("\n")).toContain("duplicate medium member")
+    expect(anchor.leaves).toHaveLength(0)
+    expect(anchor.diagnostics.join("\n")).toContain("anchor")
+    expect(missingTier.leaves).toHaveLength(0)
+    expect(missingTier.diagnostics.join("\n")).toContain("canonical")
+  })
+
+  test("measured cross-pool references import once and preserve provenance; proposed references remain candidates", () => {
+    const workhorse = pool([target("a"), target("b")])
+    const proposed = pool([target("d")])
+    const summit = pool([target("c")], {
+      low: {
+        references: [
+          measuredReference("workhorse", "low"),
+          {
+            sourcePool: "proposed",
+            sourceTier: "high",
+            position: "last",
+            priority: 300,
+            source: "D4-proposal-2",
+            provenance: "proposed",
+            evidenceDate: "2026-12-05",
+            supportedAxes: ["quality"],
+            qualityBand: { status: "proposed", value: "candidate" },
+          },
+        ],
+      },
+    })
+    const expanded = expandPools(
+      "summit",
+      new Map([
+        ["workhorse", workhorse],
+        ["proposed", proposed],
+        ["summit", summit],
+      ]),
+      ["a", "b", "c", "d"],
+    )
+    const low = overlayView(expanded)?.pools.get("summit")?.tiers.low
+
+    expect(low?.members.map((member) => member.member)).toEqual(["openai/c", "openai/a", "openai/b"])
+    expect(new Set(expanded.leaves.map(key)).size).toBe(expanded.leaves.length)
+    expect(expanded.leaves.map(key)).not.toContain("openai/d")
+    expect(low?.references.map((reference) => reference.outcome)).toEqual(["imported", "proposed"])
+    expect(low?.references[0]?.reference).toMatchObject({
+      sourcePool: "workhorse",
+      sourceTier: "low",
+      provenance: "measured",
+      evidenceDate: "2026-12-05",
+      supportedAxes: ["quality", "cost"],
+      qualityBand: { status: "measured", value: "within-1-percent" },
+      sourceMeasurements: { quality: 0.94, cost: 0.021 },
+      sampleCount: 120,
+    })
+    expect(low?.references[1]?.importedMembers).toEqual([])
+  })
+
+  test("measured references require evidence while no-evidence references stay proposed", () => {
+    const proposed = Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+      sourcePool: "workhorse",
+      sourceTier: "high",
+      position: "last",
+      priority: 100,
+      source: "reviewed-candidate",
+      provenance: "proposed",
+      evidenceDate: "2026-12-05",
+      supportedAxes: ["quality"],
+      qualityBand: { status: "proposed", value: "candidate" },
+    })
+    expect(proposed.qualityBand.status).toBe("proposed")
+    expect(() =>
+      Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+        sourcePool: "workhorse",
+        sourceTier: "high",
+        position: "last",
+        priority: 100,
+        source: "missing-evidence",
+        provenance: "measured",
+        evidenceDate: "2026-12-05",
+        supportedAxes: ["quality"],
+        qualityBand: { status: "measured", value: "within-1-percent" },
+      }),
+    ).toThrow()
+  })
+
+  test("measured references require source measurements while proposals remain candidates", () => {
+    const proposed = Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+      sourcePool: "workhorse",
+      sourceTier: "high",
+      position: "last",
+      priority: 100,
+      source: "reviewed-candidate",
+      provenance: "proposed",
+      evidenceDate: "2026-12-05",
+      supportedAxes: ["quality"],
+      qualityBand: { status: "proposed", value: "candidate" },
+    })
+    expect(proposed.qualityBand.status).toBe("proposed")
+    expect(() =>
+      Schema.decodeUnknownSync(ConfigModelRoutes.EffortTierReference)({
+        sourcePool: "workhorse",
+        sourceTier: "high",
+        position: "last",
+        priority: 100,
+        source: "missing-evidence",
+        provenance: "measured",
+        evidenceDate: "2026-12-05",
+        supportedAxes: ["quality"],
+        qualityBand: { status: "measured", value: "within-1-percent" },
+      }),
+    ).toThrow()
+  })
+
+  test("cross-pool cycles are rejected and guarded as cycle-skipped at runtime", () => {
+    const a = pool([target("a")], {
+      low: { references: [measuredReference("b", "high")] },
+    })
+    const b = pool([target("b")], {
+      high: { references: [measuredReference("a", "low")] },
+    })
+    const expanded = expandPools("a", new Map([["a", a], ["b", b]]), ["a", "b"])
+    const view = overlayView(expanded)
+
+    expect(expanded.leaves).toHaveLength(0)
+    expect(expanded.diagnostics.join("\n")).toContain("cycle")
+    expect(view?.cycleSkipped.length).toBeGreaterThan(0)
+  })
+
+  test("a native variant absent from the target model is rejected", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([target("a")], {
+            low: {
+              operations: [
+                { op: "set", member: "openai/a", native: "not-a-variant", priority: 100, source: "bad-native" },
+              ],
+            },
+          }),
+        ],
+      ]),
+      ["a"],
+    )
+
+    expect(expanded.leaves).toHaveLength(0)
+    expect(expanded.diagnostics.join("\n")).toContain("native variant")
+  })
+})

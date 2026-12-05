@@ -8,6 +8,7 @@ import { Provider } from "@opencode/schema/provider"
 import { DEFAULT_CHUNK_TIMEOUT_MS } from "./provider.js"
 import { Schema } from "effect"
 import { ModelRouteLimits } from "./model-route-limits.js"
+import { ModelRouteExpansion } from "./model-route-expansion.js"
 import { ownValue } from "./util/record.js"
 import { ModelRouteMembership } from "./model-route-membership.js"
 import { ModelRouteAutonomy } from "./model-route-autonomy.js"
@@ -141,6 +142,12 @@ const Node = Schema.Struct({
       node: Schema.Finite.pipe(optional),
       /** Eligibility gate on this position, from the target's `window` in config. */
       gate: Gate.pipe(optional),
+      /** Stable low/medium/high member rank from D1 pool overlays. Missing ranks keep the configured order. */
+      effortOrder: Schema.Struct({
+        low: Schema.Finite.pipe(optional),
+        medium: Schema.Finite.pipe(optional),
+        high: Schema.Finite.pipe(optional),
+      }).pipe(optional),
     }),
   ),
 })
@@ -4930,6 +4937,18 @@ export const nextTarget = (
           : []
       })
     })
+    const requestedEffortTier =
+      variant === undefined || String(variant) === "default"
+        ? "medium"
+        : ModelRouteExpansion.canonicalEffortTier(String(variant))
+    const tierOrderedPositions =
+      requestedEffortTier === undefined
+        ? positions
+        : [...positions].toSorted((left, right) => {
+            const leftOrder = node.children[left]?.effortOrder?.[requestedEffortTier]
+            const rightOrder = node.children[right]?.effortOrder?.[requestedEffortTier]
+            return (leftOrder ?? left) - (rightOrder ?? right)
+          })
     if (positions.length === 0) {
       ModelRouteLog.record({
         kind: "decision",
@@ -5030,7 +5049,7 @@ export const nextTarget = (
           })
     const rank = (from: readonly number[]) =>
       [...from].toSorted((left, right) => (effective[right] ?? 1) - (effective[left] ?? 1))
-    const sorted = node.selection === "round-robin" ? byTier(positions) : rank(positions)
+    const sorted = node.selection === "round-robin" ? byTier(tierOrderedPositions) : rank(tierOrderedPositions)
     let ordered = sorted
     let decisionReason = sorted.some((position, index) => position !== positions[index]) ? "adjusted" : "ordered"
     // The session's pinned member (#2671) leads while it can serve, ahead of continuity, the
@@ -5047,7 +5066,7 @@ export const nextTarget = (
       ordered = [pinnedPosition, ...sorted.filter((position) => position !== pinnedPosition)]
       decisionReason = "pinned"
     } else if (node.selection === "ordered" && currentPosition !== undefined) {
-      ordered = [currentPosition, ...positions.filter((position) => position !== currentPosition)]
+      ordered = [currentPosition, ...tierOrderedPositions.filter((position) => position !== currentPosition)]
       decisionReason = "sticky"
     } else if (sessionID && sessionScoped(node.selection)) {
       // Round-robin draws and sticks inside the top tier only (#1122). A sticky pick from a lower

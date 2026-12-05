@@ -1022,8 +1022,8 @@ describe("provider routes", () => {
       health: ModelRoute.policy(),
       nodes: expanded.nodes,
     }) as unknown as ModelRoute.Definition
-  const refs = (expanded: ReturnType<typeof expand>) =>
-    expanded.leaves.map((leaf) => `${leaf.ref.providerID}/${leaf.ref.id}`)
+  const refs = (leaves: ReturnType<typeof expand>["leaves"]) =>
+    leaves.map((leaf) => `${leaf.ref.providerID}/${leaf.ref.id}`)
 
   test("a provider route target expands to a marked group of the members' leaves for the model, in member order", () => {
     const { leaves, nodes } = expand(
@@ -1033,7 +1033,7 @@ describe("provider routes", () => {
       new Map(),
       providerRoutes("openai-plan"),
     )
-    expect(refs({ leaves, nodes, diagnostics: [] })).toEqual(["openai.alternate/gpt-6.1-terra", "openai/gpt-6.1-terra"])
+    expect(refs(leaves)).toEqual(["openai.alternate/gpt-6.1-terra", "openai/gpt-6.1-terra"])
     expect(nodes).toHaveLength(2)
     expect(nodes[0].children).toEqual([{ node: 1 }])
     expect(nodes[1]).toMatchObject({ routeID: "openai-plan", providerRoute: "openai-plan", selection: "ordered" })
@@ -1060,7 +1060,7 @@ describe("provider routes", () => {
       [alt, ["gpt-6.1-terra", "gpt-6.1-sol"]],
     ])
     const sol = expand("r", route(["openai-plan/gpt-6.1-sol"]), partial, new Map(), providerRoutes("openai-plan"))
-    expect(refs(sol)).toEqual(["openai.alternate/gpt-6.1-sol"])
+    expect(refs(sol.leaves)).toEqual(["openai.alternate/gpt-6.1-sol"])
     expect(sol.nodes[1].children).toEqual([{ leaf: 0 }])
 
     const none = expand(
@@ -1070,7 +1070,7 @@ describe("provider routes", () => {
       new Map(),
       providerRoutes("openai-plan"),
     )
-    expect(refs(none)).toEqual(["openai.alternate/gpt-6.1-terra"])
+    expect(refs(none.leaves)).toEqual(["openai.alternate/gpt-6.1-terra"])
     // The unservable group contributes no leaves, but it stays in the tree as a
     // leafless group node so the decision layer can exclude it with a reason
     // instead of the seat vanishing silently.
@@ -1102,14 +1102,14 @@ describe("provider routes", () => {
       ],
     ])
     const { leaves, nodes } = expand("r", routes, definitionsWithVariants, new Map(), providerRoutes("openai-plan"))
-    expect(refs({ leaves, nodes, diagnostics: [] })).toEqual(["openai.alternate/gpt-6.1-terra"])
+    expect(refs(leaves)).toEqual(["openai.alternate/gpt-6.1-terra"])
     expect(leaves[0].ref.variant).toBe(Model.VariantID.make("high"))
     expect(nodes[1].children).toEqual([{ leaf: 0 }])
   })
 
   test("a glob model fans out into one provider route group per model, and a group never mixes models", () => {
     const expanded = expand("r", route(["openai-plan/gpt-6.1-*"]), both, new Map(), providerRoutes("openai-plan"))
-    expect(refs(expanded)).toEqual([
+    expect(refs(expanded.leaves)).toEqual([
       "openai.alternate/gpt-6.1-terra",
       "openai/gpt-6.1-terra",
       "openai.alternate/gpt-6.1-sol",
@@ -1139,7 +1139,7 @@ describe("provider routes", () => {
   test("a concrete provider wins over a provider route with the same id", () => {
     const clash = providerRoutes("openai", { providers: ["openai.alternate"] })
     const expanded = expand("r", route(["openai/gpt-6.1-terra"]), both, new Map(), clash)
-    expect(refs(expanded)).toEqual(["openai/gpt-6.1-terra"])
+    expect(refs(expanded.leaves)).toEqual(["openai/gpt-6.1-terra"])
     expect(expanded.nodes.some((node) => node.providerRoute !== undefined)).toBe(false)
   })
 
