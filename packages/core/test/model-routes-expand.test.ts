@@ -1022,8 +1022,8 @@ describe("provider routes", () => {
       health: ModelRoute.policy(),
       nodes: expanded.nodes,
     }) as unknown as ModelRoute.Definition
-  const refs = (expanded: Pick<ReturnType<typeof expand>, "leaves">) =>
-    expanded.leaves.map((leaf) => `${leaf.ref.providerID}/${leaf.ref.id}`)
+  const refs = (leaves: ReturnType<typeof expand>["leaves"]) =>
+    leaves.map((leaf) => `${leaf.ref.providerID}/${leaf.ref.id}`)
 
   test("a provider route target expands to a marked group of the members' leaves for the model, in member order", () => {
     const { leaves, nodes } = expand(
@@ -1033,7 +1033,7 @@ describe("provider routes", () => {
       new Map(),
       providerRoutes("openai-plan"),
     )
-    expect(refs({ leaves, nodes, diagnostics: [] })).toEqual(["openai.alternate/gpt-6.1-terra", "openai/gpt-6.1-terra"])
+    expect(refs(leaves)).toEqual(["openai.alternate/gpt-6.1-terra", "openai/gpt-6.1-terra"])
     expect(nodes).toHaveLength(2)
     expect(nodes[0].children).toEqual([{ node: 1 }])
     expect(nodes[1]).toMatchObject({ routeID: "openai-plan", providerRoute: "openai-plan", selection: "ordered" })
@@ -1102,7 +1102,7 @@ describe("provider routes", () => {
       ],
     ])
     const { leaves, nodes } = expand("r", routes, definitionsWithVariants, new Map(), providerRoutes("openai-plan"))
-    expect(refs({ leaves, nodes, diagnostics: [] })).toEqual(["openai.alternate/gpt-6.1-terra"])
+    expect(refs(leaves)).toEqual(["openai.alternate/gpt-6.1-terra"])
     expect(leaves[0].ref.variant).toBe(Model.VariantID.make("high"))
     expect(nodes[1].children).toEqual([{ leaf: 0 }])
   })
