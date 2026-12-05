@@ -56,7 +56,7 @@ export class UnsupportedTierError extends Schema.TaggedError<UnsupportedTierErro
     routeID: ID,
     requested: Schema.String,
     tier: Schema.Literals(["low", "medium", "high"]).pipe(Schema.optional),
-    reason: Schema.Literals(["unknown-tier", "no-supported-members"]),
+    reason: Schema.Literals(["unknown-tier", "no-supported-members", "conflicting-path-mappings"]),
     skipped: Schema.Array(
       Schema.Struct({
         door: Provider.ID,
@@ -988,9 +988,9 @@ export const layer = Layer.effect(
       const targetVariants = definition.targetVariants[index]
       if (requestedVariant === undefined) return targetVariants?.default
       const tier = ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
-      if (tier !== undefined && targetVariants?.effort !== undefined) {
-        const rung = targetVariants.effort[tier]
-        return typeof rung === "string" ? rung : undefined
+      if (tier !== undefined) {
+        const rung = ModelRoute.effortForTarget(definition, index, tier)
+        if (rung !== undefined) return typeof rung === "string" ? rung : undefined
       }
       const remapped = targetVariants?.map?.[requestedVariant]
       if (remapped === false) return undefined
@@ -1280,7 +1280,7 @@ export const layer = Layer.effect(
             : ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
         if (effortTier !== undefined && definition.targetTierLimits !== undefined && requestTokens !== undefined) {
           const applicable = definition.targets.flatMap((_, index) => {
-            const rung = definition.targetVariants[index]?.effort?.[effortTier]
+            const rung = ModelRoute.effortForTarget(definition, index, effortTier)
             return sitsOut(index) || rung === false ? [] : [index]
           })
           const exceededTargets = applicable.filter((index) =>
@@ -1528,7 +1528,7 @@ export const layer = Layer.effect(
             )
               ? pinned
               : undefined
-          const index = ModelRoute.nextTarget(
+          const selection = ModelRoute.nextTargetWithPath(
             definition,
             new Set(eligible),
             triedTargets,
@@ -1541,7 +1541,8 @@ export const layer = Layer.effect(
             locationDirectory,
             preferred,
           )
-          if (index === undefined) break
+          if (selection === undefined) break
+          const index = selection.index
           triedTargets.add(index)
           const target = definition.targets[index]
           const probeToken = ModelRoute.nextProbeClaimToken()
@@ -1593,7 +1594,10 @@ export const layer = Layer.effect(
             requestedVariant === undefined
               ? undefined
               : ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
-          const effortRung = effortTier === undefined ? undefined : targetVariants?.effort?.[effortTier]
+          const pathEffortRung =
+            effortTier === undefined ? undefined : ModelRoute.effortForPath(definition, selection, effortTier)
+          const effortRung =
+            effortTier === undefined ? undefined : (pathEffortRung ?? targetVariants?.effort?.[effortTier])
           const mapped =
             effortTier !== undefined && targetVariants?.effort !== undefined
               ? typeof effortRung === "string"
@@ -1608,7 +1612,8 @@ export const layer = Layer.effect(
                       ? requestedVariant
                       : undefined
                 : targetVariants?.default
-          const hasEffortRung = effortTier !== undefined && targetVariants?.effort !== undefined
+          const hasEffortRung =
+            effortTier !== undefined && (pathEffortRung !== undefined || targetVariants?.effort !== undefined)
           const servedVariant = hasEffortRung
             ? typeof effortRung === "string"
               ? VariantID.make(effortRung)
@@ -2155,14 +2160,43 @@ export const layer = Layer.effect(
           return yield* attachDirectRoute(selected, variant, sessionID, requestTokens, parentID)
         if (!definition || definition.targets.length === 0)
           return yield* new RouteUnavailableError({ routeID: selected.id, providerID: selected.providerID })
-        const effortEnabled = definition.targetVariants.some((target) => target.effort !== undefined)
+        const effortEnabled =
+          definition.targetVariants.some((target) => target.effort !== undefined) ||
+          definition.nodes.some((node) => node.children.some((child) => child.effort !== undefined))
         let requestedVariant = chosenVariant(selected, variant)
+        const requestedTier = variant === undefined || variant === "default" ? "medium" : String(variant)
+        const effortTier = ModelRouteExpansion.canonicalEffortTier(requestedTier)
+        if (effortTier !== undefined) {
+          const conflicting = ModelRoute.conflictingEffortTargets(definition, effortTier)
+          if (conflicting.length > 0)
+            return yield* new UnsupportedTierError({
+              routeID: selected.id,
+              requested: requestedTier,
+              tier: effortTier,
+              reason: "conflicting-path-mappings",
+              skipped: conflicting.flatMap((index) => {
+                const target = definition.targets[index]
+                return target
+                  ? [
+                      {
+                        door: target.providerID,
+                        model: target.id,
+                        reason: "conflicting effective D1 mappings across nested paths",
+                      },
+                    ]
+                  : []
+              }),
+            })
+        }
         if (effortEnabled) {
-          const requestedTier = variant === undefined || variant === "default" ? "medium" : String(variant)
           const members: ModelRouteExpansion.EffortMember[] = []
           for (const [index, target] of definition.targets.entries()) {
             const source = yield* models.get(target.providerID, target.id)
-            const rungTable = definition.targetVariants[index]?.effort ?? { low: false, medium: false, high: false }
+            const rungTable = {
+              low: ModelRoute.effortForTarget(definition, index, "low") ?? false,
+              medium: ModelRoute.effortForTarget(definition, index, "medium") ?? false,
+              high: ModelRoute.effortForTarget(definition, index, "high") ?? false,
+            }
             members.push({
               door: String(target.providerID),
               model: String(target.id),

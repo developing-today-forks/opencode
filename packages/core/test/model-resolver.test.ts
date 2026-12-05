@@ -17,7 +17,7 @@ import fs from "node:fs/promises"
 import fsSync from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelResolver, UnsupportedTierError } from "@opencode/core/model-resolver"
 import { ModelRoute } from "@opencode/core/model-route"
 import type { QuotaSnapshot } from "@opencode/core/quota-snapshot"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
@@ -3313,6 +3313,94 @@ describe("ModelResolver routes", () => {
         const plain = yield* resolver.resolveModel(route)
         expect(targetOf(plain)).toBe("pa")
         expect(plain.routing?.target.variant).toBeUndefined()
+      }),
+    )
+  })
+
+  // Oracle: the selected edge's D1 rung is the variant sent to load; node order and weights are unchanged.
+  it.effect("carries D1 native rungs through the selected nested route path", () => {
+    ModelRoute.resetHealth()
+    const a = model(Provider.aisdk("@ai-sdk/openai"), {
+      providerID: Provider.ID.make("pa"),
+      modelID: "luna",
+      settings: { apiKey: "key" },
+      variants: ["low", "medium", "xhigh"].map((id) => ({ id: VariantID.make(id) })),
+    })
+    const b = model(Provider.aisdk("@ai-sdk/openai"), {
+      providerID: Provider.ID.make("pb"),
+      modelID: "luna",
+      settings: { apiKey: "key" },
+      variants: ["low", "medium", "xhigh"].map((id) => ({ id: VariantID.make(id) })),
+    })
+    const rungs = (high: string) => ({ low: "low", medium: "medium", high })
+    const route = Info.make({
+      ...routed([a, b], {
+        nodes: [
+          { routeID: "selector", selection: "weighted", weights: [3, 1], children: [{ node: 1 }, { node: 2 }] },
+          { routeID: "left", selection: "ordered", weights: [1], children: [{ leaf: 0, effort: rungs("xhigh") }] },
+          { routeID: "right", selection: "ordered", weights: [1], children: [{ leaf: 1, effort: rungs("xhigh") }] },
+        ],
+        targetVariants: [{}, {}],
+      }),
+      variants: ["low", "medium", "high"].map((id) => ({ id: VariantID.make(id) })),
+    })
+
+    return withResolver([a, b], (resolver) =>
+      Effect.gen(function* () {
+        expect(ModelRoute.definition(route)?.nodes[0]?.selection).toBe("weighted")
+        expect(ModelRoute.definition(route)?.nodes[0]?.weights).toEqual([3, 1])
+        for (const [tier, expected] of [
+          ["low", "low"],
+          ["medium", "medium"],
+          ["high", "xhigh"],
+        ] as const) {
+          const resolved = yield* resolver.resolveModel(route, VariantID.make(tier))
+          expect(targetOf(resolved)).toBe("pa")
+          expect(resolved.routing?.target.variant).toBe(VariantID.make(expected))
+        }
+
+        const medium = yield* resolver.resolveModel(route, VariantID.make("medium"))
+        const fallback = yield* medium.routing!.fallback()
+        expect(targetOf(fallback!)).toBe("pb")
+        expect(fallback?.routing?.target.variant).toBe(VariantID.make("medium"))
+      }),
+    )
+  })
+
+  // Oracle: differing effective rungs for one shared target produce UnsupportedTierError before load.
+  it.effect("fails closed when a shared leaf has conflicting D1 mappings across nested paths", () => {
+    ModelRoute.resetHealth()
+    const a = model(Provider.aisdk("@ai-sdk/openai"), {
+      providerID: Provider.ID.make("pa"),
+      modelID: "luna",
+      settings: { apiKey: "key" },
+      variants: ["low", "medium", "xhigh"].map((id) => ({ id: VariantID.make(id) })),
+    })
+    const route = Info.make({
+      ...routed([a], {
+        nodes: [
+          { routeID: "selector", selection: "ordered", weights: [1, 1], children: [{ node: 1 }, { node: 2 }] },
+          { routeID: "first", selection: "ordered", weights: [1], children: [{ leaf: 0, effort: { low: "low", medium: "medium", high: "xhigh" } }] },
+          { routeID: "second", selection: "ordered", weights: [1], children: [{ leaf: 0, effort: { low: "xhigh", medium: "medium", high: "xhigh" } }] },
+        ],
+        targetVariants: [{}],
+      }),
+      variants: ["low", "medium", "high"].map((id) => ({ id: VariantID.make(id) })),
+    })
+
+    return withResolver([a], (resolver) =>
+      Effect.gen(function* () {
+        const error = yield* resolver.resolveModel(route, VariantID.make("low")).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(UnsupportedTierError)
+        if (!(error instanceof UnsupportedTierError)) return
+        expect(error.reason).toBe("conflicting-path-mappings")
+        expect(error.skipped).toEqual([
+          {
+            door: Provider.ID.make("pa"),
+            model: ID.make("test-model"),
+            reason: "conflicting effective D1 mappings across nested paths",
+          },
+        ])
       }),
     )
   })

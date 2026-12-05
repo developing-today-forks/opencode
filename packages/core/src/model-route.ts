@@ -149,6 +149,12 @@ const Node = Schema.Struct({
         medium: Schema.Finite.pipe(optional),
         high: Schema.Finite.pipe(optional),
       }).pipe(optional),
+      /** D1's provider-native rung mapping carried by this selected route edge. */
+      effort: Schema.Struct({
+        low: Schema.Union([Model.VariantID, Schema.Literal(false)]),
+        medium: Schema.Union([Model.VariantID, Schema.Literal(false)]),
+        high: Schema.Union([Model.VariantID, Schema.Literal(false)]),
+      }).pipe(optional),
     }),
   ),
 })
@@ -4800,9 +4806,14 @@ export const scopeOf = (definition: Definition, path: readonly string[] = [], lo
   ...(location === undefined ? {} : { location }),
 })
 
-/** Chooses one leaf lazily. Only groups on the chosen path draw their sticky/rotation entry; nested
- * siblings aren't consumed until failover reaches them. This makes RR and weights compositional. */
-export const nextTarget = (
+export interface TargetSelection {
+  readonly index: number
+  /** The selected child edge at each level, from the route root to the leaf. */
+  readonly path: readonly { readonly node: number; readonly position: number }[]
+}
+
+/** Chooses one leaf lazily and returns its selected path. Nested siblings are untouched until failover. */
+export const nextTargetWithPath = (
   definition: Definition,
   ready: ReadonlySet<number>,
   tried: ReadonlySet<number>,
@@ -4817,7 +4828,7 @@ export const nextTarget = (
    * first at every node on its path while it is still ready, untried and gate-open; otherwise the
    * normal order applies. */
   preferred?: number,
-): number | undefined => {
+): TargetSelection | undefined => {
   const leaves = (nodeIndex: number): number[] => {
     const node = definition.nodes[nodeIndex]
     if (!node) return []
@@ -4826,6 +4837,10 @@ export const nextTarget = (
     )
   }
   const now = Date.now()
+  const requestedEffortTier =
+    variant === undefined || variant === "default" ? "medium" : ModelRouteExpansion.canonicalEffortTier(String(variant))
+  const effortAvailable = (child: Node["children"][number]) =>
+    requestedEffortTier === undefined || child.effort?.[requestedEffortTier] !== false
   /** The leaves under a node that can actually serve at `now`: ready, untried, and open at every
    * gate on the way down — a gate on a leaf inside a nested group counts exactly like a gate on a
    * direct child, so a group whose leaves are all gate-closed is not ready (#723). */
@@ -4833,7 +4848,7 @@ export const nextTarget = (
     const node = definition.nodes[nodeIndex]
     if (!node) return []
     return node.children.flatMap((child) =>
-      !gateOpen(child.gate, now)
+      !effortAvailable(child) || !gateOpen(child.gate, now)
         ? []
         : child.leaf !== undefined
           ? ready.has(child.leaf) && !tried.has(child.leaf)
@@ -4916,7 +4931,8 @@ export const nextTarget = (
     nodeIndex: number,
     inherited: readonly WeightRule[] = [],
     path: readonly string[] = [],
-  ): number | undefined => {
+    selectedPath: TargetSelection["path"] = [],
+  ): TargetSelection | undefined => {
     const node = definition.nodes[nodeIndex]
     if (!node) return undefined
     const nodePath = node.routeID && !path.includes(node.routeID) ? [...path, node.routeID] : path
@@ -4924,6 +4940,7 @@ export const nextTarget = (
     const scope = scopeAt(rules, nodePath)
     const positions = node.children.flatMap((child, position) => {
       const available =
+        effortAvailable(child) &&
         gateOpen(child.gate, now) &&
         (child.leaf !== undefined
           ? ready.has(child.leaf) && !tried.has(child.leaf)
@@ -4962,10 +4979,6 @@ export const nextTarget = (
           : []
       })
     })
-    const requestedEffortTier =
-      variant === undefined || String(variant) === "default"
-        ? "medium"
-        : ModelRouteExpansion.canonicalEffortTier(String(variant))
     const tierOrderedPositions =
       requestedEffortTier === undefined
         ? positions
@@ -5169,14 +5182,95 @@ export const nextTarget = (
     for (const position of ordered) {
       const selected = node.children[position]
       if (!selected) continue
-      if (selected.leaf !== undefined) return selected.leaf
+      const edgePath = [...selectedPath, { node: nodeIndex, position }]
+      if (selected.leaf !== undefined) return { index: selected.leaf, path: edgePath }
       if (selected.node === undefined) continue
-      const found = walk(selected.node, rules, nodePath)
+      const found = walk(selected.node, rules, nodePath, edgePath)
       if (found !== undefined) return found
     }
     return undefined
   }
   return walk(0)
+}
+
+/** Chooses one leaf lazily. Only groups on the chosen path draw their sticky/rotation entry. */
+export const nextTarget = (
+  definition: Definition,
+  ready: ReadonlySet<number>,
+  tried: ReadonlySet<number>,
+  sessionID: string | undefined,
+  draw: boolean,
+  variant?: string,
+  unavailable?: ReadonlyMap<number, string>,
+  random: () => number = Math.random,
+  credentialOf?: (index: number) => string | undefined,
+  location?: string,
+  preferred?: number,
+): number | undefined =>
+  nextTargetWithPath(
+    definition,
+    ready,
+    tried,
+    sessionID,
+    draw,
+    variant,
+    unavailable,
+    random,
+    credentialOf,
+    location,
+    preferred,
+  )?.index
+
+export const effortForPath = (
+  definition: Definition,
+  selection: TargetSelection,
+  tier: "low" | "medium" | "high",
+): Model.VariantID | false | undefined => {
+  for (const edge of selection.path) {
+    const effort = definition.nodes[edge.node]?.children[edge.position]?.effort?.[tier]
+    if (effort !== undefined) return effort
+  }
+}
+
+/** Finds leaves whose effective D1 rung differs across reachable nested paths. */
+export const conflictingEffortTargets = (definition: Definition, tier: "low" | "medium" | "high") => {
+  return [...effortMappingsByTarget(definition, tier)]
+    .filter(([, values]) => values.size > 1)
+    .map(([index]) => index)
+    .sort((left, right) => left - right)
+}
+
+/** The effective rung for a leaf, after applying its nested path mapping. */
+export const effortForTarget = (
+  definition: Definition,
+  index: number,
+  tier: "low" | "medium" | "high",
+): ModelRouteExpansion.EffortRung | undefined => effortMappingsByTarget(definition, tier).get(index)?.values().next().value
+
+const effortMappingsByTarget = (definition: Definition, tier: "low" | "medium" | "high") => {
+  const mappings = new Map<number, Set<ModelRouteExpansion.EffortRung | undefined>>()
+  const walk = (
+    nodeIndex: number,
+    inherited: Model.VariantID | false | undefined,
+    ancestors: ReadonlySet<number>,
+  ) => {
+    if (ancestors.has(nodeIndex)) return
+    const node = definition.nodes[nodeIndex]
+    if (!node) return
+    const nextAncestors = new Set(ancestors).add(nodeIndex)
+    node.children.forEach((child) => {
+      const rung = inherited ?? child.effort?.[tier]
+      if (child.leaf !== undefined) {
+        const effective = rung ?? definition.targetVariants[child.leaf]?.effort?.[tier]
+        const values = mappings.get(child.leaf) ?? new Set<ModelRouteExpansion.EffortRung | undefined>()
+        values.add(effective)
+        mappings.set(child.leaf, values)
+      }
+      if (child.node !== undefined) walk(child.node, rung, nextAncestors)
+    })
+  }
+  walk(0, undefined, new Set())
+  return mappings
 }
 
 /** Compatibility/test helper. Production resolution calls `nextTarget` lazily so unvisited sibling
