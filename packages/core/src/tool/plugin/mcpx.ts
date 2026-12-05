@@ -531,7 +531,7 @@ export const Plugin = {
         description: [
           "Run TypeScript against every MCP server at once via mcpx. Tools are bound as await tools.<namespace>.<tool>({...}) and only what you print comes back, saving context tokens. Top-level await is supported.",
           "Before any code runs, mcpx checks every server the script uses. A missing secret is waited for; if it is not provided, the call fails and nothing runs.",
-          "Cross-session messaging is built in, not an MCP server: the comms namespace provides tools.comms.msg (message other sessions, topics or the user; read, await and search messages), tools.comms.topics, and tools.comms.sessions. Run mcpx_discover with namespace \"comms\" for the entry points.",
+          'Cross-session messaging is built in, not an MCP server: the comms namespace provides tools.comms.msg (message other sessions, topics or the user; read, await and search messages), tools.comms.topics, and tools.comms.sessions. Discover the entry points with mcpx_discover namespace "comms", then call tools.comms.* with OpenCode\'s execute tool (Code Mode); mcpx_exec runs in the mcpx daemon or CLI and does not provide built-in comms.',
           CodeModeRules.canonical,
         ].join(" "),
         input: ExecInput,
@@ -593,7 +593,7 @@ export const Plugin = {
         options: { codemode: false },
         description: [
           "List the MCP servers mcpx knows about, the tools scripts can call, and the tools that can be projected. Pass a namespace to show its TypeScript signatures. Call with no arguments first: the answer is small and tells you what else is worth asking for.",
-          "One namespace is built in and never comes from a server: comms, the cross-session messaging tools (msg, topics, sessions). The no-argument listing always names it, and passing namespace \"comms\" describes its entry points.",
+          'One namespace is built in and never comes from a server: comms, the cross-session messaging tools (msg, topics, sessions). The no-argument listing always names it, and passing namespace "comms" describes its entry points.',
           CodeModeRules.canonical,
         ].join(" "),
         input: DiscoverInput,
@@ -610,7 +610,7 @@ export const Plugin = {
                 output: {
                   output: [
                     "comms is a built-in namespace (no MCP server): inter-session communication. You act as your own session.",
-                    "Call its tools in an mcpx_exec script as tools.comms.<tool>({...}):",
+                    "Call its tools with OpenCode's execute tool (Code Mode) as tools.comms.<tool>({...}); mcpx_exec runs in the mcpx daemon or CLI and cannot access this built-in namespace:",
                     "- tools.comms.msg: message other sessions, topics or the user; read, await, search, inspect, hide or restore messages. Examples: tools.comms.msg({ to: 'parent', text }) direct message (wakes the recipient); tools.comms.msg({ mode: 'unread', wait: 60 }) wait for new messages; tools.comms.msg({ query: 'deploy failure' }) search by meaning.",
                     "- tools.comms.topics: list, inspect and configure topics; subscribe or unsubscribe; list presets and template variables.",
                     "- tools.comms.sessions: see your session chain (parent, root, children) and read any session's log.",

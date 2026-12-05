@@ -483,13 +483,18 @@ describe("McpxTool entry points, projections, and secrets", () => {
           Effect.gen(function* () {
             const listed = yield* registry.list()
             expect(listed.find((tool) => tool.name === "mcpx_discover")?.description).toContain("comms")
-            expect(listed.find((tool) => tool.name === "mcpx_exec")?.description).toContain("tools.comms.msg")
+            expect(listed.find((tool) => tool.name === "mcpx_exec")?.description).toContain("OpenCode's execute tool")
+            expect(listed.find((tool) => tool.name === "mcpx_exec")?.description).toContain(
+              "mcpx_exec runs in the mcpx daemon or CLI",
+            )
 
             const comms = yield* invoke(registry, "call-discover-comms", "mcpx_discover", { namespace: "comms" })
             expect(comms.status).toBe("completed")
             expect(comms.output?.output).toContain("tools.comms.msg")
             expect(comms.output?.output).toContain("tools.comms.topics")
             expect(comms.output?.output).toContain("tools.comms.sessions")
+            expect(comms.output?.output).toContain("OpenCode's execute tool (Code Mode)")
+            expect(comms.output?.output).toContain("mcpx_exec runs in the mcpx daemon or CLI")
             expect(daemonCalls(daemon, "/v1/types")).toHaveLength(0)
 
             const all = yield* invoke(registry, "call-discover-all", "mcpx_discover", {})
