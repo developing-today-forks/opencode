@@ -2,12 +2,24 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
 import { ModelRouteExpansion } from "@opencode/core/model-route-expansion"
+import { expand, routeVariants } from "@opencode/core/config/plugin/model-routes"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 
-const rungs = (low: string | false | { omitted: true }, medium: string | false | { omitted: true }, high: string | false | { omitted: true }) => ({
+const rungs = (
+  low: string | false | { omitted: true },
+  medium: string | false | { omitted: true },
+  high: string | false | { omitted: true },
+) => ({
   low,
   medium,
   high,
 })
+
+// Audit source: Variant.resolve in packages/core/src/variant.ts routes @opencode/ai/providers/openai through
+// openaiResponses (whose current fallback vocabulary includes xhigh) and
+// @opencode/ai/providers/openai-compatible/responses through openResponses (low/medium/high). These fixtures
+// record exact adapter variants only; the different high mappings are not a cross-provider equivalence claim.
 
 describe("D1 canonical effort tiers", () => {
   test("the target schema records exact variants and explicit omission separately from unsupported", () => {
@@ -77,6 +89,70 @@ describe("D1 canonical effort tiers", () => {
     })
   })
 
+  test("expands per-target rung tables without changing the ordered medium provider/model sequence", () => {
+    const info = (door: string, offered: readonly string[]) => {
+      const providerID = Provider.ID.make(door)
+      return [
+        providerID,
+        new Map([
+          [
+            "gpt-5.6",
+            {
+              ...Model.Info.default(providerID, Model.ID.make("gpt-5.6")),
+              variants: offered.map((id) => ({ id: Model.VariantID.make(id) })),
+            },
+          ],
+        ]),
+      ] as const
+    }
+    const definitions = new Map([
+      info("openai", ["low", "medium", "high", "xhigh"]),
+      info("openai-compatible", ["low", "medium", "high"]),
+    ])
+    const routes = new Map([
+      [
+        "d1",
+        {
+          levels: ["low", "medium", "high"],
+          targets: [
+            { model: { providerID: "openai", model: "gpt-5.6" }, effort: rungs("low", "medium", "xhigh") },
+            {
+              model: { providerID: "openai-compatible", model: "gpt-5.6" },
+              effort: rungs("low", "medium", "high"),
+            },
+          ],
+        } as unknown as ConfigModelRoutes.Route,
+      ],
+    ])
+    const expanded = expand("d1", routes, definitions)
+    expect(routeVariants(expanded.leaves, routes.get("d1")?.levels).map((item) => String(item.id))).toEqual([
+      "low",
+      "medium",
+      "high",
+    ])
+    expect(
+      expanded.leaves.map((leaf) => ({
+        door: String(leaf.ref.providerID),
+        model: String(leaf.ref.id),
+        medium: leaf.effort?.medium,
+      })),
+    ).toEqual([
+      { door: "openai", model: "gpt-5.6", medium: "medium" },
+      { door: "openai-compatible", model: "gpt-5.6", medium: "medium" },
+    ])
+    expect(
+      ModelRouteExpansion.resolveEffortTier(
+        expanded.leaves.map((leaf) => ({
+          door: String(leaf.ref.providerID),
+          model: String(leaf.ref.id),
+          variants: leaf.model.variants.map((item) => String(item.id)),
+          effort: leaf.effort!,
+        })),
+        "medium",
+      ).members.map((member) => `${member.door}/${member.model}#${member.nativeVariant}`),
+    ).toEqual(["openai/gpt-5.6#medium", "openai-compatible/gpt-5.6#medium"])
+  })
+
   test("records explicit unsupported members while retaining supported members", () => {
     const result = ModelRouteExpansion.resolveEffortTier(
       [
@@ -103,12 +179,14 @@ describe("D1 canonical effort tiers", () => {
   })
 
   test("treats omitted parameters as supported and rejects an all-unsupported or unknown tier", () => {
-    const noParameter = [{
-      door: "custom",
-      model: "no-effort-parameter",
-      variants: [],
-      effort: rungs({ omitted: true }, { omitted: true }, false),
-    }] as const
+    const noParameter = [
+      {
+        door: "custom",
+        model: "no-effort-parameter",
+        variants: [],
+        effort: rungs({ omitted: true }, { omitted: true }, false),
+      },
+    ] as const
     expect(ModelRouteExpansion.resolveEffortTier(noParameter, "medium")).toMatchObject({
       _tag: "resolved",
       members: [{ door: "custom", model: "no-effort-parameter", nativeVariant: undefined, nativeParameter: "omitted" }],
