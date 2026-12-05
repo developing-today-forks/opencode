@@ -50,7 +50,7 @@ const EFFORT_ALIASES: Readonly<Record<string, EffortTier>> = {
 export function canonicalEffortTier(requested: string): EffortTier | undefined {
   const normalized = requested.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g, "").toLowerCase()
   if ((EFFORT_TIERS as readonly string[]).includes(normalized)) return normalized as EffortTier
-  return EFFORT_ALIASES[normalized]
+  return Object.hasOwn(EFFORT_ALIASES, normalized) ? EFFORT_ALIASES[normalized] : undefined
 }
 
 /** Resolve a tier against audited per-door/model rung data without inventing a provider variant. */

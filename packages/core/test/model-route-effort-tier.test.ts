@@ -45,6 +45,7 @@ describe("D1 canonical effort tiers", () => {
     ])
     expect(ModelRouteExpansion.canonicalEffortTier("  HIGH ")).toBe("high")
     expect(ModelRouteExpansion.canonicalEffortTier("extreme")).toBeUndefined()
+    expect(ModelRouteExpansion.canonicalEffortTier("constructor")).toBeUndefined()
   })
 
   test("resolves one model through two doors to each door's exact native rung", () => {
