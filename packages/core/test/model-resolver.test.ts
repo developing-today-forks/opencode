@@ -3397,7 +3397,7 @@ describe("ModelResolver routes", () => {
         expect(error.skipped).toEqual([
           {
             door: Provider.ID.make("pa"),
-            model: ID.make("luna"),
+            model: ID.make("test-model"),
             reason: "conflicting effective D1 mappings across nested paths",
           },
         ])
