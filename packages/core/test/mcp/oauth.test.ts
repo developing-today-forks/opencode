@@ -41,6 +41,7 @@ type Token =
   | { readonly _tag: "Issue"; readonly body: Record<string, unknown> }
   | { readonly _tag: "Unavailable" }
   | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
+  | { readonly _tag: "Oversized" }
   | { readonly _tag: "Hang" }
   | { readonly _tag: "Html" }
 
@@ -81,6 +82,8 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
       return new Response("<html>secret echo of the request</html>", { status: 400 })
     case "Reject":
       return Response.json({ error: token.error, error_description: "bad_client_secret" }, { status: 400 })
+    case "Oversized":
+      return new Response(`token-error-oversized:${"x".repeat(64 * 1024)}`, { status: 400 })
     default:
       return absurd<Response>(token)
   }
@@ -366,6 +369,34 @@ const signIns: ReadonlyArray<{
           "/authorize",
           url,
         ])
+      }),
+  },
+  {
+    name: "bounds configured authorization server metadata and names its origin",
+    server: { metadata: { oversized: "x".repeat(McpOAuth.CONFIGURED_DISCOVERY_MAX_BYTES) } },
+    run: (server) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          signIn(server.url, {
+            client_id: "client",
+            auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+          }),
+        )
+        expect(error.message).toContain(`exceeded ${McpOAuth.CONFIGURED_DISCOVERY_MAX_BYTES} bytes`)
+        expect(error.message).toContain(server.origin)
+      }),
+  },
+  {
+    name: "keeps an oversized token error bounded through the MCP callback",
+    run: (server) =>
+      Effect.gen(function* () {
+        server.state.token = { _tag: "Oversized" }
+        const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+        const response = yield* Effect.promise(() => fetch(redirect()))
+        const page = yield* Effect.promise(() => response.text())
+        expect(response.status).toBe(400)
+        expect(page).not.toContain("token-error-oversized:")
+        expect(Exit.isFailure(yield* Effect.exit(authorization.callback))).toBe(true)
       }),
   },
   {
@@ -890,6 +921,45 @@ describe("MCP OAuth refresh", () => {
     }
     server.server.stop(true)
     expect(server.state.tokens).toEqual([])
+  })
+})
+
+describe("MCP OAuth credential and error bounds", () => {
+  for (const [name, expiresIn, expected] of [
+    ["oversized", 30 * 24 * 60 * 60 + 1, 1_000 + 30 * 24 * 60 * 60 * 1_000],
+    ["negative", -1, 0],
+    ["non-finite", Number.POSITIVE_INFINITY, 0],
+    ["normal", 3600, 1_000 + 3_600_000],
+  ] as const) {
+    test(`toCredential ${name} expires_in`, () => {
+      const credential = McpOAuth.toCredential({
+        methodID,
+        serverUrl: "https://mcp.example/mcp",
+        tokens: { access_token: "a2", token_type: "Bearer", expires_in: expiresIn },
+        client: undefined,
+        discovery: undefined,
+        now: 1_000,
+      })
+      expect(credential.expires).toBe(expected)
+    })
+  }
+
+  test("reads no more than the token error excerpt cap", async () => {
+    const chunk = new TextEncoder().encode("x".repeat(1024))
+    let bytesRead = 0
+    const response = new Response(
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            bytesRead += chunk.byteLength
+            controller.enqueue(chunk)
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    )
+    expect(await McpOAuth.parseErrorBody(response)).toBeUndefined()
+    expect(bytesRead).toBe(McpOAuth.ERROR_RESPONSE_MAX_BYTES)
   })
 })
 
