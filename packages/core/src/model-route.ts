@@ -19,7 +19,7 @@ import { ModelRouteSchedule } from "./model-route-schedule.js"
 import { QuotaSnapshot } from "./quota-snapshot.js"
 import { QuotaCurrent } from "./quota-current.js"
 import { optional, PositiveInt } from "@opencode/schema/schema"
-import { exceeded, type TokenLimits as TokenLimitValues } from "./model-route-limits.js"
+import { exceeded, type TokenLimits as TokenLimitValues } from "./model-tier-limits.js"
 
 export const PROVIDER_ID = Provider.ID.make("opencode-route")
 export const SETTING = "opencodeRoute"

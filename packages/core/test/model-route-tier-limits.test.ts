@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import FastCheck from "fast-check"
-import { exceeded, METRICS, strictest, type LimitSource } from "@opencode/core/model-route-limits"
+import { exceeded, METRICS, strictest, type LimitSource } from "@opencode/core/model-tier-limits"
 import { ModelRoute } from "@opencode/core/model-route"
 
 describe("D1 member and tier token limits", () => {

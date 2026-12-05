@@ -26,7 +26,7 @@ import { RouteAdjustTool } from "../../tool/plugin/route-adjust.js"
 import { RouteStatsTool } from "../../tool/plugin/route-stats.js"
 import { RouteUsageTool } from "../../tool/plugin/route-usage.js"
 import { ownValue } from "../../util/record.js"
-import { strictest } from "../../model-route-limits.js"
+import { strictest } from "../../model-tier-limits.js"
 
 type SourceModel = {
   readonly ref: Model.Ref
