@@ -1042,7 +1042,7 @@ function decodeDecisionConfig(value: unknown, path: string[], diagnostics: Diagn
     diagnostics.push({
       kind: "invalid",
       path,
-      message: `rejected malformed decision config: ${formatSchemaIssue(decoded.failure)}`,
+      message: `rejected malformed decision config ${JSON.stringify(value)}: ${formatSchemaIssue(decoded.failure)}`,
     })
     return undefined
   }

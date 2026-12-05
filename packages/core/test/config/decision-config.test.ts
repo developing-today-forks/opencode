@@ -23,7 +23,7 @@ describe("experimental.decision config", () => {
 
   test("keeps the V1 path untouched when the decision block is absent", () => {
     const result = Schema.decodeUnknownSync(Info)(normalized({ model: "openai/gpt-6-luna" }).encoded)
-    expect(result.model).toBe("openai/gpt-6-luna")
+    expect(result.model).toMatchObject({ providerID: "openai", model: "gpt-6-luna" })
     expect(result.experimental?.decision).toBeUndefined()
   })
 
@@ -87,7 +87,7 @@ describe("experimental.decision config", () => {
     const diagnostic = invalid.diagnostics.find((item) => item.path.join(".") === "experimental.decision")
     expect(diagnostic).toBeDefined()
     expect(diagnostic?.message).toContain("max_tries")
-    expect(diagnostic?.message).toContain("3")
+    expect(diagnostic?.message).toContain('"max_tries":3')
     expect(
       Option.isNone(
         Schema.decodeUnknownOption(ConfigExperimental.Decision)({
