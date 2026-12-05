@@ -5,6 +5,7 @@ import { ModelRouteExpansion } from "@opencode/core/model-route-expansion"
 import { expand, routeVariants } from "@opencode/core/config/plugin/model-routes"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
+import { Variant } from "@opencode/core/variant"
 
 const rungs = (
   low: string | false | { omitted: true },
@@ -16,15 +17,21 @@ const rungs = (
   high,
 })
 
+const adapterVariants = (door: string, packageName: string) =>
+  Variant.resolve({
+    ...Model.Info.default(Provider.ID.make(door), Model.ID.make("fixture-model")),
+    package: packageName,
+  }).map((item) => String(item.id))
+
 // Audit source: Variant.resolve in packages/core/src/variant.ts routes @opencode/ai/providers/openai through
 // openaiResponses (whose current fallback vocabulary includes xhigh) and
-// @opencode/ai/providers/openai-compatible/responses through openResponses (low/medium/high). These fixtures
-// record exact adapter variants only; the different high mappings are not a cross-provider equivalence claim.
+// @opencode/ai/providers/openai-compatible/responses through openResponses (low/medium/high). fixture-model is
+// synthetic: these rows exercise door-specific mapping and do not claim catalog support or tier equivalence.
 
 describe("D1 canonical effort tiers", () => {
   test("the target schema records exact variants and explicit omission separately from unsupported", () => {
     const decoded = Schema.decodeUnknownSync(ConfigModelRoutes.Target)({
-      model: "openai/gpt-5.6",
+      model: "openai/fixture-model",
       effort: rungs("low", "medium", "xhigh"),
     })
     expect(decoded).toMatchObject({ effort: { low: "low", medium: "medium", high: "xhigh" } })
@@ -52,14 +59,14 @@ describe("D1 canonical effort tiers", () => {
     const members = [
       {
         door: "openai",
-        model: "gpt-5.6",
-        variants: ["low", "medium", "high", "xhigh"],
+        model: "fixture-model",
+        variants: adapterVariants("openai", "@opencode/ai/providers/openai"),
         effort: rungs("low", "medium", "xhigh"),
       },
       {
         door: "openai-compatible",
-        model: "gpt-5.6",
-        variants: ["low", "medium", "high"],
+        model: "fixture-model",
+        variants: adapterVariants("openai-compatible", "@opencode/ai/providers/openai-compatible/responses"),
         effort: rungs("low", "medium", "high"),
       },
     ] as const
@@ -68,8 +75,8 @@ describe("D1 canonical effort tiers", () => {
       _tag: "resolved",
       tier: "high",
       members: [
-        { door: "openai", model: "gpt-5.6", nativeVariant: "xhigh" },
-        { door: "openai-compatible", model: "gpt-5.6", nativeVariant: "high" },
+        { door: "openai", model: "fixture-model", nativeVariant: "xhigh" },
+        { door: "openai-compatible", model: "fixture-model", nativeVariant: "high" },
       ],
     })
     expect(ModelRouteExpansion.resolveEffortTier(members, "max")).toMatchObject({
@@ -84,31 +91,31 @@ describe("D1 canonical effort tiers", () => {
       _tag: "resolved",
       tier: "medium",
       members: [
-        { door: "openai", model: "gpt-5.6", nativeVariant: "medium" },
-        { door: "openai-compatible", model: "gpt-5.6", nativeVariant: "medium" },
+        { door: "openai", model: "fixture-model", nativeVariant: "medium" },
+        { door: "openai-compatible", model: "fixture-model", nativeVariant: "medium" },
       ],
     })
   })
 
   test("expands per-target rung tables without changing the ordered medium provider/model sequence", () => {
-    const info = (door: string, offered: readonly string[]) => {
+    const info = (door: string, packageName: string) => {
       const providerID = Provider.ID.make(door)
       return [
         providerID,
         new Map([
           [
-            "gpt-5.6",
+            "fixture-model",
             {
-              ...Model.Info.default(providerID, Model.ID.make("gpt-5.6")),
-              variants: offered.map((id) => ({ id: Model.VariantID.make(id) })),
+              ...Model.Info.default(providerID, Model.ID.make("fixture-model")),
+              variants: adapterVariants(door, packageName).map((id) => ({ id: Model.VariantID.make(id) })),
             },
           ],
         ]),
       ] as const
     }
     const definitions = new Map([
-      info("openai", ["low", "medium", "high", "xhigh"]),
-      info("openai-compatible", ["low", "medium", "high"]),
+      info("openai", "@opencode/ai/providers/openai"),
+      info("openai-compatible", "@opencode/ai/providers/openai-compatible/responses"),
     ])
     const routes = new Map([
       [
@@ -116,9 +123,9 @@ describe("D1 canonical effort tiers", () => {
         {
           levels: ["low", "medium", "high"],
           targets: [
-            { model: { providerID: "openai", model: "gpt-5.6" }, effort: rungs("low", "medium", "xhigh") },
+            { model: { providerID: "openai", model: "fixture-model" }, effort: rungs("low", "medium", "xhigh") },
             {
-              model: { providerID: "openai-compatible", model: "gpt-5.6" },
+              model: { providerID: "openai-compatible", model: "fixture-model" },
               effort: rungs("low", "medium", "high"),
             },
           ],
@@ -138,8 +145,8 @@ describe("D1 canonical effort tiers", () => {
         medium: leaf.effort?.medium,
       })),
     ).toEqual([
-      { door: "openai", model: "gpt-5.6", medium: "medium" },
-      { door: "openai-compatible", model: "gpt-5.6", medium: "medium" },
+      { door: "openai", model: "fixture-model", medium: "medium" },
+      { door: "openai-compatible", model: "fixture-model", medium: "medium" },
     ])
     const medium = ModelRouteExpansion.resolveEffortTier(
       expanded.leaves.map((leaf) => ({
@@ -153,8 +160,8 @@ describe("D1 canonical effort tiers", () => {
     expect(medium._tag).toBe("resolved")
     if (medium._tag !== "resolved") throw new Error("medium fixture should resolve")
     expect(medium.members.map((member) => `${member.door}/${member.model}#${member.nativeVariant}`)).toEqual([
-      "openai/gpt-5.6#medium",
-      "openai-compatible/gpt-5.6#medium",
+      "openai/fixture-model#medium",
+      "openai-compatible/fixture-model#medium",
     ])
   })
 
@@ -163,14 +170,14 @@ describe("D1 canonical effort tiers", () => {
       [
         {
           door: "openai",
-          model: "gpt-5.6",
-          variants: ["low", "medium", "high", "xhigh"],
+          model: "fixture-model",
+          variants: adapterVariants("openai", "@opencode/ai/providers/openai"),
           effort: rungs("low", "medium", "xhigh"),
         },
         {
           door: "openai-compatible",
-          model: "gpt-5.6",
-          variants: ["low", "medium", "high"],
+          model: "fixture-model",
+          variants: adapterVariants("openai-compatible", "@opencode/ai/providers/openai-compatible/responses"),
           effort: rungs(false, "medium", "high"),
         },
       ],
@@ -179,7 +186,7 @@ describe("D1 canonical effort tiers", () => {
     expect(result).toMatchObject({
       _tag: "resolved",
       members: [{ door: "openai", nativeVariant: "low" }],
-      skipped: [{ _tag: "unsupported-tier", door: "openai-compatible", model: "gpt-5.6", tier: "low" }],
+      skipped: [{ _tag: "unsupported-tier", door: "openai-compatible", model: "fixture-model", tier: "low" }],
     })
   })
 
