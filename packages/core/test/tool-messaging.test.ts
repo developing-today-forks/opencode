@@ -150,60 +150,54 @@ const it = testEffect(
       Config.node.replace(config),
       Mcp.node.replace(emptyMcpLayer),
       Generate.node.replace(
-        Layer.succeed(
-          Generate.Service,
-          Generate.Service.of({
-            text: () => Effect.succeed('["2", "1"]'),
-            complete: () => Effect.die("unused"),
-            stream: () => Stream.die("unused"),
-            image: () => Effect.die("unused"),
-            decisions: () => Effect.die("unused"),
-            video: {
-              start: () => Effect.die("unused"),
-              status: () => Effect.die("unused"),
-              result: () => Effect.die("unused"),
-              cancel: () => Effect.die("unused"),
-            },
-          }),
-        ),
+        Layer.succeed(Generate.Service, Generate.Service.of({
+          text: () => Effect.succeed('["2", "1"]'),
+          complete: () => Effect.die("unused"),
+          stream: () => Stream.die("unused"),
+          image: () => Effect.die("unused"),
+          decisions: () => Effect.die("unused"),
+          video: {
+            start: () => Effect.die("unused"),
+            status: () => Effect.die("unused"),
+            result: () => Effect.die("unused"),
+            cancel: () => Effect.die("unused"),
+          },
+        })),
       ),
     ],
   ).pipe(Layer.provideMerge(config)),
 )
 
-const setup = (includeMcpx = false) =>
-  Effect.gen(function* () {
-    const plugins = yield* Plugin.Service
-    const sessions = yield* Session.Service
-    const location = yield* Location.Service
-    const pluginHost = yield* PluginHost.make(plugins, "test")
-    yield* MessagingTools.Plugin.effect(pluginHost)
-    if (includeMcpx) yield* McpxTool.Plugin.effect(pluginHost)
-    const root = yield* sessions.create({
-      location: Location.Ref.make({ directory: location.directory }),
-      title: "Lead",
-    })
-    const child = yield* sessions.create({ parentID: root.id, title: "Worker" })
-    const registry = yield* Tool.Service
-    const run = (sessionID: Session.ID, code: string) =>
-      executeTool(registry, {
-        sessionID,
-        ...toolIdentity,
-        call: { type: "tool-call", id: `call-${code}`, name: "execute", input: { code } },
-      }).pipe(
-        Effect.map((result) => {
-          const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
-          // Code Mode returns the script value as JSON text, or the error text when a tool throws.
-          return { status: result.status, text, value: /^[[{]/.test(text) ? JSON.parse(text) : undefined }
-        }),
-      )
-    return { root, child, registry, run }
-  })
+const setup = Effect.gen(function* () {
+  const plugins = yield* Plugin.Service
+  const sessions = yield* Session.Service
+  const location = yield* Location.Service
+  const pluginHost = yield* PluginHost.make(plugins, "test")
+  yield* MessagingTools.Plugin.effect(pluginHost)
+  const root = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }), title: "Lead" })
+  const child = yield* sessions.create({ parentID: root.id, title: "Worker" })
+  const registry = yield* Tool.Service
+  const run = (sessionID: Session.ID, code: string) =>
+    executeTool(registry, {
+      sessionID,
+      ...toolIdentity,
+      call: { type: "tool-call", id: `call-${code}`, name: "execute", input: { code } },
+    }).pipe(
+      Effect.map((result) => {
+        const text = result.content?.[0]?.type === "text" ? result.content[0].text : ""
+        // Code Mode returns the script value as JSON text, or the error text when a tool throws.
+        return { status: result.status, text, value: /^[[{]/.test(text) ? JSON.parse(text) : undefined }
+      }),
+    )
+  return { root, child, registry, run }
+})
 
 describe("MessagingTools", () => {
   it.effect("uses discovered comms entry points to message between sessions", () =>
     Effect.gen(function* () {
-      const { root, child, registry, run } = yield* setup(true)
+      const { root, child, registry, run } = yield* setup
+      const plugins = yield* Plugin.Service
+      yield* McpxTool.Plugin.effect(yield* PluginHost.make(plugins, "test"))
       const discovery = yield* executeTool(registry, {
         sessionID: child.id,
         ...toolIdentity,
@@ -237,7 +231,7 @@ describe("MessagingTools", () => {
 
   it.effect("registers three Code Mode tools in the comms namespace", () =>
     Effect.gen(function* () {
-      const { registry } = yield* setup()
+      const { registry } = yield* setup
       const catalog = (yield* registry.snapshot()).codeModeCatalog
       expect(catalog).toBeDefined()
       const listed = catalog ? codeModeListings(catalog) : []
@@ -251,7 +245,7 @@ describe("MessagingTools", () => {
 
   it.effect("sends, awaits and reads messages between sessions as the calling session", () =>
     Effect.gen(function* () {
-      const { root, child, run } = yield* setup()
+      const { root, child, run } = yield* setup
       const sent = yield* run(
         child.id,
         `return await tools.comms.msg({ to: "parent", text: "API ready?", deliver: "none" })`,
@@ -274,7 +268,7 @@ describe("MessagingTools", () => {
 
   it.effect("hides, inspects and searches with advanced reranking", () =>
     Effect.gen(function* () {
-      const { child, run } = yield* setup()
+      const { child, run } = yield* setup
       yield* run(
         child.id,
         `await tools.comms.msg({ topic: "notes", text: "rollout plan for friday" }); return await tools.comms.msg({ topic: "notes", text: "rollback steps" })`,
@@ -322,7 +316,7 @@ describe("MessagingTools", () => {
 
   it.effect("shows the chain, lists presets and topics, and reads logs", () =>
     Effect.gen(function* () {
-      const { root, child, run } = yield* setup()
+      const { root, child, run } = yield* setup
       const chain = yield* run(child.id, `return await tools.comms.sessions({})`)
       expect(chain.value.chain.map((node: { id: string }) => node.id)).toEqual([child.id, root.id])
       expect(chain.value.root).toBe(root.id)
@@ -365,7 +359,7 @@ describe("MessagingTools", () => {
 
   it.live("applies an edited messaging section to calls that never use a tool", () =>
     Effect.gen(function* () {
-      const { root, child } = yield* setup()
+      const { root, child } = yield* setup
       const test = yield* Config.Test
       const bus = yield* Bus.Service
       const messaging = yield* Messaging.Service
@@ -391,7 +385,7 @@ describe("MessagingTools", () => {
 
   it.effect("starts every request with the session start line", () =>
     Effect.gen(function* () {
-      const { root, child } = yield* setup()
+      const { root, child } = yield* setup
       const hooks = yield* PluginHooks.Service
       const request = (sessionID: Session.ID) =>
         hooks.trigger("session", "context", {
