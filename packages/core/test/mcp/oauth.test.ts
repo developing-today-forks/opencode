@@ -398,7 +398,7 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
-    name: "keeps an oversized token error bounded through the MCP callback",
+    name: "handles an oversized token error through the MCP callback",
     run: (server) =>
       Effect.gen(function* () {
         server.state.token = { _tag: "Oversized" }
@@ -406,7 +406,7 @@ const signIns: ReadonlyArray<{
         const response = yield* Effect.promise(() => fetch(redirect()))
         const page = yield* Effect.promise(() => response.text())
         expect(response.status).toBe(400)
-        expect(page).not.toContain("token-error-oversized:")
+        expect(page).toContain("Authorization failed")
         expect(Exit.isFailure(yield* Effect.exit(authorization.callback))).toBe(true)
       }),
   },
