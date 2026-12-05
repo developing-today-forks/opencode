@@ -3317,6 +3317,53 @@ describe("ModelResolver routes", () => {
     )
   })
 
+  it.effect("carries D1 native rungs through the selected nested route path", () => {
+    ModelRoute.resetHealth()
+    const a = model(Provider.aisdk("@ai-sdk/openai"), {
+      providerID: Provider.ID.make("pa"),
+      modelID: "luna",
+      settings: { apiKey: "key" },
+      variants: ["low", "medium", "xhigh"].map((id) => ({ id: VariantID.make(id) })),
+    })
+    const b = model(Provider.aisdk("@ai-sdk/openai"), {
+      providerID: Provider.ID.make("pb"),
+      modelID: "luna",
+      settings: { apiKey: "key" },
+      variants: ["low", "medium", "xhigh"].map((id) => ({ id: VariantID.make(id) })),
+    })
+    const rungs = (high: string) => ({ low: "low", medium: "medium", high })
+    const route = Info.make({
+      ...routed([a, b], {
+        nodes: [
+          { routeID: "selector", selection: "ordered", weights: [1, 1], children: [{ node: 1 }, { node: 2 }] },
+          { routeID: "left", selection: "ordered", weights: [1], children: [{ leaf: 0, effort: rungs("xhigh") }] },
+          { routeID: "right", selection: "ordered", weights: [1], children: [{ leaf: 1, effort: rungs("xhigh") }] },
+        ],
+        targetVariants: [{}, {}],
+      }),
+      variants: ["low", "medium", "high"].map((id) => ({ id: VariantID.make(id) })),
+    })
+
+    return withResolver([a, b], (resolver) =>
+      Effect.gen(function* () {
+        for (const [tier, expected] of [
+          ["low", "low"],
+          ["medium", "medium"],
+          ["high", "xhigh"],
+        ] as const) {
+          const resolved = yield* resolver.resolveModel(route, VariantID.make(tier))
+          expect(targetOf(resolved)).toBe("pa")
+          expect(resolved.routing?.target.variant).toBe(VariantID.make(expected))
+        }
+
+        const medium = yield* resolver.resolveModel(route, VariantID.make("medium"))
+        const fallback = yield* medium.routing!.fallback()
+        expect(targetOf(fallback!)).toBe("pb")
+        expect(fallback?.routing?.target.variant).toBe(VariantID.make("medium"))
+      }),
+    )
+  })
+
   it.effect("a requested route variant runs a target without a remap at the same native variant", () => {
     ModelRoute.resetHealth()
     const a = model(Provider.aisdk("@ai-sdk/openai"), {
