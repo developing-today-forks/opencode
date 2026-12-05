@@ -65,6 +65,7 @@ type Mode = "ok" | "quota" | "selection" | "failure" | "credits"
 let mode: Mode = "ok"
 const captured: CompletionInput[] = []
 const nativeDecisionCalls: Parameters<Generate.Interface["decisions"]>[0][] = []
+const decisionExecutorCalls: SystemOne.DecisionExecutorInput[] = []
 const fake = makeLocationNode({
   service: Generate.Service,
   layer: Layer.succeed(
@@ -505,6 +506,18 @@ const fakeSystemOne = makeLocationNode({
           },
         })
       },
+      decisionExecutor: {
+        run: (input) => {
+          decisionExecutorCalls.push(input)
+          return Effect.succeed({
+            model: input.model,
+            answers: { probe: { type: "noul", noul: 1 } },
+            decisionId: "decision-1",
+            finalLeg: "opencode-zen/jev-1.13-free",
+            pool: "decision-free",
+          })
+        },
+      },
     }),
   ),
   deps: [],
@@ -527,7 +540,7 @@ const systemOneCatalog = [
   systemOneModel("google", "unrelated-decision", "decision"),
 ]
 
-const systemOneProtocols = new Map([
+const systemOneProtocols = new Map<string, string>([
   ["opencode-zen/jev-1.13-free", "system-one"],
   ["typesafe-ai/jev-latest", "system-one"],
   ["openrouter/typesafe/jev-1.13", "system-one"],
@@ -613,15 +626,21 @@ it.live("systemone: Clef success is normalized to the standard {model, answers} 
 it.live("systemone: configured decision routes use the executor seam and return identity headers", () =>
   Effect.gen(function* () {
     nativeDecisionCalls.length = 0
+    decisionExecutorCalls.length = 0
     const handler = yield* setupSystemOne
     const res = yield* post(handler, "http://opencode.local/v1/systemone", {
       model: "opencode-route/decision",
       state: { request: "blue or table" },
       questions: probeBody.questions,
       "x-effort": "high",
+      "x-lean-order": ["fast", "accurate"],
+      "x-tags": ["support", "priority"],
+      "x-clauses": [{ name: "refund" }],
       "x-envelope": "full",
       "x-session": "session-1",
       "x-decision-id": "decision-1",
+      "x-max-tries": 2,
+      "x-default": { probe: { type: "choice", choice: "blue" } },
       "x-future": { ignored: true },
     })
     expect(res.status).toBe(200)
@@ -636,14 +655,35 @@ it.live("systemone: configured decision routes use the executor seam and return 
       "x-decision-id"?: string
       "x-envelope"?: string
       "x-future"?: unknown
+      "x-default"?: unknown
+      "x-lean-order"?: string[]
+      "x-tags"?: string[]
+      "x-clauses"?: unknown[]
+      "x-max-tries"?: number
     }
     expect(body.model).toBe("opencode-route/decision")
     expect(body.answers).toEqual({ probe: { type: "noul", noul: 1 } })
     expect(body["x-effort"]).toBe("high")
+    expect(body["x-lean-order"]).toEqual(["fast", "accurate"])
+    expect(body["x-tags"]).toEqual(["support", "priority"])
+    expect(body["x-clauses"]).toEqual([{ name: "refund" }])
+    expect(body["x-max-tries"]).toBe(2)
     expect(body["x-session"]).toBe("session-1")
     expect(body["x-decision-id"]).toBeUndefined()
     expect(body["x-envelope"]).toBeUndefined()
     expect(body["x-future"]).toBeUndefined()
+    expect(body["x-default"]).toEqual({ probe: { type: "choice", choice: "blue" } })
+    expect(decisionExecutorCalls).toHaveLength(1)
+    expect(decisionExecutorCalls[0]?.envelope).toEqual({
+      "x-effort": "high",
+      "x-lean-order": ["fast", "accurate"],
+      "x-tags": ["support", "priority"],
+      "x-clauses": [{ name: "refund" }],
+      "x-session": "session-1",
+      "x-decision-id": "decision-1",
+      "x-max-tries": 2,
+      "x-default": { probe: { type: "choice", choice: "blue" } },
+    })
     expect(nativeDecisionCalls).toHaveLength(0)
   }),
 )
@@ -663,12 +703,62 @@ it.live("systemone: only configured decision routes are accepted and the error m
         "opencode-zen/jev-1.13-free, typesafe-ai/jev-latest, openrouter/typesafe/jev-1.13, " +
         "opencode-zen/jev-1.13, @cf/cloudflare/clef*",
     )
+    const unconfiguredRoute = yield* post(handler, "http://opencode.local/v1/systemone", {
+      model: "opencode-route/decision-not-configured",
+      state: {},
+      questions: probeBody.questions,
+    })
+    expect(unconfiguredRoute.status).toBe(400)
+    const unconfiguredBody = (yield* Effect.promise(() => unconfiguredRoute.json())) as { error: string }
+    expect(unconfiguredBody.error).not.toContain("opencode-route/decision-not-configured")
+  }),
+)
+
+it.live("systemone: OpenAPI pins the standard body, recognized x-fields, response, and identity headers", () =>
+  Effect.gen(function* () {
+    const raw = yield* Effect.promise(() =>
+      fs.readFile(path.join(import.meta.dir, "../../protocol/openapi.json"), "utf8"),
+    )
+    const spec = JSON.parse(raw) as {
+      paths: {
+        "/v1/systemone": {
+          post: {
+            requestBody: {
+              content: {
+                "application/json": { schema: { required: string[]; properties: Record<string, unknown> } }
+              }
+            }
+            responses: {
+              "200": {
+                headers: Record<string, unknown>
+                content: {
+                  "application/json": { schema: { required: string[]; properties: Record<string, unknown> } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const operation = spec.paths["/v1/systemone"].post
+    const request = operation.requestBody.content["application/json"].schema
+    const response = operation.responses["200"]
+    expect(request.required).toEqual(["model", "state", "questions"])
+    expect(Object.keys(request.properties)).toContain("x-default")
+    expect(Object.keys(request.properties)).toContain("x-envelope")
+    expect(response.content["application/json"].schema.required).toEqual(["model", "answers"])
+    expect(Object.keys(response.headers).toSorted()).toEqual([
+      "x-opencode-decision-id",
+      "x-opencode-decision-leg",
+      "x-opencode-decision-pool",
+    ])
   }),
 )
 
 it.live("systemone: native models use the registered System One adapter and strip x-fields", () =>
   Effect.gen(function* () {
     nativeDecisionCalls.length = 0
+    decisionExecutorCalls.length = 0
     const handler = yield* setupSystemOne
     const state = { request: "Which word is a colour?" }
     const questions = {
@@ -717,6 +807,7 @@ it.live("systemone: native models use the registered System One adapter and stri
 it.live("systemone: malformed decision x-fields are 400 before dispatch, but native and Clef ignore them", () =>
   Effect.gen(function* () {
     nativeDecisionCalls.length = 0
+    decisionExecutorCalls.length = 0
     const handler = yield* setupSystemOne
     const invalidDecision = yield* post(handler, "http://opencode.local/v1/systemone", {
       model: "opencode-route/decision",
@@ -727,6 +818,28 @@ it.live("systemone: malformed decision x-fields are 400 before dispatch, but nat
     expect(invalidDecision.status).toBe(400)
     const invalidBody = (yield* Effect.promise(() => invalidDecision.json())) as { error: string }
     expect(invalidBody.error).toContain("x-effort")
+    expect(decisionExecutorCalls).toHaveLength(0)
+
+    for (const [field, value] of [
+      ["x-effort", "turbo"],
+      ["x-lean-order", "fast"],
+      ["x-tags", [1]],
+      ["x-clauses", {}],
+      ["x-session", 3],
+      ["x-decision-id", {}],
+      ["x-max-tries", 3],
+      ["x-default", { probe: { type: "choice", choice: "" } }],
+      ["x-envelope", true],
+    ] as const) {
+      const invalid = yield* post(handler, "http://opencode.local/v1/systemone", {
+        model: "opencode-route/decision",
+        state: {},
+        questions: probeBody.questions,
+        [field]: value,
+      })
+      expect(invalid.status).toBe(400)
+    }
+    expect(decisionExecutorCalls).toHaveLength(0)
     expect(nativeDecisionCalls).toHaveLength(0)
 
     const native = yield* post(handler, "http://opencode.local/v1/systemone", {
@@ -745,6 +858,19 @@ it.live("systemone: malformed decision x-fields are 400 before dispatch, but nat
       "x-effort": "turbo",
     })
     expect(clef.status).toBe(200)
+  }),
+)
+
+it.live("systemone: the existing Clef family grammar remains accepted", () =>
+  Effect.gen(function* () {
+    const handler = yield* setupSystemOne
+    const res = yield* post(handler, "http://opencode.local/v1/systemone", {
+      ...probeBody,
+      model: "@cf/cloudflare/clef-custom-model",
+    })
+    expect(res.status).toBe(200)
+    const body = (yield* Effect.promise(() => res.json())) as { model: string }
+    expect(body.model).toBe("@cf/cloudflare/clef-custom-model")
   }),
 )
 
