@@ -35,7 +35,11 @@ describe("experimental.decision config", () => {
             default: "decision-main",
             cloudflare: { neurons_per_utc_day: 2000 },
             fallback_pools: { low: "decision-low" },
-            default_answers: { q1: { type: "noul", noul: 1 } },
+            default_answers: {
+              q1: { type: "noul", noul: 1 },
+              q2: { type: "choice", choice: "criterion-a" },
+              q3: { type: "score", score: 2 },
+            },
           },
         },
       }).encoded,
@@ -44,7 +48,11 @@ describe("experimental.decision config", () => {
     if (!config) throw new Error("expected decision config")
     expect(ConfigDecision.withDefaults(config)).toEqual({
       default: "decision-main",
-      default_answers: { q1: { type: "noul", noul: 1 } },
+      default_answers: {
+        q1: { type: "noul", noul: 1 },
+        q2: { type: "choice", choice: "criterion-a" },
+        q3: { type: "score", score: 2 },
+      },
       cloudflare: { enabled: false, neurons_per_utc_day: 2000, paid_neuron_cap: null },
       lean: { delta: 0.05, step: 0.01 },
       fallback_pools: { low: "decision-low", medium: "workhorse", high: "summit" },
@@ -54,6 +62,13 @@ describe("experimental.decision config", () => {
   })
 
   test("reports malformed values and fails fast on invalid lean bounds or route references", () => {
+    const missingDefault = normalized({ experimental: { decision: { max_tries: 1 } } })
+    expect(
+      missingDefault.diagnostics.some(
+        (item) => item.path.join(".") === "experimental.decision" && item.message.includes("default"),
+      ),
+    ).toBe(true)
+
     const invalid = normalized({
       experimental: {
         decision: {
