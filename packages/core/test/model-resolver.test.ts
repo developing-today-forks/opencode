@@ -17,7 +17,7 @@ import fs from "node:fs/promises"
 import fsSync from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelResolver, UnsupportedTierError } from "@opencode/core/model-resolver"
 import { ModelRoute } from "@opencode/core/model-route"
 import type { QuotaSnapshot } from "@opencode/core/quota-snapshot"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
@@ -3391,6 +3391,8 @@ describe("ModelResolver routes", () => {
     return withResolver([a], (resolver) =>
       Effect.gen(function* () {
         const error = yield* resolver.resolveModel(route, VariantID.make("low")).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(UnsupportedTierError)
+        if (!(error instanceof UnsupportedTierError)) return
         expect(error.reason).toBe("conflicting-path-mappings")
         expect(error.skipped).toEqual([
           {
