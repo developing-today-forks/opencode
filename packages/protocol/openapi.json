@@ -6285,32 +6285,9 @@
         "responses": {
           "200": {
             "description": "Success",
-            "headers": {
-              "x-opencode-decision-id": {
-                "description": "Generated decision identity, present for configured decision routes.",
-                "schema": { "type": "string" }
-              },
-              "x-opencode-decision-leg": {
-                "description": "Final provider leg selected for a configured decision route.",
-                "schema": { "type": "string" }
-              },
-              "x-opencode-decision-pool": {
-                "description": "Decision pool used for a configured decision route.",
-                "schema": { "type": "string" }
-              }
-            },
             "content": {
               "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["model", "answers"],
-                  "properties": {
-                    "model": { "type": "string" },
-                    "answers": { "type": "object", "additionalProperties": true },
-                    "usage": { "type": "object", "additionalProperties": true }
-                  },
-                  "additionalProperties": true
-                }
+                "schema": {}
               }
             }
           },
@@ -6319,10 +6296,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": ["error"],
-                  "properties": { "error": { "type": "string" } },
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
                 }
               }
             }
@@ -6661,9 +6635,32 @@
         "responses": {
           "200": {
             "description": "Success",
+            "headers": {
+              "x-opencode-decision-id": {
+                "description": "Generated decision identity, present for configured decision routes.",
+                "schema": { "type": "string" }
+              },
+              "x-opencode-decision-leg": {
+                "description": "Final provider leg selected for a configured decision route.",
+                "schema": { "type": "string" }
+              },
+              "x-opencode-decision-pool": {
+                "description": "Decision pool used for a configured decision route.",
+                "schema": { "type": "string" }
+              }
+            },
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "required": ["model", "answers"],
+                  "properties": {
+                    "model": { "type": "string" },
+                    "answers": { "type": "object", "additionalProperties": true },
+                    "usage": { "type": "object", "additionalProperties": true }
+                  },
+                  "additionalProperties": true
+                }
               }
             }
           },
@@ -6672,7 +6669,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" } },
+                  "additionalProperties": true
                 }
               }
             }
@@ -6765,17 +6765,7 @@
           }
         },
         "description": "System One façade for the standard {model,state,questions} body. Decision model refs are accepted only when the exact opencode-route/decision* route exists in the loaded route registry; native refs are drawn from the current decision catalog and System One adapters; Clef refs keep the @cf/cloudflare/clef* grammar. Native and Clef requests forward only state and questions, preserving provider request/auth/error behavior and ignoring x-fields. Configured decision routes validate known x-fields before dispatch and ignore unknown x-fields. x-envelope: full echoes only recognized validated decision fields other than x-envelope and x-decision-id. Every successful response uses {model,answers,usage?}; decision identity is returned in x-opencode-decision-id, x-opencode-decision-leg, and x-opencode-decision-pool headers. Clef keeps its upstream request/auth/status/error behavior; its success body is normalized to the standard response. No session is created or stored by this façade.",
-        "summary": "Evaluate a System One decision request (systemone-standard)",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        }
+        "summary": "Evaluate a System One decision request (systemone-standard)"
       }
     },
     "/v1/models": {
