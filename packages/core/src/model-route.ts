@@ -5245,10 +5245,10 @@ export const effortForTarget = (
   definition: Definition,
   index: number,
   tier: "low" | "medium" | "high",
-): Model.VariantID | false | undefined => effortMappingsByTarget(definition, tier).get(index)?.values().next().value
+): ModelRouteExpansion.EffortRung | undefined => effortMappingsByTarget(definition, tier).get(index)?.values().next().value
 
 const effortMappingsByTarget = (definition: Definition, tier: "low" | "medium" | "high") => {
-  const mappings = new Map<number, Set<Model.VariantID | false | undefined>>()
+  const mappings = new Map<number, Set<ModelRouteExpansion.EffortRung | undefined>>()
   const walk = (
     nodeIndex: number,
     inherited: Model.VariantID | false | undefined,
@@ -5262,7 +5262,7 @@ const effortMappingsByTarget = (definition: Definition, tier: "low" | "medium" |
       const rung = inherited ?? child.effort?.[tier]
       if (child.leaf !== undefined) {
         const effective = rung ?? definition.targetVariants[child.leaf]?.effort?.[tier]
-        const values = mappings.get(child.leaf) ?? new Set<Model.VariantID | false | undefined>()
+        const values = mappings.get(child.leaf) ?? new Set<ModelRouteExpansion.EffortRung | undefined>()
         values.add(effective)
         mappings.set(child.leaf, values)
       }
