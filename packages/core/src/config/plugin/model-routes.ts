@@ -1671,6 +1671,7 @@ type RouteEffortOverlayApplication = {
 function applyRouteEffortOverlays(
   routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
   candidate: CandidateFn,
+  providerRoutes: ReadonlyMap<string, ModelRoute.ProviderRoute>,
 ): RouteEffortOverlayApplication {
   const diagnostics: string[] = []
   const inputs = new Map<string, ModelRouteExpansion.EffortOverlayPool<ConfigModelRoutes.Target>>()
@@ -1681,7 +1682,13 @@ function applyRouteEffortOverlays(
     const spec = targetSpec(target)
     const ref = targetRef(spec.model)
     const provider = String(ref.providerID)
-    if (provider === "*" || provider === String(ModelRoute.PROVIDER_ID) || ref.variant !== undefined) return undefined
+    if (
+      provider === "*" ||
+      provider === String(ModelRoute.PROVIDER_ID) ||
+      providerRoutes.has(provider) ||
+      ref.variant !== undefined
+    )
+      return undefined
     return provider + "/" + String(ref.id)
   }
   const modelTarget = (model: ConfigModel.Selection): ConfigModelRoutes.Target => ({ model })
@@ -1709,62 +1716,92 @@ function applyRouteEffortOverlays(
     }
     return { operations, ...(tier.references === undefined ? {} : { references: tier.references }) }
   }
-  for (const [id, route] of routes) {
-    if (route.effort === undefined) continue
-    const invalidForPool = (message: string) => {
-      invalid.add(id)
-      diagnostics.push("pool " + id + " is skipped: " + message)
+  const routeName = (name: string) => {
+    if (routes.has(name)) return name
+    const matches = [...routes.keys()].filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
+    return matches.length === 1 ? matches[0] : undefined
+  }
+  const requiredPools = new Set([...routes].filter(([, route]) => route.effort !== undefined).map(([id]) => id))
+  const pendingPools = [...requiredPools]
+  while (pendingPools.length > 0) {
+    const id = pendingPools.pop()!
+    const route = routes.get(id)
+    for (const reference of [
+      ...(route?.effort?.tiers?.low?.references ?? []),
+      ...(route?.effort?.tiers?.high?.references ?? []),
+    ]) {
+      const source = routeName(reference.sourcePool)
+      if (source === undefined || requiredPools.has(source)) continue
+      requiredPools.add(source)
+      if (routes.get(source)?.effort !== undefined) pendingPools.push(source)
     }
-    if (route.levels !== undefined && canonical.some((tier) => !route.levels?.includes(tier)))
-      invalidForPool("D1 effort overlays require low, medium, and high canonical levels")
-    if (
+  }
+  for (const [id, route] of routes) {
+    if (!requiredPools.has(id)) continue
+    const overlayRoute = route.effort !== undefined
+    const dynamic =
       route.include?.length ||
       route.exclude?.length ||
       route.contains?.length ||
       route.notContains?.length ||
       route.match !== undefined
-    )
+    if (!overlayRoute && (dynamic || route.targets === undefined || route.targets.length === 0)) continue
+    const invalidForPool = (message: string) => {
+      if (!overlayRoute) return
+      invalid.add(id)
+      diagnostics.push("pool " + id + " is skipped: " + message)
+    }
+    if (overlayRoute && route.levels !== undefined && canonical.some((tier) => !route.levels?.includes(tier)))
+      invalidForPool("D1 effort overlays require low, medium, and high canonical levels")
+    if (overlayRoute && dynamic)
       invalidForPool("D1 effort overlays require explicit targets, not dynamic selectors")
-    if (route.targets === undefined || route.targets.length === 0)
+    if (overlayRoute && (route.targets === undefined || route.targets.length === 0))
       invalidForPool("D1 effort overlays require a non-empty explicit medium target list")
     const seen = new Set<string>()
     const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    let validSource = route.targets !== undefined && route.targets.length > 0
     for (const target of route.targets ?? []) {
       const spec = targetSpec(target)
       const member = keyFor(target)
       if (member === undefined) {
         invalidForPool("D1 effort overlays require unpinned concrete provider/model targets")
+        validSource = false
         continue
       }
       if (seen.has(member)) {
         invalidForPool("duplicate medium member key " + JSON.stringify(member))
+        validSource = false
         continue
       }
       seen.add(member)
       targetByKey.set(member, target)
       if (spec.effort === undefined) {
         invalidForPool("medium target " + JSON.stringify(member) + " has no D1 native rung table")
+        validSource = false
         continue
       }
       medium.push({ member, value: target, native: spec.effort.medium })
     }
-    const low = convertTier(route.effort.tiers?.low)
-    const high = convertTier(route.effort.tiers?.high)
-    for (const overlay of [route.effort.tiers?.low, route.effort.tiers?.high]) {
-      for (const operation of overlay?.operations ?? []) {
-        if (operation.op === "add") {
-          const value = modelTarget(operation.model)
-          const actual = keyFor(value)
-          if (actual !== operation.member) invalidForPool("add member key must match its provider/model target")
-          targetByKey.set(operation.member, value)
+    if (!validSource && !overlayRoute) continue
+    const low = overlayRoute ? convertTier(route.effort?.tiers?.low) : undefined
+    const high = overlayRoute ? convertTier(route.effort?.tiers?.high) : undefined
+    if (overlayRoute) {
+      for (const overlay of [route.effort?.tiers?.low, route.effort?.tiers?.high]) {
+        for (const operation of overlay?.operations ?? []) {
+          if (operation.op === "add") {
+            const value = modelTarget(operation.model)
+            if (keyFor(value) !== operation.member)
+              invalidForPool("add member key must match its provider/model target")
+            targetByKey.set(operation.member, value)
+          }
+          if (operation.op === "replace")
+            operation.members.forEach((item) => {
+              const value = modelTarget(item.model)
+              if (keyFor(value) !== item.member)
+                invalidForPool("replace member key must match its provider/model target")
+              targetByKey.set(item.member, value)
+            })
         }
-        if (operation.op === "replace")
-          operation.members.forEach((item) => {
-            const value = modelTarget(item.model)
-            if (keyFor(value) !== item.member)
-              invalidForPool("replace member key must match its provider/model target")
-            targetByKey.set(item.member, value)
-          })
       }
     }
     inputs.set(id, { medium, ...(low ? { low } : {}), ...(high ? { high } : {}) })
@@ -1899,7 +1936,9 @@ function applyRouteEffortOverlays(
     delete next.effort
     effective.set(id, next)
   }
-  for (const id of invalid) effective.delete(id)
+  for (const id of invalid) {
+    if (routes.get(id)?.effort !== undefined) effective.delete(id)
+  }
   return { routes: effective, diagnostics, resolution, orderByPool }
 }
 
@@ -1928,7 +1967,7 @@ export function expand(
     if (!memo.has(key)) memo.set(key, rawCandidate(providerID, modelID))
     return memo.get(key)
   }
-  const overlays = applyRouteEffortOverlays(routes, candidate)
+  const overlays = applyRouteEffortOverlays(routes, candidate, providerRoutes)
   const shared: ExpandShared = {
     candidate,
     members: new Map(),
