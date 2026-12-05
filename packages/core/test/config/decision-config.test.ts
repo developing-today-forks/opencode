@@ -69,7 +69,10 @@ describe("experimental.decision config", () => {
         },
       },
     })
-    expect(invalid.diagnostics.some((item) => item.path.join(".") === "experimental.decision")).toBe(true)
+    const diagnostic = invalid.diagnostics.find((item) => item.path.join(".") === "experimental.decision")
+    expect(diagnostic).toBeDefined()
+    expect(diagnostic?.message).toContain("max_tries")
+    expect(diagnostic?.message).toContain("3")
     expect(
       Option.isNone(
         Schema.decodeUnknownOption(ConfigExperimental.Decision)({
@@ -92,7 +95,7 @@ describe("experimental.decision config", () => {
       fallback_pools: { low: "missing-low" },
     })
     expect(() => ConfigDecision.validateRoutes(config, new Set(["workhorse", "summit"]))).toThrow(
-      "experimental.decision.lean.step must be less than or equal to lean.delta",
+      "experimental.decision.lean.step 0.02 exceeds lean.delta 0.01",
     )
     expect(() =>
       ConfigDecision.validateRoutes(

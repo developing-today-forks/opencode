@@ -25,7 +25,9 @@ export function withDefaults(config: Decision) {
 
 export function validateRoutes(config: ReturnType<typeof withDefaults>, routeIDs: ReadonlySet<string>) {
   if (config.lean.step > config.lean.delta)
-    throw new Error("experimental.decision.lean.step must be less than or equal to lean.delta")
+    throw new Error(
+      `experimental.decision.lean.step ${config.lean.step} exceeds lean.delta ${config.lean.delta}`,
+    )
   if (!routeIDs.has(config.default))
     throw new Error(`experimental.decision.default route ${JSON.stringify(config.default)} does not exist`)
   for (const [tier, route] of Object.entries(config.fallback_pools))

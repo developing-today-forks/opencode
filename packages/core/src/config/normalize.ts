@@ -2,7 +2,7 @@ export * as ConfigNormalize from "./normalize.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "@opencode/util/record"
-import { Option, Result, Schema } from "effect"
+import { Option, Result, Schema, SchemaIssue, SchemaParser } from "effect"
 import { Info } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCommand } from "@opencode/schema/config/command"
@@ -57,6 +57,8 @@ const unsupportedExperimental = [
 const unsupportedProvider = ["id", "whitelist", "blacklist"] as const
 const unsupportedModel = ["release_date", "attachment", "reasoning", "temperature", "experimental"] as const
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
+const decodeDecision = SchemaParser.decodeUnknownResult(ConfigExperimental.Decision)
+const formatSchemaIssue = SchemaIssue.makeFormatterDefault()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -557,7 +559,11 @@ function normalizeExperimental(
       // `policies` merges into top-level `policies` in normalizePolicies; routing keys and aliases fold below.
       Object.entries(ConfigExperimental.Info.fields).forEach(([key, schema]) => {
         if (key === "policies" || foldedExperimental.has(key) || !own(experimental, key)) return
-        const value = decodeEncoded(schema, experimental[key], ["experimental", key], diagnostics)
+        const path = ["experimental", key]
+        const value =
+          key === "decision"
+            ? decodeDecisionConfig(experimental[key], path, diagnostics)
+            : decodeEncoded(schema, experimental[key], path, diagnostics)
         if (value !== undefined) result[key] = value
       })
       // Routing config (#1140): the canonical shape is `experimental.routes.*`; the flat
@@ -1026,6 +1032,22 @@ function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
 ) {
   const decoded = decodeOption(schema, value)
   if (Option.isSome(decoded)) return decoded.value
+  invalid(path, diagnostics)
+  return undefined
+}
+
+function decodeDecisionConfig(value: unknown, path: string[], diagnostics: Diagnostic[]) {
+  const decoded = decodeDecision(value, { errors: "all", onExcessProperty: "error" })
+  if (Result.isFailure(decoded)) {
+    diagnostics.push({
+      kind: "invalid",
+      path,
+      message: `rejected malformed decision config: ${formatSchemaIssue(decoded.failure)}`,
+    })
+    return undefined
+  }
+  const encoded = Schema.encodeUnknownOption(ConfigExperimental.Decision, options)(decoded.success)
+  if (Option.isSome(encoded)) return plain(encoded.value)
   invalid(path, diagnostics)
   return undefined
 }
