@@ -19,6 +19,7 @@ import { ModelRouteSchedule } from "./model-route-schedule.js"
 import { QuotaSnapshot } from "./quota-snapshot.js"
 import { QuotaCurrent } from "./quota-current.js"
 import { optional, PositiveInt } from "@opencode/schema/schema"
+import { exceeded, type TokenLimits as TokenLimitValues } from "./model-route-limits.js"
 
 export const PROVIDER_ID = Provider.ID.make("opencode-route")
 export const SETTING = "opencodeRoute"
@@ -162,6 +163,19 @@ const Budget = Schema.Struct({
 
 export type Budget = typeof Budget.Type
 
+const TokenLimits = Schema.Struct({
+  input: Schema.Union([PositiveInt, Schema.Null]),
+  output: Schema.Union([PositiveInt, Schema.Null]),
+  cache: Schema.Union([PositiveInt, Schema.Null]),
+  total: Schema.Union([PositiveInt, Schema.Null]),
+})
+
+const TargetTierLimits = Schema.Struct({
+  low: TokenLimits.pipe(optional),
+  medium: TokenLimits.pipe(optional),
+  high: TokenLimits.pipe(optional),
+})
+
 const Definition = Schema.Struct({
   id: Model.ID,
   /** The route's carried system prompt (config `system`, #1413), when one is declared. */
@@ -190,6 +204,8 @@ const Definition = Schema.Struct({
       context: Schema.Finite.pipe(optional),
     }),
   ).pipe(optional),
+  /** Parallel to `targets`: effective positive known caps for each D1 tier. Unknown metrics are null. */
+  targetTierLimits: Schema.Array(TargetTierLimits).pipe(optional),
   /** Weight changes in force across every route, from experimental.routes.schedules. */
   schedules: Schema.Array(WeightRule).pipe(optional),
   /** Parallel to `targets`, stored only for a route with `nestedTimeout: "own"`: the first-output wait of
@@ -4197,8 +4213,17 @@ export const contextCeiling = (definition: Definition, index: number): number | 
 }
 
 /** True when a request carrying `requestTokens` context tokens does not fit the leaf's ceiling, so the leaf is skipped like any other ineligible target. An unknown size never filters, and a leaf with no ceiling always fits. */
-export const overLimit = (definition: Definition, index: number, requestTokens: number | undefined): boolean => {
+export const overLimit = (
+  definition: Definition,
+  index: number,
+  requestTokens: number | undefined,
+  requestedVariant?: string,
+): boolean => {
   if (requestTokens === undefined) return false
+  const tier = requestedVariant === undefined ? undefined : ModelRouteExpansion.canonicalEffortTier(requestedVariant)
+  const tierLimits = tier === undefined ? undefined : definition.targetTierLimits?.[index]?.[tier]
+  if (tierLimits !== undefined)
+    return exceeded({ total: requestTokens }, tierLimits as TokenLimitValues).length > 0
   const ceiling = contextCeiling(definition, index)
   return ceiling !== undefined && requestTokens > ceiling
 }

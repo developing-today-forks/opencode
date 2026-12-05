@@ -71,6 +71,23 @@ export class UnsupportedTierError extends Schema.TaggedError<UnsupportedTierErro
   }
 }
 
+/** A D1 route rejected a request locally because every supported member exceeds its tier cap. */
+export class TierLimitExceededError extends Schema.TaggedError<TierLimitExceededError>()(
+  "SessionRunnerModel.TierLimitExceededError",
+  {
+    routeID: ID,
+    tier: Schema.Literals(["low", "medium", "high"]),
+    reason: Schema.Literal("tier-limit-exceeded"),
+    metric: Schema.Literals(["input", "output", "cache", "total"]),
+    requested: Schema.Int.check(Schema.isGreaterThan(0)),
+    limit: Schema.Int.check(Schema.isGreaterThan(0)),
+  },
+) {
+  override get message() {
+    return `Request exceeds ${this.tier} tier ${this.metric} limit for route ${this.routeID}: ${this.requested} > ${this.limit}`
+  }
+}
+
 export class UnsupportedPackageError extends Schema.TaggedError<UnsupportedPackageError>()(
   "SessionRunnerModel.UnsupportedPackageError",
   {
@@ -169,6 +186,7 @@ export type Error =
   | AliasResolutionError
   | VariantUnavailableError
   | UnsupportedTierError
+  | TierLimitExceededError
   | UnsupportedPackageError
   | ModelConfigurationError
   | ModelInitializationError
@@ -1256,6 +1274,35 @@ export const layer = Layer.effect(
         // A target whose remap sits the requested level out is never used at it, not even as a last resort.
         const sitsOut = (index: number) =>
           requestedVariant !== undefined && definition.targetVariants[index]?.map?.[requestedVariant] === false
+        const effortTier =
+          requestedVariant === undefined
+            ? undefined
+            : ModelRouteExpansion.canonicalEffortTier(String(requestedVariant))
+        if (effortTier !== undefined && definition.targetTierLimits !== undefined && requestTokens !== undefined) {
+          const applicable = definition.targets.flatMap((_, index) => {
+            const rung = definition.targetVariants[index]?.effort?.[effortTier]
+            return sitsOut(index) || rung === false ? [] : [index]
+          })
+          const exceededTargets = applicable.filter((index) =>
+            ModelRoute.overLimit(definition, index, requestTokens, requestedVariant),
+          )
+          if (applicable.length > 0 && exceededTargets.length === applicable.length) {
+            const limits = exceededTargets
+              .map((index) => definition.targetTierLimits?.[index]?.[effortTier]?.total)
+              .filter((limit): limit is number => limit !== undefined && limit !== null)
+            if (limits.length > 0) {
+              const limit = Math.max(...limits)
+              return yield* new TierLimitExceededError({
+                routeID: definition.id,
+                tier: effortTier,
+                reason: "tier-limit-exceeded",
+                metric: "total",
+                requested: requestTokens,
+                limit,
+              })
+            }
+          }
+        }
         while (triedTargets.size < definition.targets.length) {
           const indexes = definition.targets.flatMap((_, index) =>
             triedTargets.has(index) || sitsOut(index) ? [] : [index],
@@ -1296,7 +1343,7 @@ export const layer = Layer.effect(
             // cooldown or a provider hold rather than a soft budget: the request cannot be served
             // there. It is checked last so a target excluded for any existing reason keeps that
             // reason, and only a limit-only exclusion is attributed to the limit.
-            const isOverLimit = ModelRoute.overLimit(definition, index, requestTokens)
+            const isOverLimit = ModelRoute.overLimit(definition, index, requestTokens, requestedVariant)
             if (isOverLimit) overLimit.add(index)
             const credentialID = effectiveCredential(target, now)?.id
             const limited = rules ? ModelRoute.limitedUntil(target, now, credentialID) : 0

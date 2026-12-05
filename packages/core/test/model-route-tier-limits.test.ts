@@ -1,0 +1,71 @@
+import { describe, expect, test } from "bun:test"
+import FastCheck from "fast-check"
+import { exceeded, METRICS, strictest, type LimitSource } from "@opencode/core/model-route-limits"
+import { ModelRoute } from "@opencode/core/model-route"
+
+describe("D1 member and tier token limits", () => {
+  const cap = FastCheck.option(FastCheck.integer({ min: 1, max: 1_000_000 }), { nil: undefined })
+  const source = FastCheck.record({
+    input: cap,
+    output: cap,
+    cache: cap,
+    total: cap,
+  })
+
+  test("each effective metric is the minimum positive known bound and preserves unknowns", () => {
+    FastCheck.assert(
+      FastCheck.property(FastCheck.array(source, { maxLength: 20 }), (sources) => {
+        const limits = strictest(...(sources as LimitSource[]))
+        for (const metric of METRICS) {
+          const known = sources.map((item) => item[metric]).filter((item): item is number => item !== undefined)
+          expect(limits[metric]).toBe(known.length === 0 ? null : Math.min(...known))
+        }
+      }),
+    )
+  })
+
+  test("adding or tightening caps cannot increase an effective metric", () => {
+    FastCheck.assert(
+      FastCheck.property(FastCheck.array(source, { maxLength: 20 }), source, (sources, added) => {
+        const before = strictest(...(sources as LimitSource[]))
+        const after = strictest(...(sources as LimitSource[]), added as LimitSource)
+        for (const metric of METRICS) {
+          if (before[metric] !== null) expect(after[metric]).toBeLessThanOrEqual(before[metric]!)
+          else if (added[metric] !== undefined) expect(after[metric]).toBe(added[metric])
+          else expect(after[metric]).toBeNull()
+        }
+      }),
+    )
+  })
+
+  test("unknown request sizes do not gate, while a known total over cap does", () => {
+    const limits = strictest({ input: 100, output: 64, total: 120 })
+    expect(exceeded({ total: undefined }, limits)).toEqual([])
+    expect(exceeded({ total: 120 }, limits)).toEqual([])
+    expect(exceeded({ total: 121 }, limits)).toEqual(["total"])
+    expect(limits.cache).toBeNull()
+  })
+
+  test("requestTokens is checked against the selected member's selected tier total", () => {
+    const limits = (total: number | null) => ({ input: null, output: null, cache: null, total })
+    const definition = {
+      id: "pool",
+      targets: [
+        ModelRoute.ref({ providerID: "door-a", model: "model-a" }),
+        ModelRoute.ref({ providerID: "door-b", model: "model-b" }),
+      ],
+      targetVariants: [{}, {}],
+      targetTierLimits: [
+        { low: limits(80), medium: limits(200) },
+        { low: limits(160), medium: limits(160) },
+      ],
+      health: ModelRoute.policy(),
+      nodes: [{ selection: "ordered" as const, weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] }],
+    } as unknown as ModelRoute.Definition
+
+    expect(ModelRoute.overLimit(definition, 0, 100, "low")).toBe(true)
+    expect(ModelRoute.overLimit(definition, 1, 100, "low")).toBe(false)
+    expect(ModelRoute.overLimit(definition, 0, 100, "medium")).toBe(false)
+    expect(ModelRoute.overLimit(definition, 0, undefined, "low")).toBe(false)
+  })
+})

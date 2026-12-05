@@ -466,6 +466,7 @@ export const layer = Layer.effect(
             "SessionRunnerModel.UnsupportedCompactionError",
             "SessionRunnerModel.AliasResolutionError",
             "SessionRunnerModel.UnsupportedTierError",
+            "SessionRunnerModel.TierLimitExceededError",
           ],
           (error) => {
             const mapped: CompletionError = requested
@@ -473,7 +474,8 @@ export const layer = Layer.effect(
               : new UnavailableError({
                   message: error.message,
                   service:
-                    error._tag === "SessionRunnerModel.UnsupportedTierError"
+                    error._tag === "SessionRunnerModel.UnsupportedTierError" ||
+                    error._tag === "SessionRunnerModel.TierLimitExceededError"
                       ? ModelRoute.PROVIDER_ID
                       : error.providerID,
                 })
@@ -1019,13 +1021,15 @@ function resolutionError(ref: Model.Ref | undefined, type: Model.Type, error: Mo
       message: error.message,
       service:
         error._tag === "SessionRunnerModel.RouteUnavailableError" ||
-        error._tag === "SessionRunnerModel.UnsupportedTierError"
+        error._tag === "SessionRunnerModel.UnsupportedTierError" ||
+        error._tag === "SessionRunnerModel.TierLimitExceededError"
           ? ModelRoute.PROVIDER_ID
           : error.providerID,
     })
   switch (error._tag) {
     case "SessionRunnerModel.VariantUnavailableError":
     case "SessionRunnerModel.UnsupportedTierError":
+    case "SessionRunnerModel.TierLimitExceededError":
       return new InvalidRequestError({ message: error.message, field: "model.variant" })
     case "SessionRunnerModel.UnsupportedPackageError":
       return new UnsupportedModelError({
