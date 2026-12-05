@@ -507,6 +507,12 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
           continue
         }
         const incoming = sourceResult.members.filter((member) => !state.has(member.member))
+        const duplicateConflict = sourceResult.members.some((member) => {
+          const prior = native.get(member.member)
+          if (prior?.priority !== action.reference.priority || sameNative(prior.value, member.native)) return false
+          addError(name, tier, "equal-priority cross-pool native mappings conflict for " + JSON.stringify(member.member))
+          return true
+        })
         const conflicting = incoming.filter((member) => {
           const samePriority = signatures.get(String(action.reference.priority) + ":" + member.member)
           if (samePriority === "remove") {
@@ -519,7 +525,7 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
           }
           return false
         })
-        if (conflicting.length > 0) {
+        if (duplicateConflict || conflicting.length > 0) {
           referenceResults.push({
             destinationPool: name,
             destinationTier: tier,
