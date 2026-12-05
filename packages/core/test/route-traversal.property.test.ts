@@ -25,7 +25,7 @@ const member = (door: string, model: string, nativeVariant: string | undefined):
 })
 
 const memberFor = (id: number, omitted: boolean): D1ResolvedMember =>
-  member(id % 2 === 0 ? "vendor/door#one" : "vendor/door", id % 2 === 0 ? "model/a#b" : "model/a", omitted ? undefined : "v/a#b")
+  member(id % 2 === 0 ? "vendor/a" : "vendor/a/b", id % 2 === 0 ? "b/c" : "c", omitted ? undefined : id % 2 === 0 ? "v/x" : "x")
 
 const leafIdentity = (value: D1ResolvedMember): LeafIdentity => [
   value.door,
@@ -181,7 +181,7 @@ describe("ordered decision-pool traversal", () => {
         expect(new Set(attemptCalls).size).toBe(attemptCalls.length)
         expect(state.visitedPools.size).toBe(reference.expanded.size)
         expect(state.visitedLeaves.size).toBe(reference.reached.size)
-        expect(state.visitedPools.size + attemptCalls.length).toBeLessThanOrEqual(spec.nodes.length + reference.edgeCount + 1)
+        expect(state.visitedPools.size + state.visitedLeaves.size).toBeLessThanOrEqual(spec.nodes.length + reference.edgeCount + 1)
         if (reference.winner === undefined) {
           const covered = new Set(
             reference.events
@@ -225,5 +225,31 @@ describe("ordered decision-pool traversal", () => {
       { isTierLimitExceeded: () => false, isWalled: () => false, isBudgetClosed: () => false, attempt: () => "failed" },
     )
     expect(result.events.map((event) => event.outcome)).toEqual(["skipped-empty", "cycle-skipped"])
+  })
+
+  test("tier-limit preflight precedes wall and budget checks and skipped leaves are never attempted", () => {
+    const leaf = { kind: "leaf", member: member("door", "model", "variant") } as const
+    const calls: string[] = []
+    const result = walkDecisionPools(
+      [leaf],
+      { visitedPools: new Set(), visitedLeaves: new Map() },
+      {
+        isTierLimitExceeded: () => true,
+        isWalled: () => {
+          calls.push("wall")
+          return true
+        },
+        isBudgetClosed: () => {
+          calls.push("budget")
+          return true
+        },
+        attempt: () => {
+          calls.push("attempt")
+          return "failed"
+        },
+      },
+    )
+    expect(result.events.map((event) => event.outcome)).toEqual(["tier-limit-exceeded"])
+    expect(calls).toEqual([])
   })
 })
