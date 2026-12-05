@@ -8,6 +8,7 @@ import type { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { CacheFormat } from "@opencode/schema/model-compatibility"
 import { Effect, Result } from "effect"
 import { Config } from "../../config.js"
+import { ConfigDecision } from "../../config/decision.js"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { applyModelConfig } from "./provider.js"
 import { Model } from "../../model.js"
@@ -155,8 +156,9 @@ export const Plugin = define({
     let reportedByModels: ReadonlySet<string> = new Set()
 
     yield* ctx.provider.transform((providers) => {
-      if (providers.get(ModelRoute.PROVIDER_ID)) return
       const routes = configuredRoutes(loaded.entries)
+      validateDecisionConfig(loaded.entries, routes)
+      if (providers.get(ModelRoute.PROVIDER_ID)) return
       // Provider routes are addressable directly (#1720), so a config declaring only
       // provider routes still has work to do here.
       if (routes.size === 0 && declaredProviderRouteIDs(loaded.entries).size === 0) return
@@ -232,6 +234,7 @@ export const Plugin = define({
     // current model ids and rewrite the stored targets in place.
     yield* ctx.model.transform((models) => {
       const routes = configuredRoutes(loaded.entries)
+      validateDecisionConfig(loaded.entries, routes)
       if (routes.size === 0) return
       const windows = configuredWindows(loaded.entries)
       for (const routeModel of models.list(ModelRoute.PROVIDER_ID)) {
@@ -810,6 +813,14 @@ export function configuredRoutes(entries: readonly Entry[]) {
       Object.entries(entry.info.experimental?.routes?.models ?? {}).forEach(([id, route]) => routes.set(id, route))
     })
   return routes
+}
+
+function validateDecisionConfig(entries: readonly Entry[], routes: ReadonlyMap<string, ConfigModelRoutes.Route>) {
+  const decision = entries.findLast(
+    (entry): entry is Document => entry.type === "document" && entry.info.experimental?.decision !== undefined,
+  )?.info.experimental?.decision
+  if (decision === undefined) return
+  ConfigDecision.validateRoutes(ConfigDecision.withDefaults(decision), new Set(routes.keys()))
 }
 
 /** The provider-route ids the config declares, before validation: the reference set for

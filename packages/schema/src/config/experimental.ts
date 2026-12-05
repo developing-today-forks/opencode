@@ -46,6 +46,41 @@ export class Routes extends Schema.Class<Routes>("ConfigExperimental.Routes")({
   }).pipe(optional),
 }) {}
 
+const DecisionAnswerSeed = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("noul"), noul: Schema.Literals([0, 1]) }),
+  Schema.Struct({ type: Schema.Literal("choice"), choice: Schema.String.check(Schema.isMinLength(1)) }),
+  Schema.Struct({ type: Schema.Literal("score"), score: NonNegativeInt }),
+])
+const DecisionLeanNumber = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+const DecisionRoute = Schema.String.check(Schema.isMinLength(1))
+
+export class DecisionCloudflare extends Schema.Class<DecisionCloudflare>("ConfigExperimental.DecisionCloudflare")({
+  enabled: Schema.Boolean.pipe(optional),
+  neurons_per_utc_day: PositiveInt.pipe(optional),
+  paid_neuron_cap: Schema.NullOr(PositiveInt).pipe(optional),
+}) {}
+
+export class DecisionLeanConfig extends Schema.Class<DecisionLeanConfig>("ConfigExperimental.DecisionLean")({
+  delta: DecisionLeanNumber.pipe(optional),
+  step: DecisionLeanNumber.pipe(optional),
+}) {}
+
+export class DecisionFallbackPools extends Schema.Class<DecisionFallbackPools>("ConfigExperimental.DecisionFallbackPools")({
+  low: DecisionRoute.pipe(optional),
+  medium: DecisionRoute.pipe(optional),
+  high: DecisionRoute.pipe(optional),
+}) {}
+
+export class Decision extends Schema.Class<Decision>("ConfigExperimental.Decision")({
+  default: DecisionRoute,
+  default_answers: Schema.Record(Schema.String, DecisionAnswerSeed).pipe(optional),
+  cloudflare: DecisionCloudflare.pipe(optional),
+  lean: DecisionLeanConfig.pipe(optional),
+  fallback_pools: DecisionFallbackPools.pipe(optional),
+  max_tries: Schema.Literals([1, 2]).pipe(optional),
+  max_repairs_per_answer: Schema.Literals([0, 1]).pipe(optional),
+}) {}
+
 /** Quota-error demotion policy (#1151, design §6 of
  * specs/2026-11-01T04-10-00Z_design_openai-facades.md): how many quota failures
  * inside a rolling window demote a route target. Both fields are optional; an
@@ -73,6 +108,10 @@ export class ModelRouteDemotion extends Schema.Class<ModelRouteDemotion>(
 export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   aliases: ConfigAlias.Info.annotate({
     description: "Configured aliases for providers, models, and effort levels/variants",
+  }).pipe(optional),
+  decision: Decision.annotate({
+    description:
+      "Experimental decision defaults and route validation. This block is opt-in; omitting it preserves the V1 decision path.",
   }).pipe(optional),
   portable_shell_scanner: Schema.Boolean.annotate({
     description: "Deprecated: the built-in shell permission scanner is now always enabled.",
