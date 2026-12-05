@@ -10,7 +10,10 @@ export function strictest(...sources: readonly LimitSource[]): TokenLimits {
     METRICS.map((metric) => {
       const values = sources
         .map((source) => source[metric])
-        .filter((value): value is number => Number.isSafeInteger(value) && value > 0)
+        .filter(
+          (value): value is number =>
+            value !== undefined && value !== null && Number.isSafeInteger(value) && value > 0,
+        )
       return [metric, values.length === 0 ? null : Math.min(...values)]
     }),
   ) as TokenLimits
