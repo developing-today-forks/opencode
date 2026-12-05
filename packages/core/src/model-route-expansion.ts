@@ -294,7 +294,7 @@ export function resolveEffortOverlays<T>(pools: ReadonlyMap<string, EffortOverla
     }
     if (where.kind === "first") return [...keys, ...order]
     if (where.kind === "last") return [...order, ...keys]
-    const anchor = order.indexOf("anchor" in where ? where.anchor : "")
+    const anchor = order.indexOf(where.anchor!)
     if (anchor < 0) {
       addError(pool, tier, "insertion anchor " + JSON.stringify(where.anchor) + " is missing")
       return undefined
