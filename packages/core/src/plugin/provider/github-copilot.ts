@@ -28,13 +28,13 @@ const pollingSafetyMargin = 3000
  * `interval` was only floored (#915): a large or unit-confused value (600
  * for a 600-second wait in milliseconds, say) made the first sleep outlast
  * the integration layer's 10-minute attempt lifetime, silently guaranteeing
- * a login timeout. Non-positive and non-finite values take the 5-second
- * fallback and the result is clamped to [1s, 60s] — the sibling flows'
+ * a login timeout. Missing, non-positive, and non-finite values take the
+ * 5-second fallback and the result is clamped to [1s, 60s] — the sibling flows'
  * deviceIntervalMs shape (opencode.ts, #880) plus a ceiling low enough to
  * poll many times within the attempt lifetime; the poll loop adds
  * pollingSafetyMargin on top of every wait. */
-export const deviceIntervalMs = (interval: number): number => {
-  const seconds = Number.isFinite(interval) && interval > 0 ? interval : 5
+export const deviceIntervalMs = (interval?: number): number => {
+  const seconds = typeof interval === "number" && Number.isFinite(interval) && interval > 0 ? interval : 5
   return Math.min(Math.max(seconds, 1), 60) * 1000
 }
 /** The wait after a `slow_down` response. RFC 8628 says the client must
