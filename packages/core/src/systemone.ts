@@ -381,7 +381,7 @@ export interface DecisionExecutorResult {
 }
 
 export interface DecisionExecutor {
-  readonly run: (input: DecisionExecutorInput) => Effect.Effect<DecisionExecutorResult, Error>
+  readonly run: (input: DecisionExecutorInput) => Effect.Effect<DecisionExecutorResult, UnavailableError>
 }
 
 export interface Interface {
