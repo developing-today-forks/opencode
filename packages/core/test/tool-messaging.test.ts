@@ -237,7 +237,7 @@ describe("MessagingTools", () => {
 
   it.effect("registers three Code Mode tools in the comms namespace", () =>
     Effect.gen(function* () {
-      const { registry } = yield* setup
+      const { registry } = yield* setup()
       const catalog = (yield* registry.snapshot()).codeModeCatalog
       expect(catalog).toBeDefined()
       const listed = catalog ? codeModeListings(catalog) : []
@@ -251,7 +251,7 @@ describe("MessagingTools", () => {
 
   it.effect("sends, awaits and reads messages between sessions as the calling session", () =>
     Effect.gen(function* () {
-      const { root, child, run } = yield* setup
+      const { root, child, run } = yield* setup()
       const sent = yield* run(
         child.id,
         `return await tools.comms.msg({ to: "parent", text: "API ready?", deliver: "none" })`,
@@ -274,7 +274,7 @@ describe("MessagingTools", () => {
 
   it.effect("hides, inspects and searches with advanced reranking", () =>
     Effect.gen(function* () {
-      const { child, run } = yield* setup
+      const { child, run } = yield* setup()
       yield* run(
         child.id,
         `await tools.comms.msg({ topic: "notes", text: "rollout plan for friday" }); return await tools.comms.msg({ topic: "notes", text: "rollback steps" })`,
@@ -322,7 +322,7 @@ describe("MessagingTools", () => {
 
   it.effect("shows the chain, lists presets and topics, and reads logs", () =>
     Effect.gen(function* () {
-      const { root, child, run } = yield* setup
+      const { root, child, run } = yield* setup()
       const chain = yield* run(child.id, `return await tools.comms.sessions({})`)
       expect(chain.value.chain.map((node: { id: string }) => node.id)).toEqual([child.id, root.id])
       expect(chain.value.root).toBe(root.id)
@@ -365,7 +365,7 @@ describe("MessagingTools", () => {
 
   it.live("applies an edited messaging section to calls that never use a tool", () =>
     Effect.gen(function* () {
-      const { root, child } = yield* setup
+      const { root, child } = yield* setup()
       const test = yield* Config.Test
       const bus = yield* Bus.Service
       const messaging = yield* Messaging.Service
@@ -391,7 +391,7 @@ describe("MessagingTools", () => {
 
   it.effect("starts every request with the session start line", () =>
     Effect.gen(function* () {
-      const { root, child } = yield* setup
+      const { root, child } = yield* setup()
       const hooks = yield* PluginHooks.Service
       const request = (sessionID: Session.ID) =>
         hooks.trigger("session", "context", {
