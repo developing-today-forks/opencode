@@ -1262,6 +1262,12 @@ function expandCollected(
     for (const target of current.targets ?? []) {
       const spec = targetSpec(target)
       const ref = targetRef(spec.model)
+      if (spec.effort !== undefined && (ref.variant !== undefined || inheritedVariant !== undefined)) {
+        diagnostics.push(
+          `pool ${routeID} target ${ref.providerID}/${ref.id} combines a D1 effort table with a pinned variant, so the target is skipped`,
+        )
+        continue
+      }
       if (spec.until !== undefined && Date.now() >= spec.until) continue
       // A per-target limit composes down the reach path: the smallest ceiling wins, so a
       // nested-route reference's own limit caps every leaf reached through it.

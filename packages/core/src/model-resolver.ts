@@ -1561,10 +1561,17 @@ export const layer = Layer.effect(
                       ? requestedVariant
                       : undefined
                 : targetVariants?.default
+          const hasEffortRung = effortTier !== undefined && targetVariants?.effort !== undefined
+          const servedVariant = hasEffortRung
+            ? typeof effortRung === "string"
+              ? VariantID.make(effortRung)
+              : undefined
+            : target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped))
+          const sourceForLoad = hasEffortRung ? { ...source, defaultVariant: undefined, lockVariant: false } : source
           const resolved = yield* Effect.result(
             load(
-              source,
-              target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped)),
+              sourceForLoad,
+              servedVariant,
               definition.targetCacheFormats?.[index]?.cacheFormat,
             ),
           )
@@ -1579,7 +1586,7 @@ export const layer = Layer.effect(
               undefined,
               locationDirectory,
               probeClaim,
-              target.variant ?? mapped,
+              servedVariant,
             )
             lastError = resolved.failure
             // A request never went out, but the reason a configured target could not be used is
@@ -1638,7 +1645,7 @@ export const layer = Layer.effect(
                     connection.type === "credential" &&
                     connection.id !== servingID &&
                     !tried.has(connection.id) &&
-                    ModelRoute.credentialCooldownUntil(target, connection.id, at, target.variant ?? mapped) <= at &&
+                    ModelRoute.credentialCooldownUntil(target, connection.id, at, servedVariant) <= at &&
                     ModelRoute.credentialQuotaBlocked(connection.id, at, locationDirectory) === undefined &&
                     !ModelRoute.demoted(target, at, connection.id, locationDirectory),
                 )
@@ -1653,7 +1660,7 @@ export const layer = Layer.effect(
                     .resolve(candidate)
                     .pipe(Effect.orElseSucceed(() => undefined))
                   const account = value?.metadata?.accountID
-                  const sourceEntries = Object.entries(source.headers ?? {})
+                  const sourceEntries = Object.entries(sourceForLoad.headers ?? {})
                   // Only a catalog that already carries the account header gets it rewritten:
                   // other providers' credentials can also expose an accountID metadata value
                   // (the OpenCode provider stores user.id there), and it must not leak into a
@@ -1664,12 +1671,12 @@ export const layer = Layer.effect(
                   )
                   const refreshed =
                     hadAccountHeader && typeof account === "string"
-                      ? { ...source, headers: { ...headers, "chatgpt-account-id": account } }
-                      : { ...source, headers }
+                      ? { ...sourceForLoad, headers: { ...headers, "chatgpt-account-id": account } }
+                      : { ...sourceForLoad, headers }
                   const retried = yield* Effect.result(
                     load(
                       refreshed,
-                      target.variant ?? (mapped === undefined ? undefined : VariantID.make(mapped)),
+                      servedVariant,
                       definition.targetCacheFormats?.[index]?.cacheFormat,
                     ),
                   )
