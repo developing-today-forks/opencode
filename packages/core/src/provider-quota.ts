@@ -86,17 +86,23 @@ export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* 
   const credentials = yield* Credential.Service
   const stored = yield* credentials.list(Integration.ID.make(providerID))
   const selected = stored.at(-1)
-  const selectedCredential =
-    selected && Credential.isSessionCookie(selected.value)
-      ? selected
-      : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
-  if (!selectedCredential || !Credential.isSessionCookie(selectedCredential.value)) return undefined
-  const cookie = selectedCredential.value
-  const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
-  if (!quotaCredential) return undefined
+  const active = selected && Credential.isSessionCookie(selected.value) ? selected : undefined
+  const quotaOnly = stored.findLast(
+    (item) => item !== active && Credential.isSessionCookie(item.value) && item.value.quotaOnly === true,
+  )
+  // The active cookie wins when it can actually be used; an active cookie that cannot be
+  // normalized (empty, or carrying CR/LF) must not shadow a valid quota-only cookie (#3041).
+  const attempt = [active, quotaOnly].flatMap((item) => {
+    if (!item || !Credential.isSessionCookie(item.value)) return []
+    const cookie = item.value
+    const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
+    return quotaCredential ? [{ credential: item, cookie, quotaCredential }] : []
+  })[0]
+  if (!attempt) return undefined
+  const { credential: selectedCredential, cookie, quotaCredential } = attempt
   const now = yield* Clock.currentTimeMillis
   const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join(
-    "\u0000",
+    "^@",
   )
   const sharedAnswer = shared(key, now, () =>
     fetchOpenDesignSessionQuota(emptyContext(options?.fetchImpl), quotaCredential),
