@@ -122,3 +122,5 @@ export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["
   }).model(modelID)
 
 export * as ClaudeCode from "./claude-code.js"
+export { beginClaudeCodeSignIn } from "./claude-code-auth.js"
+export type { ClaudeCodeSignIn } from "./claude-code-auth.js"
