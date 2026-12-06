@@ -232,6 +232,36 @@ describe("PtyTool", () => {
       ),
     ))
 
+  test("spawn rejects args for a default-shell spawn instead of bypassing shell policy", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          deniedShell = /DENIED_BY_SHELL_POLICY/
+          const denied = yield* executeTool(
+            registry,
+            call({ action: "spawn", args: ["-c", "printf DENIED_BY_SHELL_POLICY"] }),
+          )
+          expect(denied.status).toBe("error")
+          const listed = yield* executeTool(registry, call({ action: "list" }, "call-list-args-denied"))
+          expect(textOf(listed)).toBe("No terminals in this session.")
+          deniedShell = undefined
+        }),
+      ),
+    ))
+
+  test("default-shell spawn without args still starts a terminal", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          const spawned = yield* executeTool(registry, call({ action: "spawn", title: "default shell test" }))
+          expect(spawned.status).toBe("completed")
+          const id = ptyIDFrom(textOf(spawned))
+          const killed = yield* executeTool(registry, call({ action: "kill", id }, "call-kill-default"))
+          expect(killed.status).toBe("completed")
+        }),
+      ),
+    ))
+
   test("write scans submitted lines against shell policy, including lines split across writes", () =>
     withDirectory((directory) =>
       withSession(directory, (registry) =>
