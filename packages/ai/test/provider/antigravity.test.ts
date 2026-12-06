@@ -1037,6 +1037,28 @@ it.effect("Antigravity retries exactly once on a 401 with a refreshed credential
   }),
 )
 
+it.effect("Antigravity second 401 is terminal after exactly one retry", () =>
+  Effect.gen(function* () {
+    let calls = 0
+    const result = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.sync(() => {
+            calls += 1
+            return input.respond(JSON.stringify({ error: { message: "unauthorized" } }), {
+              status: 401,
+              headers: { "content-type": "application/json" },
+            })
+          }),
+        ),
+      ),
+      Effect.result,
+    )
+    expect(result._tag).toBe("Failure")
+    expect(calls).toBe(2)
+  }),
+)
+
 it.effect("Antigravity tool_choice: string forms keep the door's bare modes", () =>
   Effect.gen(function* () {
     const tools = [

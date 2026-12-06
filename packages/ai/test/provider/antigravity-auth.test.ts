@@ -4,6 +4,7 @@ import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import {
   CLIENT_SECRET_NOT_FOUND_MESSAGE,
+  createTokenManager,
   FALLBACK_UA,
   parseKeyringCreds,
   refresh,
@@ -23,6 +24,40 @@ afterAll(() => {
 })
 
 describe("Antigravity token refresh bounding (#1469)", () => {
+  it.effect("refreshes an unexpired keyring access token after an upstream rejection", () =>
+    Effect.gen(function* () {
+      let refreshCalls = 0
+      let observedRefreshToken: string | undefined
+      const layer = handlerLayer((input) =>
+        Effect.sync(() => {
+          refreshCalls += 1
+          const body = new URLSearchParams(input.body)
+          observedRefreshToken = body.get("refresh_token") ?? undefined
+          return input.respond(JSON.stringify({ access_token: "fresh-token", expires_in: 3600 }), {
+            headers: { "content-type": "application/json" },
+          })
+        }),
+      )
+      const manager = createTokenManager({
+        readKeyringCreds: async () => ({
+          accessToken: "rejected-keyring-token",
+          refreshToken: "refresh-fixture",
+          expiryMs: Date.now() + 3_600_000,
+        }),
+        refresh: (refreshToken) => Effect.runPromise(refresh(refreshToken).pipe(Effect.provide(layer))),
+      })
+
+      const first = yield* Effect.tryPromise(() => manager.loadToken())
+      manager.invalidate()
+      const retry = yield* Effect.tryPromise(() => manager.loadToken())
+
+      expect(first.accessToken).toBe("rejected-keyring-token")
+      expect(retry.accessToken).toBe("fresh-token")
+      expect(refreshCalls).toBe(1)
+      expect(observedRefreshToken).toBe("refresh-fixture")
+    }),
+  )
+
   it.effect("refreshes with the provisioned client secret and no agy executable", () =>
     Effect.gen(function* () {
       let observed: { method: string; url: string; body: string } | undefined

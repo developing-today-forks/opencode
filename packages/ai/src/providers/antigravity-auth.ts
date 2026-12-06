@@ -51,14 +51,6 @@ interface TokenState {
   readonly expiryMs: number
 }
 
-let cached: TokenState | undefined
-let inflight: Promise<TokenState> | undefined
-
-/** Drop the in-memory access token (upstream 401: re-read + refresh on next use). */
-export const invalidate = () => {
-  cached = undefined
-}
-
 const parseExpiry = (value: unknown) => {
   if (typeof value !== "string" || !value) return 0
   const parsed = Date.parse(value.replace(/(\.\d{3})\d+/, "$1"))
@@ -103,7 +95,7 @@ const readKeyringCreds = async (): Promise<KeyringCreds> => {
 }
 
 const loadTokenEffect = Effect.tryPromise({
-  try: () => loadToken(),
+  try: () => tokenManager.loadToken(),
   catch: (cause: unknown) =>
     new MissingCredentialError(
       "antigravity keyring",
@@ -213,25 +205,60 @@ export const refresh = (
     }),
   )
 
-const loadToken = (): Promise<TokenState> => {
-  if (cached && cached.expiryMs - Date.now() > 60_000) return Promise.resolve(cached)
-  if (inflight) return inflight
-  inflight = (async () => {
-    try {
-      const creds = await readKeyringCreds()
-      const accessToken = creds.accessToken?.trim()
-      if (accessToken && creds.expiryMs - Date.now() > 60_000) {
-        cached = { accessToken, expiryMs: creds.expiryMs }
+export const createTokenManager = (dependencies: {
+  readonly readKeyringCreds: () => Promise<KeyringCreds>
+  readonly refresh: (refreshToken: string) => Promise<TokenState>
+}) => {
+  let cached: TokenState | undefined
+  let inflight: Promise<TokenState> | undefined
+  let invalidation = 0
+  let refreshedForInvalidation = 0
+
+  /** A rejected but still-unexpired keyring access token must be exchanged before it is reused. */
+  const invalidate = () => {
+    cached = undefined
+    invalidation += 1
+  }
+
+  const loadToken = (): Promise<TokenState> => {
+    const requestInvalidation = invalidation
+    if (cached && cached.expiryMs - Date.now() > 60_000 && requestInvalidation === refreshedForInvalidation)
+      return Promise.resolve(cached)
+    if (inflight) return inflight
+    inflight = (async () => {
+      try {
+        const creds = await dependencies.readKeyringCreds()
+        const accessToken = creds.accessToken?.trim()
+        if (
+          accessToken &&
+          creds.expiryMs - Date.now() > 60_000 &&
+          requestInvalidation === invalidation &&
+          requestInvalidation === refreshedForInvalidation
+        ) {
+          cached = { accessToken, expiryMs: creds.expiryMs }
+          return cached
+        }
+        cached = await dependencies.refresh(creds.refreshToken)
+        refreshedForInvalidation = requestInvalidation
         return cached
+      } finally {
+        inflight = undefined
       }
-      cached = await Effect.runPromise(refresh(creds.refreshToken).pipe(Effect.provide(FetchHttpClient.layer)))
-      return cached
-    } finally {
-      inflight = undefined
-    }
-  })()
-  return inflight
+    })()
+    return inflight
+  }
+
+  return { invalidate, loadToken }
 }
+
+const tokenManager = createTokenManager({
+  readKeyringCreds,
+  refresh: (refreshToken) =>
+    Effect.runPromise(refresh(refreshToken).pipe(Effect.provide(FetchHttpClient.layer))),
+})
+
+/** Drop the in-memory access token (upstream 401: re-read + refresh on next use). */
+export const invalidate = tokenManager.invalidate
 
 /**
  * Bearer auth whose credential is the keyring access token, refreshed in
