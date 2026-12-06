@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
-import { AI, LanguageModel, ToolDefinition } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { LanguageModel, ToolDefinition } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/schema/agent"
 import type { Entry } from "@opencode/schema/config"
@@ -15,7 +14,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { Context, DateTime, Effect, Layer, Stream } from "effect"
+import { DateTime, Effect, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -73,6 +72,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         "@openchamber/opencode-claude",
         "@openchamber/opencode-claude",
       )
+      yield* hooks.register("session", "http.request", () => Effect.void)
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
       const seatedModel = SessionRunnerModel.resolved(
         LanguageModel.make({
@@ -94,34 +94,14 @@ describe("SessionModelRequest HTTP hooks", () => {
         messages: [],
       })
       const urls: string[] = []
-      const executor = Layer.succeed(
-        RequestExecutor.Service,
-        RequestExecutor.Service.of({
-          execute: (request, middleware) => {
-            const send = (request: HttpClientRequest.HttpClientRequest) =>
-              Effect.sync(() => {
-                urls.push(request.url)
-                return HttpClientResponse.fromWeb(
-                  request,
-                  new Response(
-                    `data: ${JSON.stringify({
-                      id: "completion",
-                      object: "chat.completion.chunk",
-                      created: 1,
-                      model: "m1",
-                      choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-                    })}\n\ndata: [DONE]\n\n`,
-                    { headers: { "content-type": "text/event-stream" } },
-                  ),
-                )
-              })
-            return middleware ? middleware(request, send).pipe(Effect.orDie) : send(request)
-          },
+      const http = prepared.options.http
+      if (!http) throw new Error("Expected HTTP middleware for the seated provider request")
+      yield* http(HttpClientRequest.post(`${prepared.request.model.api.baseURL}/chat/completions`), (request) =>
+        Effect.sync(() => {
+          urls.push(request.url)
+          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }))
         }),
       )
-      const client = yield* Layer.build(AI.layer.pipe(Layer.provide(executor)))
-
-      yield* Stream.runDrain(Context.get(client, AI.Service).stream(prepared.request, prepared.options))
 
       expect(urls).toEqual(["https://native.example/v1/chat/completions"])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
