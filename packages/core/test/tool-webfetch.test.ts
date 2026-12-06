@@ -676,6 +676,30 @@ describe("WebFetchTool registration", () => {
     }),
   )
 
+  it.effect("decodes the body with the declared charset", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      // "caf\u00e9 \u20ac" encoded as windows-1252 bytes.
+      const bytes = Uint8Array.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80])
+      for (const contentType of ["text/plain; charset=windows-1252", 'Text/Plain; CHARSET="windows-1252"']) {
+        reset()
+        respond = () => Effect.succeed(new Response(bytes, { headers: { "content-type": contentType } }))
+        expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "caf\u00e9 \u20ac" }],
+        })
+      }
+      // An unknown charset label falls back to UTF-8 instead of failing the fetch.
+      reset()
+      respond = () =>
+        Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain; charset=x-unknown-charset" } }))
+      expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: "hello" }],
+      })
+    }),
+  )
+
   it.effect("converts deeply nested HTML without overflowing", () =>
     Effect.gen(function* () {
       reset()
