@@ -136,6 +136,22 @@ export const Plugin = {
     const spawn = Effect.fn("PtyTool.spawn")(function* (input: typeof Input.Type, context: Tool.Context) {
       const source = { type: "tool" as const, messageID: context.messageID, id: context.id }
       const target = yield* access.resolve({ path: input.workdir ?? ".", kind: "directory" })
+      // PTY creation is local-only: `pty.create` below starts a process on this host from the
+      // cwd alone and carries no machine identity, so a workdir on another machine would
+      // silently run on the wrong host and be validated against the wrong filesystem. Reject
+      // non-local targets before any host filesystem validation or process creation (#3061).
+      if (target.machine !== undefined)
+        return yield* Effect.fail(
+          new Error(`PTY spawn does not support a working directory on another machine: ${target.absolute}`),
+        )
+      // A default-shell spawn forwards `args` to the default shell, but the shell-policy scan
+      // below only runs for an explicit command — so command-bearing args with no command
+      // would bypass shell deny/ask rules entirely. Reject them; naming the shell explicitly
+      // keeps the documented scan path (#3062).
+      if (input.command === undefined && (input.args?.length ?? 0) > 0)
+        return yield* Effect.fail(
+          new Error("PTY spawn with args requires an explicit command: default-shell args are not scanned by shell policy"),
+        )
       yield* access.authorizeExternal([target], context)
       const resource = input.command ?? "shell"
       yield* permission.assert({
@@ -149,7 +165,8 @@ export const Plugin = {
       // The coarse check above judges only the program name, so `bash -c "rm -rf …"` used to pass
       // on an allowed `bash` while the shell tool would have denied the same command. Scan the
       // effective command line (program + args) through shell policy too. A default-shell spawn
-      // carries no command line to smuggle; its input is gated by the write check instead.
+      // carries no command line to smuggle (args without a command are rejected above); its
+      // input is gated by the write check instead.
       if (input.command !== undefined) {
         const commandLine = [input.command, ...(input.args ?? [])].map(quoteArg).join(" ")
         yield* assertShellPolicy(commandLine, input.command, target, context)
