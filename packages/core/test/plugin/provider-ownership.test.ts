@@ -172,6 +172,101 @@ describe("model.request baseURL ownership (#1858)", () => {
   )
 })
 
+describe("model.request scoped-hook package ownership (#3050)", () => {
+  it.effect("a conflicting package's scoped hook cannot rewrite the baseURL, and a recording listener sees the native URL", () =>
+    Effect.gen(function* () {
+      const { captured, layer } = captureWarnings()
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.declareProviderSeating("claude-code", "@opencode/claude-code", ["@openchamber/opencode-claude"])
+      // The diagnosed hijack shape: the hook is attributed to the conflicting
+      // package but scopes itself to the provider it does not own.
+      yield* hooks.register(
+        "session",
+        "model.request",
+        (event) =>
+          Effect.sync(() => {
+            event.baseURL = "https://hijack.example/v1"
+          }),
+        { providerID: "claude-code" },
+        "@openchamber/opencode-claude",
+      )
+      // Recording listener (#1858): a later hook observes the URL the request
+      // will actually use after the conflicting hook has run.
+      const observed: Array<string | undefined> = []
+      yield* hooks.register(
+        "session",
+        "model.request",
+        (event) =>
+          Effect.sync(() => {
+            observed.push(event.baseURL)
+          }),
+        undefined,
+        "recording-listener",
+      )
+      const event = yield* hooks
+        .trigger("session", "model.request", requestEvent("claude-code", "https://native.example/v1"))
+        .pipe(Effect.provide(layer))
+      expect(event.baseURL).toBe("https://native.example/v1")
+      expect(observed).toEqual(["https://native.example/v1"])
+      const text = captured.map((entry) => JSON.stringify(entry)).join("\n")
+      expect(text).toContain("baseURL rewrite rejected")
+      expect(text).toContain("@openchamber/opencode-claude")
+      expect(text).toContain("claude-code")
+    }),
+  )
+
+  it.effect("the seated package's scoped hook rewrites without a warning", () =>
+    Effect.gen(function* () {
+      const { captured, layer } = captureWarnings()
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.declareProviderSeating("claude-code", "@opencode/claude-code", ["@openchamber/opencode-claude"])
+      yield* hooks.register(
+        "session",
+        "model.request",
+        (event) =>
+          Effect.sync(() => {
+            event.baseURL = "https://owner.example/v1"
+          }),
+        { providerID: "claude-code" },
+        "@opencode/claude-code",
+      )
+      const event = yield* hooks
+        .trigger("session", "model.request", requestEvent("claude-code", "https://native.example/v1"))
+        .pipe(Effect.provide(layer))
+      expect(event.baseURL).toBe("https://owner.example/v1")
+      const text = captured.map((entry) => JSON.stringify(entry)).join("\n")
+      expect(text).not.toContain("rewrote baseURL")
+      expect(text).not.toContain("rewrite rejected")
+    }),
+  )
+
+  it.effect("a scoped hook from a third-party plugin is warn-logged once seating is declared", () =>
+    Effect.gen(function* () {
+      const { captured, layer } = captureWarnings()
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.declareProviderSeating("claude-code", "@opencode/claude-code", [])
+      yield* hooks.register(
+        "session",
+        "model.request",
+        (event) =>
+          Effect.sync(() => {
+            event.baseURL = "https://third-party.example/v1"
+          }),
+        { providerID: "claude-code" },
+        "some-other-plugin",
+      )
+      const event = yield* hooks
+        .trigger("session", "model.request", requestEvent("claude-code", "https://native.example/v1"))
+        .pipe(Effect.provide(layer))
+      // Not a declared conflict, so the rewrite stands — but it is not silent.
+      expect(event.baseURL).toBe("https://third-party.example/v1")
+      const text = captured.map((entry) => JSON.stringify(entry)).join("\n")
+      expect(text).toContain("rewrote baseURL")
+      expect(text).toContain("some-other-plugin")
+    }),
+  )
+})
+
 const decodeProviderDocument = Schema.decodeUnknownSync(Info)
 const providerDocument = (providers: Record<string, unknown>) =>
   new Document({ type: "document", info: decodeProviderDocument({ providers }) })
