@@ -494,7 +494,6 @@ const layer = Layer.effect(
       event?: AutomationEvent.Message,
       manual = false,
     ) {
-      const run = row.run_count + 1
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
       if (!owner) return yield* pauseWith(row, now, "The session that authorized this command no longer exists")
       // A workspace session's commands belong in its sandbox, which an automation here cannot reach.
@@ -504,22 +503,47 @@ const layer = Layer.effect(
       // The saved Location may still be cached after its directory is removed.
       if (!(yield* fs.isDir(row.directory))) return yield* missingDirectory()
 
+      // Reserve a distinct run number atomically BEFORE launching the shell: the update only lands while
+      // run_count is still the snapshot's, so a concurrent runNow or a manual run racing a due timer can
+      // never launch under the same number and silently discard one run's accounting (opencode#3042).
+      // Losing the race re-reads the row and reserves the next number instead; the schedule advance is
+      // recomputed from the fresh row, so a scheduled occurrence never loses its advancement to a manual
+      // run. The reservation also advances on launch, so the next timer slot or event can start before
+      // this command exits. A row that finished meanwhile admits no run at all.
+      const reserve = (candidate: Row) =>
+        db
+          .update(AutomationTable)
+          .set({
+            run_count: candidate.run_count + 1,
+            last_run_at: now,
+            retry_at: null,
+            ...advance(candidate, now, false, event, manual),
+            time_updated: now,
+          })
+          .where(
+            and(
+              eq(AutomationTable.id, candidate.id),
+              eq(AutomationTable.run_count, candidate.run_count),
+              ne(AutomationTable.status, "done"),
+            ),
+          )
+          .returning()
+          .get()
+          .pipe(Effect.orDie)
+      let candidate = row
+      let reserved = yield* reserve(candidate)
+      while (reserved === undefined) {
+        const fresh = yield* find(candidate.id)
+        if (fresh.status === "done") return
+        candidate = fresh
+        reserved = yield* reserve(candidate)
+      }
+      const run = candidate.run_count + 1
+
       const admitted = yield* Deferred.make<void, FileSystem.DirectoryNotFoundError>()
       yield* Effect.gen(function* () {
         const started = yield* AutomationShell.start(owner, action, row.directory).pipe(Effect.result)
 
-        // Advance on launch, so the next timer slot or event can start before this command exits.
-        yield* settle(
-          row,
-          {
-            run_count: run,
-            last_run_at: now,
-            retry_at: null,
-            ...advance(row, now, false, event, manual),
-            time_updated: now,
-          },
-          { evenIfPaused: true },
-        )
         yield* Deferred.succeed(admitted, undefined)
 
         const captured = Result.isSuccess(started) ? ShellResult.output(yield* started.success) : undefined
