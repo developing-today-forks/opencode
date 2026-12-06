@@ -114,6 +114,26 @@ const collectBody = (response: HttpClientResponse.HttpClientResponse) =>
   )
 
 const mimeFrom = (contentType: string) => contentType.split(";", 1)[0]?.trim().toLowerCase() ?? ""
+const charsetFrom = (contentType: string) => {
+  for (const part of contentType.split(";").slice(1)) {
+    const [key, ...rest] = part.split("=")
+    if (key?.trim().toLowerCase() !== "charset") continue
+    const value = rest.join("=").trim().replace(/^"|"$/g, "").toLowerCase()
+    if (value) return value
+  }
+  return undefined
+}
+const decodeBody = (body: Uint8Array, contentType: string) => {
+  const charset = charsetFrom(contentType)
+  if (charset) {
+    try {
+      return new TextDecoder(charset).decode(body)
+    } catch {
+      // Unknown or unsupported charset label: fall through to the UTF-8 default.
+    }
+  }
+  return new TextDecoder().decode(body)
+}
 const isImageAttachment = (mime: string) =>
   mime.startsWith("image/") && mime !== "image/svg+xml" && mime !== "image/vnd.fastbidsheet"
 const convert = (content: string, contentType: string, format: Format) => {
@@ -186,7 +206,7 @@ export const Plugin = {
                   orElse: () => Effect.fail(new Error("Request timed out")),
                 }),
               )
-              const content = new TextDecoder().decode(body)
+              const content = decodeBody(body, contentType)
               const output = yield* Effect.try({
                 try: () => convert(content, contentType, input.format),
                 catch: (error) => error,
