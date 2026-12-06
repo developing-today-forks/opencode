@@ -2,6 +2,7 @@ import { Effect, Option } from "effect"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Config } from "../../config.js"
 import { Provider } from "../../provider.js"
+import { PluginHooks } from "../hooks.js"
 
 export interface SettingsConflict {
   readonly providerID: string
@@ -53,7 +54,8 @@ export const configuredSettings = Effect.fn("ProviderPlugin.configuredSettings")
   const current = (yield* providers.get(id))?.settings
   const service = yield* Effect.serviceOption(Config.Service)
   const entries = Option.isSome(service) ? yield* service.value.entries() : []
-  for (const conflict of seating(entries, id).conflicts)
+  const seat = seating(entries, id)
+  for (const conflict of seat.conflicts)
     yield* Effect.logWarning(
       "config declares a conflicting package for a provider; the conflicting document's settings for that provider are ignored",
       {
@@ -61,6 +63,15 @@ export const configuredSettings = Effect.fn("ProviderPlugin.configuredSettings")
         seatedPackage: conflict.seatedPackage,
         conflictingPackage: conflict.conflictingPackage,
       },
+    )
+  // Publish the seating so PluginHooks can derive request-hook ownership from
+  // package attribution instead of self-declared providerID scope (#3050).
+  const hooks = yield* Effect.serviceOption(PluginHooks.Service)
+  if (Option.isSome(hooks))
+    yield* hooks.value.declareProviderSeating(
+      id,
+      seat.seated,
+      seat.conflicts.map((conflict) => conflict.conflictingPackage),
     )
   return foldSettings(entries, id, current)
 })
