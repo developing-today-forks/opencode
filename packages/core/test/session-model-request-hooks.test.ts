@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { LanguageModel, ToolDefinition } from "@opencode/ai/effect"
+import { ProviderShared } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/schema/agent"
 import type { Entry } from "@opencode/schema/config"
@@ -96,11 +97,13 @@ describe("SessionModelRequest HTTP hooks", () => {
       const urls: string[] = []
       const http = prepared.options.http
       if (!http) throw new Error("Expected HTTP middleware for the seated provider request")
-      yield* http(HttpClientRequest.post(`${prepared.request.model.api.baseURL}/chat/completions`), (request) =>
-        Effect.sync(() => {
-          urls.push(request.url)
-          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }))
-        }),
+      yield* http(
+        HttpClientRequest.post(`${ProviderShared.baseURL(prepared.request.model)}/chat/completions`),
+        (request) =>
+          Effect.sync(() => {
+            urls.push(request.url)
+            return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }))
+          }),
       )
 
       expect(urls).toEqual(["https://native.example/v1/chat/completions"])
