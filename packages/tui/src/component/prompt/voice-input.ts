@@ -114,6 +114,30 @@ export function validateVoiceAudio(
   return undefined
 }
 
+/** The /voice-file loading path (§5.1/§5.2): stat the selected file
+ * and run the §5.2 cap check against its on-disk size BEFORE reading
+ * it, so an oversized file is rejected with the usual actionable
+ * message without ever being buffered in full. `io.read` is invoked
+ * only once the size check passes. */
+export async function loadVoiceFile(
+  registration: TranscriptionModelRegistration,
+  file: string,
+  name: string,
+  io: {
+    stat: (path: string) => Promise<{ size: number }>
+    read: (path: string) => Promise<Uint8Array>
+  },
+): Promise<{ bytes: Uint8Array } | { problem: string }> {
+  const unreadable = { problem: `Could not read ${file}. Check the path and try again.` }
+  const info = await io.stat(file).catch(() => undefined)
+  if (!info) return unreadable
+  const problem = validateVoiceAudio(registration, { name, mediaType: voiceMediaType(name), size: info.size })
+  if (problem) return { problem }
+  const bytes = await io.read(file).catch(() => undefined)
+  if (!bytes) return unreadable
+  return { bytes }
+}
+
 /** The §5.3 pre-submit surfacing: whether the audio leaves this machine
  * for the resolved registration, and whose retention policy then
  * applies. Shown in the review state before any submission happens. */
