@@ -101,7 +101,16 @@ describe("SessionModelRequest HTTP hooks", () => {
             urls.push(request.url)
             return HttpClientResponse.fromWeb(
               request,
-              new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }),
+              new Response(
+                `data: ${JSON.stringify({
+                  id: "completion",
+                  object: "chat.completion.chunk",
+                  created: 1,
+                  model: "m1",
+                  choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+                })}\n\ndata: [DONE]\n\n`,
+                { headers: { "content-type": "text/event-stream" } },
+              ),
             )
           }),
         ),
