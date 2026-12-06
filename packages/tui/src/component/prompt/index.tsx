@@ -66,6 +66,7 @@ import {
   startRecorder,
   submitVoiceTranscription,
   submitVoiceTranscriptionStream,
+  loadVoiceFile,
   voiceMediaType,
   voicePrivacyNotice,
   voiceRegistration,
@@ -73,7 +74,7 @@ import {
   type VoiceSnapshot,
 } from "./voice-input"
 import { spawn, spawnSync } from "child_process"
-import { readFile, unlink } from "fs/promises"
+import { readFile, stat, unlink } from "fs/promises"
 import { locationKey, useData } from "../../context/data"
 import { useLocation } from "../../context/location"
 import { useArgs } from "../../context/args"
@@ -391,16 +392,19 @@ export function Prompt(props: PromptProps) {
     const expanded =
       value === "~" ? paths.home : value.startsWith("~/") ? path.join(paths.home, value.slice(2)) : value
     const file = path.resolve(currentLocation.current?.directory ?? data.location.default().directory, expanded)
-    const bytes = await readFile(file).catch(() => undefined)
-    if (!bytes) {
-      setVoice(voiceMachine.fail(`Could not read ${file}. Check the path and try again.`))
+    // §5.2: loadVoiceFile stats the file and checks the upload cap
+    // against its on-disk size before any bytes are read, so an
+    // oversized file is never buffered in full.
+    const loaded = await loadVoiceFile(voiceMachine.registration, file, path.basename(file), { stat, read: readFile })
+    if ("problem" in loaded) {
+      setVoice(voiceMachine.fail(loaded.problem))
       return
     }
     setVoice(
       voiceMachine.attach({
         name: path.basename(file),
         mediaType: voiceMediaType(path.basename(file)),
-        bytes: new Uint8Array(bytes),
+        bytes: loaded.bytes,
         source: "file",
       }),
     )
