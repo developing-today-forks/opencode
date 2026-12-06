@@ -1762,6 +1762,85 @@ function applyRouteEffortOverlays(
     const matches = [...routes.keys()].filter((candidate) => candidate.toLowerCase() === name.toLowerCase())
     return matches.length === 1 ? matches[0] : undefined
   }
+  /** Pools whose medium list reaches concrete members through nested route references. Their
+   * effective route keeps the nested targets, so the nested graph, weights, and fallback
+   * traversal survive; the overlay resolution below only records the expanded member set. */
+  const compositePools = new Set<string>()
+  /** Expand a nested pool into its concrete medium members, in traversal order. A leaf reached
+   * twice with the same D1 rung table (a shared nested pool) is kept once, at its first
+   * position; a leaf reached with a different table, or a reference cycle, fails closed
+   * through `fail`. Returns undefined when any failure was reported. */
+  const collectNested = (
+    poolID: string,
+    stack: readonly string[],
+    fail: (message: string) => void,
+  ): ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] | undefined => {
+    if (stack.includes(poolID)) {
+      fail("D1 effort overlay nested route cycle: " + [...stack, poolID].join(" -> "))
+      return undefined
+    }
+    const nested = routes.get(poolID)
+    if (nested === undefined) {
+      fail("D1 effort overlay names unknown nested pool " + JSON.stringify(poolID))
+      return undefined
+    }
+    const dynamic =
+      nested.include?.length ||
+      nested.exclude?.length ||
+      nested.contains?.length ||
+      nested.notContains?.length ||
+      nested.match !== undefined
+    if (dynamic || nested.targets === undefined || nested.targets.length === 0) {
+      fail("D1 effort overlays require nested pool " + JSON.stringify(poolID) + " to declare explicit targets")
+      return undefined
+    }
+    const members: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    const tables = new Map<string, string>()
+    const push = (member: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>) => {
+      const table = JSON.stringify(targetSpec(member.value).effort)
+      const prior = tables.get(member.member)
+      if (prior !== undefined) {
+        if (prior !== table) {
+          fail("duplicate medium member key " + JSON.stringify(member.member))
+          return false
+        }
+        return true
+      }
+      tables.set(member.member, table)
+      members.push(member)
+      return true
+    }
+    for (const target of nested.targets) {
+      const spec = targetSpec(target)
+      const ref = targetRef(spec.model)
+      if (String(ref.providerID) === String(ModelRoute.PROVIDER_ID)) {
+        if (ref.variant !== undefined || spec.effort !== undefined) {
+          fail("D1 effort overlays require unpinned concrete provider/model targets")
+          return undefined
+        }
+        const inner = routeName(String(ref.id))
+        if (inner === undefined) {
+          fail("D1 effort overlay names unknown nested pool " + JSON.stringify(String(ref.id)))
+          return undefined
+        }
+        const innerMembers = collectNested(inner, [...stack, poolID], fail)
+        if (innerMembers === undefined) return undefined
+        for (const member of innerMembers) if (!push(member)) return undefined
+        continue
+      }
+      const member = keyFor(target)
+      if (member === undefined) {
+        fail("D1 effort overlays require unpinned concrete provider/model targets")
+        return undefined
+      }
+      if (spec.effort === undefined) {
+        fail("medium target " + JSON.stringify(member) + " has no D1 native rung table")
+        return undefined
+      }
+      if (!push({ member, value: target, native: spec.effort.medium })) return undefined
+    }
+    return members
+  }
   const requiredPools = new Set([...routes].filter(([, route]) => route.effort !== undefined).map(([id]) => id))
   const pendingPools = [...requiredPools]
   while (pendingPools.length > 0) {
@@ -1775,6 +1854,18 @@ function applyRouteEffortOverlays(
       if (source === undefined || requiredPools.has(source)) continue
       requiredPools.add(source)
       if (routes.get(source)?.effort !== undefined) pendingPools.push(source)
+    }
+    // A nested pool that declares its own overlay must resolve it too: this pool's
+    // expansion reads the nested pool's effective route, not its raw declaration.
+    for (const target of route?.targets ?? []) {
+      const ref = targetRef(targetSpec(target).model)
+      if (String(ref.providerID) !== String(ModelRoute.PROVIDER_ID)) continue
+      const source = routeName(String(ref.id))
+      if (source === undefined || requiredPools.has(source)) continue
+      if (routes.get(source)?.effort !== undefined) {
+        requiredPools.add(source)
+        pendingPools.push(source)
+      }
     }
   }
   for (const [id, route] of routes) {
@@ -1801,8 +1892,49 @@ function applyRouteEffortOverlays(
     const seen = new Set<string>()
     const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
     let validSource = route.targets !== undefined && route.targets.length > 0
+    let composite = false
     for (const target of route.targets ?? []) {
       const spec = targetSpec(target)
+      const ref = targetRef(spec.model)
+      if (String(ref.providerID) === String(ModelRoute.PROVIDER_ID)) {
+        composite = true
+        if (ref.variant !== undefined || spec.effort !== undefined) {
+          invalidForPool("D1 effort overlays require unpinned concrete provider/model targets")
+          validSource = false
+          continue
+        }
+        const poolID = routeName(String(ref.id))
+        if (poolID === undefined) {
+          invalidForPool("D1 effort overlay names unknown nested pool " + JSON.stringify(String(ref.id)))
+          validSource = false
+          continue
+        }
+        const leaves = collectNested(poolID, [id], (message) => {
+          invalidForPool(message)
+          validSource = false
+        })
+        if (leaves === undefined) {
+          validSource = false
+          continue
+        }
+        for (const leaf of leaves) {
+          if (seen.has(leaf.member)) {
+            const prior = targetByKey.get(leaf.member)
+            if (
+              prior === undefined ||
+              JSON.stringify(targetSpec(prior).effort) !== JSON.stringify(targetSpec(leaf.value).effort)
+            ) {
+              invalidForPool("duplicate medium member key " + JSON.stringify(leaf.member))
+              validSource = false
+            }
+            continue
+          }
+          seen.add(leaf.member)
+          targetByKey.set(leaf.member, leaf.value)
+          medium.push(leaf)
+        }
+        continue
+      }
       const member = keyFor(target)
       if (member === undefined) {
         invalidForPool("D1 effort overlays require unpinned concrete provider/model targets")
@@ -1822,6 +1954,18 @@ function applyRouteEffortOverlays(
         continue
       }
       medium.push({ member, value: target, native: spec.effort.medium })
+    }
+    if (composite && validSource) compositePools.add(id)
+    if (overlayRoute && composite) {
+      // A composite pool's tiers are inherited through its nested graph: each leaf serves a
+      // tier from its own rung table (the runtime path-aware selection from #20190). An
+      // explicit operation or reference would rewrite a possibly shared nested pool's
+      // members for this one consumer, so it fails closed instead of being silently dropped.
+      const tiers = [route.effort?.tiers?.low, route.effort?.tiers?.high]
+      if (tiers.some((tier) => (tier?.operations?.length ?? 0) > 0 || (tier?.references?.length ?? 0) > 0))
+        invalidForPool(
+          "D1 effort overlays on composite routes support inherited tiers only; explicit low/high operations or references are not supported",
+        )
     }
     if (!validSource && !overlayRoute) continue
     const low = overlayRoute ? convertTier(route.effort?.tiers?.low) : undefined
@@ -1954,6 +2098,16 @@ function applyRouteEffortOverlays(
     }
     orderByPool.set(id, tierOrder)
     if (invalid.has(id)) continue
+    if (compositePools.has(id)) {
+      // Keep the nested targets as declared: flattening them into this pool would discard
+      // the nested graph, its weights, and its fallback traversal. The leaves carry their
+      // own D1 rung tables, which is what the medium expansion above was verified against,
+      // and tier selection reaches them through the nested nodes at runtime.
+      const next = { ...route, levels: route.levels ?? [...canonical] }
+      delete next.effort
+      effective.set(id, next)
+      continue
+    }
     const order: string[] = []
     const values = new Map<string, ConfigModelRoutes.Target>()
     for (const tier of ["medium", "low", "high"] as const) {
