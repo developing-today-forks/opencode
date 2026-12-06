@@ -194,6 +194,41 @@ describe("ProviderQuota.sessionCookie", () => {
     }),
   )
 
+  it.effect("falls back to a valid quota-only cookie when the active session cookie is unusable (opencode#3041)", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const broken = yield* credentials.create({
+        integrationID: Integration.ID.make("opendesign"),
+        label: "Open Design",
+        value: Credential.SessionCookie.make({ type: "session-cookie", cookie: "", workspaceID: "wrk_broken" }),
+      })
+      const quotaCookie = yield* credentials.create({
+        integrationID: Integration.ID.make("opendesign"),
+        label: "Open Design quota session",
+        value: Credential.SessionCookie.make({
+          type: "session-cookie",
+          cookie: "fallback-quota-cookie",
+          workspaceID: "wrk_quota_only",
+          quotaOnly: true,
+        }),
+        activate: false,
+      })
+      const stub = upstream({ status: 200, body: usagePayload })
+      const value = yield* ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
+
+      // Oracle: the answer is attributed to the quota-only cookie and the upstream only ever
+      // sees that cookie; the unusable active cookie is never sent and stays the active row.
+      expect(value).toMatchObject({ providerId: "opendesign", ok: true, credentialId: quotaCookie.id })
+      expect(JSON.stringify(value)).not.toContain("fallback-quota-cookie")
+      expect(stub.seen.length).toBeGreaterThan(0)
+      expect(cookiesSeen(stub.seen).every((cookie) => cookie === "better-auth.session_token=<redacted>).toBe(
+        true,
+      )
+      const stored = yield* credentials.list(Integration.ID.make("opendesign"))
+      expect(stored.at(-1)?.id).toBe(broken.id)
+    }),
+  )
+
   it.effect("reuses one upstream fetch for repeated and concurrent calls (opencode#2804)", () =>
     Effect.gen(function* () {
       yield* storeCookie("shared-fetch-cookie", "wrk_shared")
