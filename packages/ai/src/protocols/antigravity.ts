@@ -556,6 +556,7 @@ interface ParserState {
   readonly route: string
   readonly providerMetadataKey: string
   readonly finishReason?: string
+  readonly promptBlockReason?: string
   readonly hasToolCalls: boolean
   readonly usage?: UsageMetadata
   readonly lifecycle: Lifecycle.State
@@ -807,7 +808,7 @@ const mapFinishReason = (finishReason: string | undefined, hasToolCalls: boolean
 }
 
 const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
-  if (state.finishReason === undefined && state.usage === undefined) return []
+  if (state.finishReason === undefined && state.promptBlockReason === undefined && state.usage === undefined) return []
   const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   if (state.reasoningId !== undefined)
@@ -829,8 +830,8 @@ const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
         : providerMetadata(state.providerMetadataKey, { thoughtSignature: state.textSignature }),
     )
   Lifecycle.finish(lifecycle, events, {
-    reason: mapFinishReason(state.finishReason, state.hasToolCalls),
-    raw: state.finishReason,
+    reason: state.promptBlockReason ? "content-filter" : mapFinishReason(state.finishReason, state.hasToolCalls),
+    raw: state.promptBlockReason ?? state.finishReason,
     usage: mapUsage(state.usage, state.providerMetadataKey),
   })
   return events
@@ -861,10 +862,17 @@ const step = (state: ParserState, event: Event) => {
     )
   const resp = event.response ?? event
   const candidate = resp.candidates?.[0]
+  const promptBlockReason = ProviderShared.isRecord(resp.promptFeedback)
+    ? resp.promptFeedback.blockReason
+    : undefined
   const next: ParserState = {
     ...state,
     usage: resp.usageMetadata ?? state.usage,
     finishReason: candidate?.finishReason ?? state.finishReason,
+    promptBlockReason:
+      typeof promptBlockReason === "string" && promptBlockReason.length > 0
+        ? promptBlockReason
+        : state.promptBlockReason,
   }
   if (!candidate?.content) return Effect.succeed([next, []] as const)
 
