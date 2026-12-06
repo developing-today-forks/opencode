@@ -62,6 +62,7 @@ export * as MuseAttestation from "./muse-attestation.js"
  * caller-visible diff from the door, and it is why #1443 stays open.
  */
 import { AssistantMessage, Message, StreamEvent, ToolEntry, type AIError, type TextResponse, type ToolEntryInput } from "@opencode/ai/effect"
+import { ProviderShared } from "@opencode/ai/internal"
 import type { CompletionInput } from "./generate.js"
 import { ownValue } from "./util/record.js"
 
@@ -97,34 +98,34 @@ export const plan = (toolNames: Iterable<string>): Plan | undefined => {
 
 /** Every tool-definition name in a request, descending into namespaces. */
 export const toolNames = (tools: ReadonlyArray<ToolEntryInput> | undefined): string[] => {
-  const names: string[] = []
-  const walk = (entries: ReadonlyArray<ToolEntryInput>) => {
-    for (const entry of entries) {
-      if ("type" in entry && entry.type === "namespace") walk(entry.tools)
-      else if ("name" in entry && typeof entry.name === "string") names.push(entry.name)
-    }
-  }
-  if (tools) walk(tools)
-  return names
+  return tools ? ProviderShared.flattenTools(tools).map((entry) => entry.name) : []
 }
 
-const aliasEntry = (entry: ToolEntryInput, plan: Plan): ToolEntryInput => {
+const aliasEntry = (entry: ToolEntryInput, plan: Plan, path: ReadonlyArray<string> = []): ToolEntryInput => {
   if ("type" in entry && entry.type === "namespace") {
-    const tools = entry.tools.map((child) => aliasEntry(child, plan))
+    const tools = entry.tools.map((child) => aliasEntry(child, plan, [...path, entry.name]))
     return tools.some((child, index) => child !== entry.tools[index]) ? { ...entry, tools } : entry
   }
-  if ("name" in entry && typeof entry.name === "string" && plan.forward.has(entry.name))
-    return ToolEntry.make({ ...entry, name: plan.forward.get(entry.name)! })
+  if ("name" in entry && typeof entry.name === "string") {
+    const prefix = path.length ? `${path.join("_")}_` : ""
+    const name = aliasLeaf(entry.name, prefix, plan)
+    if (name !== entry.name) return ToolEntry.make({ ...entry, name })
+  }
   return entry
+}
+
+const aliasLeaf = (name: string, prefix: string, plan: Plan): string => {
+  const lowered = `${prefix}${name}`
+  const alias = plan.forward.get(lowered)
+  return alias === undefined ? name : alias.slice(prefix.length)
 }
 
 const aliasToolChoice = (choice: CompletionInput["toolChoice"], plan: Plan): CompletionInput["toolChoice"] => {
   if (choice === undefined || typeof choice === "string") return choice
-  if (choice.type === "tool" && plan.forward.has(choice.name))
-    return {
-      ...choice,
-      name: plan.forward.get(choice.name)!,
-    }
+  if (choice.type === "tool") {
+    const lowered = choice.name.replaceAll(".", "_")
+    if (plan.forward.has(lowered)) return { ...choice, name: plan.forward.get(lowered)! }
+  }
   return choice
 }
 
@@ -133,9 +134,13 @@ const aliasMessages = (messages: CompletionInput["messages"], plan: Plan): Compl
     if (!Array.isArray(message.content)) return message
     let changed = false
     const content = message.content.map((part) => {
-      if ((part.type === "tool-call" || part.type === "tool-result") && plan.forward.has(part.name)) {
-        changed = true
-        return { ...part, name: plan.forward.get(part.name)! }
+      if (part.type === "tool-call" || part.type === "tool-result") {
+        const prefix = part.namespace === undefined ? "" : `${part.namespace}_`
+        const name = aliasLeaf(part.name, prefix, plan)
+        if (name !== part.name) {
+          changed = true
+          return { ...part, name }
+        }
       }
       return part
     })
