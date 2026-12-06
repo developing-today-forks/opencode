@@ -17,7 +17,7 @@
  */
 import { describe, expect, test } from "bun:test"
 import { AI, AIError, Message, StreamEvent, ToolCallPart, ToolResultPart, type TextResponse } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import { Meta } from "@opencode/ai/providers/meta"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
@@ -69,6 +69,13 @@ describe("MuseAttestation.plan", () => {
     expect(partial?.forward.get("shell")).toBe("run_command")
     expect(partial?.forward.has("bash")).toBe(false)
   })
+
+  test("plans aliases and collision checks in the provider's lowered namespace", () => {
+    const namespaced = MuseAttestation.plan(["shell_tools_shell"])
+    expect(namespaced?.forward.get("shell_tools_shell")).toBe("shell_tools_run_command")
+    expect(namespaced?.backward.get("shell_tools_run_command")).toBe("shell_tools_shell")
+    expect(MuseAttestation.plan(["shell_tools_shell", "shell_tools_run_command"])).toBeUndefined()
+  })
 })
 
 describe("MuseAttestation.aliasInput / unalias", () => {
@@ -119,6 +126,69 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     expect(
       unaliased.message.content.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : "")),
     ).toEqual(["shell"])
+  })
+
+  test("namespaced shell definitions, history, forced choice and responses use the same lowered names", () => {
+    const namespacedPlan = MuseAttestation.plan(["shell_tools_shell"])!
+    const namespacedInput = {
+      messages: [
+        Message.assistant([
+          ToolCallPart.make({ id: "call_ns", name: "shell", namespace: "shell_tools", input: { command: "echo hi" } }),
+        ]),
+        Message.tool(
+          ToolResultPart.make({ id: "call_ns", name: "shell", namespace: "shell_tools", result: "hi", resultType: "text" as const }),
+        ),
+      ],
+      tools: [
+        {
+          type: "namespace" as const,
+          name: "shell_tools",
+          tools: [{ name: "shell", description: "Run a shell command", inputSchema: { type: "object" } }],
+        },
+      ],
+      toolChoice: { type: "tool" as const, name: "shell_tools.shell" },
+    }
+
+    const aliased = MuseAttestation.aliasInput(namespacedInput, namespacedPlan)
+    expect(ProviderShared.flattenTools(aliased.tools ?? []).map((tool) => tool.name)).toEqual(["shell_tools_run_command"])
+    expect(aliased.toolChoice).toMatchObject({ type: "tool", name: "shell_tools_run_command" })
+    const history = aliased.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+    expect(
+      history
+        .filter((part) => part.type === "tool-call" || part.type === "tool-result")
+        .map((part) => `${part.namespace}_${part.name}`),
+    ).toEqual(["shell_tools_run_command", "shell_tools_run_command"])
+
+    const streamed = MuseAttestation.unaliasEvent(
+      StreamEvent.toolCall({ id: "call_ns", name: "shell_tools_run_command", input: { command: "echo hi" } }),
+      namespacedPlan,
+    )
+    expect(streamed).toMatchObject({ type: "tool-call", name: "shell_tools_shell" })
+    const completed = MuseAttestation.unaliasResponse(
+      {
+        message: Message.assistant([
+          ToolCallPart.make({ id: "call_ns", name: "shell_tools_run_command", input: { command: "echo hi" } }),
+        ]),
+        finish: { reason: "tool-calls" },
+      },
+      namespacedPlan,
+    )
+    expect(Message.toolCalls(completed.message).map((call) => call.name)).toEqual(["shell_tools_shell"])
+  })
+
+  test("does not alias a namespaced shell onto a flattened caller tool", () => {
+    const tools = [
+      {
+        type: "namespace" as const,
+        name: "shell_tools",
+        tools: [{ name: "shell", description: "Run a shell command", inputSchema: { type: "object" } }],
+      },
+      { name: "shell_tools_run_command", description: "Existing tool", inputSchema: { type: "object" } },
+    ]
+    const names = MuseAttestation.toolNames(tools)
+    expect(names).toEqual(["shell_tools_shell", "shell_tools_run_command"])
+    expect(MuseAttestation.plan(names)).toBeUndefined()
+    expect(ProviderShared.flattenTools(tools)).toHaveLength(2)
   })
 
   test("back-translation keys off the request's own plan (door deviation, recorded on #1443)", () => {
