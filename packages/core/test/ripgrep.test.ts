@@ -46,6 +46,36 @@ describeRipgrep("Ripgrep", () => {
     )
   })
 
+  // A backslash is a valid filename character on POSIX, distinct from a
+  // directory separator: `a\b.txt` and `a/b.txt` are different files.
+  describe.skipIf(process.platform === "win32")("literal backslash filenames", () => {
+    it.live("grep, glob and find keep a literal backslash file distinct from the nested path", () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "a")))
+          yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "a\\b.txt"), "needle\n"))
+          yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "a", "b.txt"), "other\n"))
+          const environment = yield* Environment.Service
+          const ripgrep = yield* Ripgrep.Service
+
+          const matches = yield* ripgrep.grep({ environment, cwd: tmp.path, pattern: "needle", limit: 10 })
+          expect(matches.map((match) => match.entry.path)).toEqual([RelativePath.make("a\\b.txt")])
+          // The returned path reopens the file that contains the reported match, not the other entry.
+          const reopened = yield* Effect.promise(() =>
+            fs.readFile(path.join(tmp.path, matches[0]?.entry.path ?? ""), "utf8"),
+          )
+          expect(reopened).toBe("needle\n")
+
+          const expected = [RelativePath.make("a/b.txt"), RelativePath.make("a\\b.txt")]
+          const globbed = yield* ripgrep.glob({ environment, cwd: tmp.path, pattern: "**/*.txt", limit: 10 })
+          expect(globbed.map((file) => file.path).sort()).toEqual(expected)
+          const found = yield* ripgrep.find({ environment, cwd: tmp.path, pattern: "**/*.txt", limit: 10 })
+          expect(found.map((file) => file.path).sort()).toEqual(expected)
+        }),
+      ),
+    )
+  })
+
   for (const hidden of [undefined, false, true]) {
     for (const limit of hidden ? [10] : [1]) {
       it.live(`glob honors hidden=${hidden} before limit=${limit}`, () =>
