@@ -15,7 +15,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Layer, Stream } from "effect"
+import { Context, DateTime, Effect, Layer, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -116,10 +116,9 @@ describe("SessionModelRequest HTTP hooks", () => {
         ),
       )
       const executor = RequestExecutor.layer.pipe(Layer.provide(http))
+      const client = yield* Layer.build(AI.layer.pipe(Layer.provide(executor)))
 
-      yield* AI.Service.use((ai) => Stream.runDrain(ai.stream(prepared.request, prepared.options))).pipe(
-        Effect.provide(AI.layer.pipe(Layer.provide(executor))),
-      )
+      yield* Stream.runDrain(Context.get(client, AI.Service).stream(prepared.request, prepared.options))
 
       expect(urls).toEqual(["https://native.example/v1/chat/completions"])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
