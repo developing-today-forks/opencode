@@ -5828,6 +5828,7 @@ export type ExperimentalCredentialProviderQuotaInput = { readonly providerID: st
 
 export type ExperimentalCredentialProviderQuotaOutput = {
   data: {
+    credentialId: CredentialID
     providerId: string
     providerName: string
     ok: boolean

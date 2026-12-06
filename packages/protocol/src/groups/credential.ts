@@ -14,8 +14,9 @@ const QuotaWindow = Schema.Struct({
   valueLabel: Schema.optional(Schema.String),
 })
 
-/** A provider's quota answer. Only these fields are published; the credential that produced it never is. */
+/** A provider's quota answer, attributed by ID only; credential contents are never published. */
 const ProviderQuota = Schema.Struct({
+  credentialId: Credential.ID,
   providerId: Schema.String,
   providerName: Schema.String,
   ok: Schema.Boolean,

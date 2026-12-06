@@ -51,14 +51,23 @@ const storeHit = () => {
   })
 }
 
-const fetchFile = (headers = {}, method = "GET") =>
-  worker.fetch(new Request("https://files.test/files/a.txt", { method, headers }), env, ctx)
+const fetchFile = (headers = {}, method = "GET", path = "/files/a.txt") =>
+  worker.fetch(new Request(`https://files.test${path}`, { method, headers }), env, ctx)
 
 describe("files worker range handling (#1646)", () => {
   test("no Range serves the full object with 200", async () => {
     const response = await fetchFile({ "Cache-Control": "no-store" })
     expect(response.status).toBe(200)
     expect(await response.text()).toBe(CONTENT)
+  })
+
+  test("plain HEAD serves full-object metadata with an empty body", async () => {
+    const response = await fetchFile({ "Cache-Control": "no-store" }, "HEAD")
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Content-Length")).toBe(String(CONTENT.length))
+    expect(response.headers.get("Content-Type")).toBe("text/plain")
+    expect(response.headers.get("ETag")).toBe('"etag-1"')
+    expect(await response.text()).toBe("")
   })
 
   test("bytes=-0 is an invalid range set: ignored, full 200 (RFC 9110 14.2)", async () => {
@@ -105,6 +114,44 @@ describe("files worker range handling (#1646)", () => {
     const response = await fetchFile({ Range: "bytes=0-", "Cache-Control": "no-store" })
     expect(response.status).toBe(206)
     expect(await response.text()).toBe(CONTENT)
+  })
+
+  test("matching If-Range honors the requested range", async () => {
+    const response = await fetchFile({
+      Range: "bytes=2-5",
+      "If-Range": '"etag-1"',
+      "Cache-Control": "no-store",
+    })
+    expect(response.status).toBe(206)
+    expect(response.headers.get("Content-Range")).toBe("bytes 2-5/10")
+    expect(await response.text()).toBe("2345")
+  })
+
+  test("non-matching If-Range ignores the requested range", async () => {
+    const response = await fetchFile({
+      Range: "bytes=2-5",
+      "If-Range": '"other"',
+      "Cache-Control": "no-store",
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Content-Range")).toBeNull()
+    expect(await response.text()).toBe(CONTENT)
+  })
+
+  test("malformed percent-encoded keys return 400", async () => {
+    const response = await fetchFile({ "Cache-Control": "no-store" }, "GET", "/files/%")
+    expect(response.status).toBe(400)
+  })
+
+  test("missing keys return 404", async () => {
+    const response = await fetchFile({ "Cache-Control": "no-store" }, "GET", "/files/")
+    expect(response.status).toBe(404)
+  })
+
+  test("unsupported methods return 405 and advertise allowed methods", async () => {
+    const response = await fetchFile({}, "DELETE")
+    expect(response.status).toBe(405)
+    expect(response.headers.get("Allow")).toBe("GET, HEAD, OPTIONS")
   })
 
   test("If-None-Match with the current etag serves 304", async () => {
