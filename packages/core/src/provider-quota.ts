@@ -86,20 +86,24 @@ export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* 
   const credentials = yield* Credential.Service
   const stored = yield* credentials.list(Integration.ID.make(providerID))
   const selected = stored.at(-1)
-  const selectedCredential = selected && Credential.isSessionCookie(selected.value)
-    ? selected
-    : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
+  const selectedCredential =
+    selected && Credential.isSessionCookie(selected.value)
+      ? selected
+      : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
   if (!selectedCredential || !Credential.isSessionCookie(selectedCredential.value)) return undefined
   const cookie = selectedCredential.value
   const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
   if (!quotaCredential) return undefined
   const now = yield* Clock.currentTimeMillis
-  const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join("\u0000")
+  const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join(
+    "\u0000",
+  )
   const sharedAnswer = shared(key, now, () =>
     fetchOpenDesignSessionQuota(emptyContext(options?.fetchImpl), quotaCredential),
   )
   const result: QuotaResult = yield* Effect.promise(() => sharedAnswer.result)
   // Only the caller that started the fetch stamps its reuse window, at settlement time.
   if (sharedAnswer.fresh) settleAnswer(key, sharedAnswer.result, result, yield* Clock.currentTimeMillis)
-  return result
+  // Attribute both fresh and reused answers to the credential in this cache key, never its secret.
+  return { ...result, credentialId: selectedCredential.id }
 })

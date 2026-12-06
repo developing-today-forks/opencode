@@ -227,7 +227,7 @@ describe("ProviderQuota.sessionCookie", () => {
 
   it.effect("retries a transient upstream failure well before the success TTL ends (opencode#2869)", () =>
     Effect.gen(function* () {
-      yield* storeCookie("transient-failure-cookie", "wrk_transient")
+      const credential = yield* storeCookie("transient-failure-cookie", "wrk_transient")
       const stub = upstreamSequence([
         { status: 503, body: {} },
         { status: 200, body: usagePayload },
@@ -235,10 +235,11 @@ describe("ProviderQuota.sessionCookie", () => {
       const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
       // Concurrent callers still share the one failing fetch.
       const failed = yield* Effect.all([call, call], { concurrency: "unbounded" })
-      for (const value of failed) expect(value).toMatchObject({ ok: false })
+      // Oracle: failures carry the same binding attribution as successful answers, including reuse.
+      for (const value of failed) expect(value).toMatchObject({ ok: false, credentialId: credential.id })
       expect(stub.seen).toHaveLength(2)
       // Inside the retry window the failure is reused rather than fetched again.
-      expect(yield* call).toMatchObject({ ok: false })
+      expect(yield* call).toMatchObject({ ok: false, credentialId: credential.id })
       expect(stub.seen).toHaveLength(2)
       yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis)
       // Upstream recovered, and so does the quota, long before 30 seconds.
@@ -252,43 +253,45 @@ describe("ProviderQuota.sessionCookie", () => {
     }),
   )
 
-  it.effect("starts a transient failure's retry window when the slow fetch settles, not when it starts (opencode#2873)", () =>
-    Effect.gen(function* () {
-      yield* storeCookie("slow-failure-cookie", "wrk_slow")
-      // The first usage answer is held back until the test releases it, then fails transiently;
-      // later usage reads answer at once with a healthy payload.
-      let releaseUsage: ((response: Response) => void) | undefined
-      const seen: string[] = []
-      let usageReads = 0
-      const fetchImpl = (async (input: Request | URL | string) => {
-        const url = String(input)
-        seen.push(url)
-        if (url.endsWith("/auth/get-session")) return Response.json({ user: { id: "usr_fixture" } })
-        usageReads++
-        if (usageReads === 1)
-          return new Promise<Response>((resolve) => {
-            releaseUsage = resolve
-          })
-        return Response.json(usagePayload)
-      }) as typeof fetch
-      const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl })
-      const fiber = yield* Effect.forkChild(call)
-      // Wait until the fetch is in flight (session answered, usage requested and held).
-      for (let spins = 0; seen.length < 2 && spins < 100; spins++) yield* Effect.yieldNow
-      expect(seen).toHaveLength(2)
-      // The fetch stays in flight past the whole retry window.
-      yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis + 1_000)
-      releaseUsage!(Response.json({}, { status: 503 }))
-      expect(yield* Fiber.join(fiber)).toMatchObject({ ok: false })
-      // The failure settled after a fetch-start retry window would already have ended,
-      // yet it is still reused: no second upstream fetch.
-      expect(yield* call).toMatchObject({ ok: false })
-      expect(seen).toHaveLength(2)
-      // Once the post-settlement retry window passes, the quota is fetched fresh and recovers.
-      yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis)
-      expect(yield* call).toMatchObject({ ok: true })
-      expect(seen).toHaveLength(4)
-    }),
+  it.effect(
+    "starts a transient failure's retry window when the slow fetch settles, not when it starts (opencode#2873)",
+    () =>
+      Effect.gen(function* () {
+        yield* storeCookie("slow-failure-cookie", "wrk_slow")
+        // The first usage answer is held back until the test releases it, then fails transiently;
+        // later usage reads answer at once with a healthy payload.
+        let releaseUsage: ((response: Response) => void) | undefined
+        const seen: string[] = []
+        let usageReads = 0
+        const fetchImpl = (async (input: Request | URL | string) => {
+          const url = String(input)
+          seen.push(url)
+          if (url.endsWith("/auth/get-session")) return Response.json({ user: { id: "usr_fixture" } })
+          usageReads++
+          if (usageReads === 1)
+            return new Promise<Response>((resolve) => {
+              releaseUsage = resolve
+            })
+          return Response.json(usagePayload)
+        }) as typeof fetch
+        const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl })
+        const fiber = yield* Effect.forkChild(call)
+        // Wait until the fetch is in flight (session answered, usage requested and held).
+        for (let spins = 0; seen.length < 2 && spins < 100; spins++) yield* Effect.yieldNow
+        expect(seen).toHaveLength(2)
+        // The fetch stays in flight past the whole retry window.
+        yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis + 1_000)
+        releaseUsage!(Response.json({}, { status: 503 }))
+        expect(yield* Fiber.join(fiber)).toMatchObject({ ok: false })
+        // The failure settled after a fetch-start retry window would already have ended,
+        // yet it is still reused: no second upstream fetch.
+        expect(yield* call).toMatchObject({ ok: false })
+        expect(seen).toHaveLength(2)
+        // Once the post-settlement retry window passes, the quota is fetched fresh and recovers.
+        yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis)
+        expect(yield* call).toMatchObject({ ok: true })
+        expect(seen).toHaveLength(4)
+      }),
   )
 
   it.effect("keeps an expired-session answer for the full TTL instead of retrying it (opencode#2869)", () =>
