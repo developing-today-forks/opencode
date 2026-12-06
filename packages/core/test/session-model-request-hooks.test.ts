@@ -122,7 +122,7 @@ describe("SessionModelRequest HTTP hooks", () => {
       )
 
       expect(urls).toEqual(["https://native.example/v1/chat/completions"])
-    }),
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
   it.effect("passes declared freeform formats through for the AI package to match against the model", () =>
