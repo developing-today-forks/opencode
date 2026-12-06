@@ -209,12 +209,16 @@ export const Plugin = {
         const lines = buffered.split(/\r\n|\r|\n/)
         const tail = lines.pop() ?? ""
         const complete = tail.length > MAX_PENDING_LINE ? [...lines, tail] : lines
-        pending.set(info.id, tail.length > MAX_PENDING_LINE ? "" : tail)
         const target = yield* access.resolve({ path: info.cwd, kind: "directory" })
         for (const line of complete) {
           if (line.trim().length === 0) continue
           yield* assertShellPolicy(line, info.command, target, context)
         }
+        // Commit the scanner state only after every line has passed. A rejected write delivers
+        // no bytes to the terminal, so the pending remainder must stay exactly what it was:
+        // advancing it here would drop the already-delivered prefix from later checks, and a
+        // denied command could then be completed by an innocent-looking write (#3034).
+        pending.set(info.id, tail.length > MAX_PENDING_LINE ? "" : tail)
       }
       yield* pty.write(info.id, data)
       return toolResult({ output: `Sent ${data.length} characters to ${info.id}.`, ptyID: info.id })

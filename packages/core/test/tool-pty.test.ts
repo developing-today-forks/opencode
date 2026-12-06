@@ -271,6 +271,44 @@ describe("PtyTool", () => {
       ),
     ))
 
+  test("a denied write does not desynchronize the permission scanner from the terminal", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          asserted.length = 0
+          deniedShell = /^touch\b/
+          const spawned = yield* executeTool(registry, call({ action: "spawn", command: "bash", title: "desync test" }))
+          expect(spawned.status).toBe("completed")
+          const id = ptyIDFrom(textOf(spawned))
+
+          // Partial command: delivered to the terminal and held as the scanner's pending prefix.
+          const partial = yield* executeTool(registry, call({ action: "write", id, input: "touch " }, "call-desync-partial"))
+          expect(partial.status).toBe("completed")
+
+          // Completing the prefix into a denied command is rejected; no bytes are delivered.
+          const denied = yield* executeTool(registry, call({ action: "write", id, input: "blocked\n" }, "call-desync-denied"))
+          expect(denied.status).toBe("error")
+
+          // The scanner must still hold the delivered `touch ` prefix, so this write is scanned
+          // as `touch echo proof` and denied as well. Before the fix the rejected write above
+          // cleared the pending prefix, this line was scanned as `echo proof` alone, and the
+          // shell executed the denied command.
+          const completion = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "echo proof\n" }, "call-desync-completion"),
+          )
+          expect(completion.status).toBe("error")
+          expect(
+            asserted.some((item) => item.action === "shell" && item.resources.join(" ").includes("touch echo proof")),
+          ).toBe(true)
+
+          deniedShell = undefined
+          const killed = yield* executeTool(registry, call({ action: "kill", id }, "call-kill-desync"))
+          expect(killed.status).toBe("completed")
+        }),
+      ),
+    ))
+
   test("write to a non-shell terminal is not shell-scanned", () =>
     withDirectory((directory) =>
       withSession(directory, (registry) =>
