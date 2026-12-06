@@ -16,7 +16,7 @@ import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Context, DateTime, Effect, Layer, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
@@ -94,28 +94,31 @@ describe("SessionModelRequest HTTP hooks", () => {
         messages: [],
       })
       const urls: string[] = []
-      const http = Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.sync(() => {
-            urls.push(request.url)
-            return HttpClientResponse.fromWeb(
-              request,
-              new Response(
-                `data: ${JSON.stringify({
-                  id: "completion",
-                  object: "chat.completion.chunk",
-                  created: 1,
-                  model: "m1",
-                  choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-                })}\n\ndata: [DONE]\n\n`,
-                { headers: { "content-type": "text/event-stream" } },
-              ),
-            )
-          }),
-        ),
+      const executor = Layer.succeed(
+        RequestExecutor.Service,
+        RequestExecutor.Service.of({
+          execute: (request, middleware) => {
+            const send = (request: HttpClientRequest.HttpClientRequest) =>
+              Effect.sync(() => {
+                urls.push(request.url)
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    `data: ${JSON.stringify({
+                      id: "completion",
+                      object: "chat.completion.chunk",
+                      created: 1,
+                      model: "m1",
+                      choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+                    })}\n\ndata: [DONE]\n\n`,
+                    { headers: { "content-type": "text/event-stream" } },
+                  ),
+                )
+              })
+            return middleware ? middleware(request, send).pipe(Effect.orDie) : send(request)
+          },
+        }),
       )
-      const executor = RequestExecutor.layer.pipe(Layer.provide(http))
       const client = yield* Layer.build(AI.layer.pipe(Layer.provide(executor)))
 
       yield* Stream.runDrain(Context.get(client, AI.Service).stream(prepared.request, prepared.options))
