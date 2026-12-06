@@ -18,7 +18,7 @@ test("provider quota response publishes credential attribution, never credential
       key: "fixture-inference-secret",
     },
   }
-  // HttpApi erases success schemas to Schema.Top; this response has no encoding services.
+  // SAFETY: HttpApi erases success schemas to Schema.Top; this response has no encoding services.
   const encoded = Schema.encodeSync(response as Schema.Codec<unknown>)(answer)
   expect(encoded).toMatchObject({ data: { credentialId: "cred_quota_fixture" } })
   expect(JSON.stringify(encoded)).not.toContain("fixture-session-secret")
