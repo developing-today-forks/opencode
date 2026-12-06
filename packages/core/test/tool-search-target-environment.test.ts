@@ -175,7 +175,8 @@ describe("search tools", () => {
     ),
   )
 
-  it("resultPath qualifies machine results with the target's own path rules", () => {
+  it.live("resultPath qualifies machine results with the target's own path rules", () =>
+    Effect.sync(() => {
     const win = { machine: Environment.ID.make("win"), environment: { path: path.win32 } as Environment.Interface }
     const remote = ToolSearch.resultPath(win, "C:\\work", "example.ts", "/home/user/project")
     expect(remote.display).toBe("win:C:/work/example.ts")
@@ -190,7 +191,8 @@ describe("search tools", () => {
       "example.ts",
       "/home/user/project",
     )
-    expect(local).toEqual({ path: path.join("src", "example.ts"), display: "/home/user/project/src/example.ts" })
-  })
+      expect(local).toEqual({ path: path.join("src", "example.ts"), display: "/home/user/project/src/example.ts" })
+    }),
+  )
 })
 
