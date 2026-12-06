@@ -47,9 +47,9 @@ describe("Antigravity token refresh bounding (#1469)", () => {
         refresh: (refreshToken) => Effect.runPromise(refresh(refreshToken).pipe(Effect.provide(layer))),
       })
 
-      const first = yield* Effect.tryPromise(() => manager.loadToken())
+      const first = yield* Effect.tryPromise({ try: () => manager.loadToken(), catch: (cause) => cause })
       manager.invalidate()
-      const retry = yield* Effect.tryPromise(() => manager.loadToken())
+      const retry = yield* Effect.tryPromise({ try: () => manager.loadToken(), catch: (cause) => cause })
 
       expect(first.accessToken).toBe("rejected-keyring-token")
       expect(retry.accessToken).toBe("fresh-token")
