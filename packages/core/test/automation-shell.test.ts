@@ -342,3 +342,76 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
   }),
 )
+
+it.live("concurrent runNow calls reserve distinct run numbers before launching (opencode#3042)", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const marker = path.join(directory, "runs.txt")
+    const created = yield* automations.create({
+      name: "concurrent manual runs",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: `echo run >> ${marker}; echo concurrent-output` },
+    })
+
+    // Two overlapping manual runs: both must launch, and each must own a distinct run number, so the
+    // persisted count rises by two instead of one run's accounting being silently discarded.
+    yield* Effect.all([automations.runNow(created.id), automations.runNow(created.id)], { concurrency: 2 })
+
+    const ran = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(ran.runCount).toBe(2)
+    const lines = yield* Effect.promise(() => Bun.file(marker).text())
+    expect(lines.trim().split("\n")).toEqual(["run", "run"])
+  }),
+)
+
+it.live("a manual run racing a due timer keeps both runs and the schedule advance (opencode#3042)", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "manual versus timer",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "echo race-output" },
+    })
+    const database = yield* Database.Service
+    const now = yield* Clock.currentTimeMillis
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: now })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+
+    yield* Effect.all([automations.runNow(created.id), automations.tick], { concurrency: 2 })
+
+    const ran = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(ran.runCount).toBe(2)
+    // The timer's occurrence was not lost: the schedule moved past the slot that came due.
+    expect(ran.nextDueAt).not.toBeUndefined()
+    expect(Date.parse(ran.nextDueAt!.toString())).toBeGreaterThan(now)
+  }),
+)
