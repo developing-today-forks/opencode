@@ -51,6 +51,7 @@ const tiers = ["low", "medium", "high"] as const
 const rungs = (low: Rung = "low", medium: Rung = "medium", high: Rung = "xhigh") => ({ low, medium, high })
 const model = (id: string) => ({ providerID: "openai", model: id })
 const target = (id: string, effort: ReturnType<typeof rungs> = rungs()) => ({ model: model(id), effort })
+const nestedTarget = (id: string) => ({ model: { providerID: ModelRoute.PROVIDER_ID, model: id } })
 const pool = (
   targets: readonly ReturnType<typeof target>[],
   overlays: unknown = {},
@@ -126,6 +127,75 @@ describe("D1 keyed effort overlays", () => {
     expect(expanded.leaves[0]?.effort).toEqual({ low: "medium", medium: "medium", high: "medium" })
     expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.low.origin).toBe("inherited-medium")
     expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.high.origin).toBe("inherited-medium")
+  })
+
+  test("a caller-selected composite keeps nested route nodes while resolving its D1 tiers", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        ["inner", { levels: tiers, targets: [target("a", rungs("low", "medium", "xhigh")), target("b")] } as ConfigModelRoutes.Route],
+        ["selector", pool([nestedTarget("inner") as ReturnType<typeof target>])],
+      ]),
+      ["a", "b"],
+    )
+
+    expect(expanded.leaves.map(key)).toEqual(["openai/a", "openai/b"])
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "medium", high: "xhigh" })
+    expect(overlayView(expanded)?.pools.get("selector")?.tiers.medium.members.map((member) => member.member)).toEqual([
+      "openai/a",
+      "openai/b",
+    ])
+    expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+  })
+
+  test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
+    const inner = { levels: tiers, targets: [target("a"), target("b")] } as unknown as ConfigModelRoutes.Route
+    const other = { levels: tiers, targets: [target("a"), target("c")] } as unknown as ConfigModelRoutes.Route
+    const shared = expandPools(
+      "selector",
+      new Map([
+        ["inner", inner],
+        ["other", other],
+        [
+          "selector",
+          pool([nestedTarget("inner") as ReturnType<typeof target>, nestedTarget("other") as ReturnType<typeof target>]),
+        ],
+      ]),
+      ["a", "b", "c"],
+    )
+    expect(shared.leaves.map(key)).toEqual(["openai/a", "openai/b", "openai/c"])
+
+    const cycle = expandPools(
+      "selector",
+      new Map([
+        ["loop-a", { levels: tiers, targets: [nestedTarget("loop-b")] } as unknown as ConfigModelRoutes.Route],
+        ["loop-b", { levels: tiers, targets: [nestedTarget("loop-a")] } as unknown as ConfigModelRoutes.Route],
+        ["selector", pool([nestedTarget("loop-a") as ReturnType<typeof target>])],
+      ]),
+      ["a"],
+    )
+    expect(cycle.leaves).toHaveLength(0)
+    expect(cycle.diagnostics.join("\n")).toContain("cycle")
+  })
+
+  test("explicit tier operations on a composite route fail closed", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        ["inner", { levels: tiers, targets: [target("a")] } as ConfigModelRoutes.Route],
+        [
+          "selector",
+          pool([nestedTarget("inner") as ReturnType<typeof target>], {
+            low: {
+              operations: [{ op: "set", member: "openai/a", native: "low", priority: 100, source: "test" }],
+            },
+          }),
+        ],
+      ]),
+      ["a"],
+    )
+    expect(expanded.leaves).toHaveLength(0)
+    expect(expanded.diagnostics.join("\n")).toContain("composite")
   })
 
   test("keyed add, remove, replace, set and replace-effort preserve stable per-tier ordering", () => {
