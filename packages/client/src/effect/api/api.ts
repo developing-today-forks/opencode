@@ -2139,6 +2139,7 @@ export interface CredentialApi<E = never> {
 
 export type ExperimentalCredentialProviderQuotaInput = { readonly providerID: string }
 export type ExperimentalCredentialProviderQuotaOutput = {
+  readonly credentialId: Credential.ID
   readonly providerId: string
   readonly providerName: string
   readonly ok: boolean

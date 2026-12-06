@@ -173,10 +173,17 @@ describe("ProviderQuota.sessionCookie", () => {
         activate: false,
       })
       const stub = upstream({ status: 200, body: usagePayload })
-      expect(yield* ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })).toMatchObject({
-        providerId: "opendesign",
-        ok: true,
-      })
+      const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
+      const answers = yield* Effect.all([call, call], { concurrency: "unbounded" })
+      answers.push(yield* call)
+      // Oracle: every fresh, concurrent, and cached answer identifies the stored quota cookie,
+      // never the inference key, and exposes neither secret. Only one upstream fetch is made.
+      for (const answer of answers) {
+        expect(answer).toMatchObject({ providerId: "opendesign", ok: true, credentialId: quotaCookie.id })
+        expect(JSON.stringify(answer)).not.toContain("quota-only-cookie")
+        expect(JSON.stringify(answer)).not.toContain("fixture-api-key")
+      }
+      expect(stub.seen).toHaveLength(2)
       expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=quota-only-cookie")
       const stored = yield* credentials.list(Integration.ID.make("opendesign"))
       expect(stored.at(-1)?.id).toBe(activeKey.id)
@@ -206,10 +213,12 @@ describe("ProviderQuota.sessionCookie", () => {
       yield* storeCookie("reselect-second-cookie", "wrk_second")
       const stub = upstream({ status: 200, body: usagePayload })
       const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
-      yield* call
+      const before = yield* call
       const credentials = yield* Credential.Service
       yield* credentials.activate(first.id)
-      yield* call
+      // Oracle: attribution follows selection, even after the previous credential was cached.
+      expect(yield* call).toMatchObject({ credentialId: first.id })
+      expect(before).not.toMatchObject({ credentialId: first.id })
       expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=reselect-second-cookie")
       expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=reselect-first-cookie")
       expect(stub.seen).toHaveLength(4)
@@ -218,7 +227,7 @@ describe("ProviderQuota.sessionCookie", () => {
 
   it.effect("retries a transient upstream failure well before the success TTL ends (opencode#2869)", () =>
     Effect.gen(function* () {
-      yield* storeCookie("transient-failure-cookie", "wrk_transient")
+      const credential = yield* storeCookie("transient-failure-cookie", "wrk_transient")
       const stub = upstreamSequence([
         { status: 503, body: {} },
         { status: 200, body: usagePayload },
@@ -226,10 +235,11 @@ describe("ProviderQuota.sessionCookie", () => {
       const call = ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
       // Concurrent callers still share the one failing fetch.
       const failed = yield* Effect.all([call, call], { concurrency: "unbounded" })
-      for (const value of failed) expect(value).toMatchObject({ ok: false })
+      // Oracle: failures carry the same binding attribution as successful answers, including reuse.
+      for (const value of failed) expect(value).toMatchObject({ ok: false, credentialId: credential.id })
       expect(stub.seen).toHaveLength(2)
       // Inside the retry window the failure is reused rather than fetched again.
-      expect(yield* call).toMatchObject({ ok: false })
+      expect(yield* call).toMatchObject({ ok: false, credentialId: credential.id })
       expect(stub.seen).toHaveLength(2)
       yield* TestClock.adjust(ProviderQuota.sessionCookieQuotaRetryMillis)
       // Upstream recovered, and so does the quota, long before 30 seconds.
