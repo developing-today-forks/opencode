@@ -31,7 +31,7 @@ describe("auth command", () => {
     expect(list.stdout).toContain("--format")
     expect(login.exitCode).toBe(0)
     expect(login.stdout).toContain("opencode auth login [flags] [<target>]")
-    expect(login.stdout).toContain("Integration ID, name, or well-known provider URL")
+    expect(login.stdout).toContain("Integration ID, name, well-known provider URL, or claude-code")
     expect(login.stdout).toContain("--method")
     expect(login.stdout).toContain("--answer")
     expect(logout.exitCode).toBe(0)

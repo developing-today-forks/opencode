@@ -88,13 +88,13 @@ export const CREDENTIALS_FILE_NAME = ".credentials.json"
 
 export const NOT_SIGNED_IN_MESSAGE =
   "Claude Code is not signed in on this machine: no OAuth credential in ~/.claude/.credentials.json " +
-  `and no ${OAUTH_TOKEN_ENV_VAR} in the environment. Use the claude-code provider's in-product ` +
-  "sign-in to complete the claude.ai OAuth sign-in."
+  `and no ${OAUTH_TOKEN_ENV_VAR} in the environment. Run ` +
+  "`opencode auth login claude-code` to complete the claude.ai OAuth sign-in."
 
 export const expiredMessage = (expiresAt: number) =>
   "The Claude Code OAuth credential in ~/.claude/.credentials.json expired at " +
   `${new Date(expiresAt).toISOString()} and carries no refresh token the server can renew with. ` +
-  "Renew it with the claude-code provider's in-product sign-in; until then claude-code requests fail closed " +
+  "Renew it with `opencode auth login claude-code`; until then claude-code requests fail closed " +
   "rather than falling back to the CLI or an API key."
 
 // In-provider OAuth sign-in initiation (#1852) — the flow constants are
