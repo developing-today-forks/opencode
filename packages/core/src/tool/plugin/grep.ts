@@ -117,38 +117,42 @@ export const Plugin = {
               })
               const root = target.absolute
               const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
-              const cwd = type === "directory" ? root : path.dirname(root)
+              const rules = target.machine ? target.environment.path : path
+              const cwd = type === "directory" ? root : rules.dirname(root)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({
                   environment: target.environment,
                   cwd,
                   pattern: input.pattern,
-                  file: type === "file" ? path.basename(root) : undefined,
+                  file: type === "file" ? rules.basename(root) : undefined,
                   include: input.include,
                   literal: input.literal,
                   caseSensitive: input.caseSensitive,
                   limit,
                 }),
               )
-              return {
-                matches: result.items.map((match) =>
-                  FileSystem.Match.make({
+              const mapped = result.items.map((match) => {
+                const result = ToolSearch.resultPath(target, cwd, match.entry.path, location.directory)
+                return {
+                  match: FileSystem.Match.make({
                     ...match,
-                    entry: FileSystem.Entry.make({
-                      ...match.entry,
-                      path: RelativePath.make(path.relative(location.directory, path.resolve(cwd, match.entry.path))),
-                    }),
+                    entry: FileSystem.Entry.make({ ...match.entry, path: RelativePath.make(result.path) }),
                   }),
-                ),
+                  display: result.display,
+                }
+              })
+              return {
+                matches: mapped.map((item) => item.match),
+                display: mapped.map((item) => item.display),
                 truncated: result.truncated,
                 maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
               }
             }).pipe(
               Effect.map((result) => {
                 const rendered = render(
-                  result.matches.map((match) => ({
+                  result.matches.map((match, index) => ({
                     ...match,
-                    entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                    entry: { ...match.entry, path: result.display[index]! },
                   })),
                   result.truncated,
                   result.maxBytes,

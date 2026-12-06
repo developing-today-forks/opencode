@@ -3,7 +3,6 @@ export * as GlobTool from "./glob.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
-import path from "path"
 import { toolFailure } from "../runtime.js"
 import { ToolSearch } from "../search.js"
 import { FileSystem } from "../../filesystem.js"
@@ -92,20 +91,23 @@ export const Plugin = {
                   limit,
                 }),
               )
+              const mapped = result.items.map((entry) => {
+                const result = ToolSearch.resultPath(target, root, entry.path, location.directory)
+                return {
+                  entry: FileSystem.Entry.make({ ...entry, path: RelativePath.make(result.path) }),
+                  display: result.display,
+                }
+              })
               return {
-                entries: result.items.map((entry) =>
-                  FileSystem.Entry.make({
-                    ...entry,
-                    path: RelativePath.make(path.relative(location.directory, path.resolve(root, entry.path))),
-                  }),
-                ),
+                entries: mapped.map((item) => item.entry),
+                display: mapped.map((item) => item.display),
                 truncated: result.truncated,
               }
             }).pipe(
               Effect.map((result) => ({
                 output: result.entries,
                 content: toModelContent(
-                  result.entries.map((entry) => ({ ...entry, path: path.resolve(location.directory, entry.path) })),
+                  result.entries.map((entry, index) => ({ ...entry, path: result.display[index]! })),
                   result.truncated,
                 ),
                 metadata: { count: result.entries.length, truncated: result.truncated },
