@@ -9,6 +9,7 @@ import {
   submitVoiceTranscription,
   submitVoiceTranscriptionStream,
   VOICE_RESPONSE_MAX_BYTES,
+  loadVoiceFile,
   validateVoiceAudio,
   voiceMediaType,
   voicePrivacyNotice,
@@ -73,6 +74,44 @@ describe("validation (§5.2 caps)", () => {
     expect(voiceMediaType("note.m4a")).toBe("audio/x-m4a")
     expect(voiceMediaType("note.bin")).toBe("")
     expect(voiceMediaType("note.bin", "audio/ogg")).toBe("audio/ogg")
+  })
+})
+
+describe("/voice-file loading (§5.1/§5.2 pre-read cap check)", () => {
+  test("an oversized file is rejected from its stat size before read is ever called", async () => {
+    let reads = 0
+    const loaded = await loadVoiceFile(registration, "/recordings/big.wav", "big.wav", {
+      stat: async () => ({ size: 26 * 1024 * 1024 }),
+      read: async () => {
+        reads++
+        return new Uint8Array(26 * 1024 * 1024)
+      },
+    })
+    expect("problem" in loaded && loaded.problem).toContain("25 MiB")
+    expect(reads).toBe(0)
+  })
+
+  test("a file under the cap is read and returned", async () => {
+    const loaded = await loadVoiceFile(registration, "/recordings/clip.wav", "clip.wav", {
+      stat: async () => ({ size: 4 }),
+      read: async () => new Uint8Array([1, 2, 3, 4]),
+    })
+    expect("bytes" in loaded && loaded.bytes).toEqual(new Uint8Array([1, 2, 3, 4]))
+  })
+
+  test("an unstatable file reports the unreadable-path problem without reading", async () => {
+    let reads = 0
+    const loaded = await loadVoiceFile(registration, "/recordings/gone.wav", "gone.wav", {
+      stat: async () => {
+        throw new Error("ENOENT")
+      },
+      read: async () => {
+        reads++
+        return new Uint8Array(1)
+      },
+    })
+    expect("problem" in loaded && loaded.problem).toContain("Could not read")
+    expect(reads).toBe(0)
   })
 })
 
