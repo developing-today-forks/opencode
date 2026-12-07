@@ -3,11 +3,13 @@ import { Schema } from "effect"
 import {
   configuredProviderRoutes,
   configuredWindows,
+  createRouteModel,
   expand,
   routeVariants,
   routeWeightRules,
   weightRulesAcross,
 } from "@opencode/core/config/plugin/model-routes"
+import type { ModelCatalogEditor } from "@opencode/core/config/plugin/model-routes"
 import type { Entry } from "@opencode/schema/config"
 import { Model } from "@opencode/core/model"
 import { ModelRoute } from "@opencode/core/model-route"
@@ -1359,5 +1361,74 @@ describe("provider routes with no ready member (observability)", () => {
     expect(nodes[0].children).toEqual([{ node: 1 }, { leaf: 0 }])
     expect(nodes[1]).toMatchObject({ routeID: "openai-plan", providerRoute: "openai-plan", selection: "ordered" })
     expect(nodes[1].children).toEqual([])
+  })
+})
+
+describe("unknown catalog context limits (#3022)", () => {
+  const withContext = (providerID: Provider.ID, id: string, context: number) =>
+    [
+      id,
+      {
+        ...Model.Info.default(providerID, Model.ID.make(id)),
+        limit: { context, output: 32_000 },
+      },
+    ] as const
+
+  const editorFor = (
+    catalog: Map<Provider.ID, ReadonlyMap<string, Model.Info>>,
+  ): ModelCatalogEditor => ({
+    ids: (providerID) => [...(catalog.get(providerID)?.keys() ?? [])],
+    get: (providerID, modelID) => catalog.get(providerID)?.get(String(modelID)),
+    provider: {
+      list: () => [...catalog].map(([id, models]) => ({ provider: { id }, models })),
+    },
+  })
+
+  const catalog = () =>
+    new Map<Provider.ID, ReadonlyMap<string, Model.Info>>([
+      [anthropic, new Map([withContext(anthropic, "unknown-ctx", 0), withContext(anthropic, "known-ctx", 200_000)])],
+    ])
+
+  const definitionOf = (info: Model.Info) =>
+    info.settings[ModelRoute.SETTING] as unknown as ModelRoute.Definition
+
+  test("an unknown-context model keeps its per-target cap instead of a zero ceiling", () => {
+    const info = createRouteModel(
+      "r",
+      route([{ model: "anthropic/unknown-ctx", limit: { context: 100_000 } }, "anthropic/known-ctx"]),
+      editorFor(catalog()),
+    )
+    expect(info).toBeDefined()
+    const definition = definitionOf(info!)
+    expect(definition.targetLimits).toEqual([{ context: 100_000 }, { context: 200_000 }])
+    expect(ModelRoute.overLimit(definition, 0, 50_000)).toBe(false)
+    expect(ModelRoute.overLimit(definition, 0, 150_000)).toBe(true)
+    expect(info!.limit.context).toBe(100_000)
+  })
+
+  test("a route-level cap is what an unknown-context route advertises, not zero", () => {
+    const info = createRouteModel(
+      "r",
+      route(["anthropic/unknown-ctx"], { limit: { context: 80_000 } }),
+      editorFor(catalog()),
+    )
+    expect(info).toBeDefined()
+    expect(info!.limit.context).toBe(80_000)
+    const definition = definitionOf(info!)
+    expect(ModelRoute.overLimit(definition, 0, 90_000)).toBe(true)
+    expect(ModelRoute.overLimit(definition, 0, 70_000)).toBe(false)
+  })
+
+  test("an unknown-context leaf with no cap on its path acquires no ceiling from a capped sibling", () => {
+    const info = createRouteModel(
+      "r",
+      route(["anthropic/unknown-ctx", { model: "anthropic/known-ctx", limit: { context: 100_000 } }]),
+      editorFor(catalog()),
+    )
+    expect(info).toBeDefined()
+    const definition = definitionOf(info!)
+    expect(definition.targetLimits).toEqual([{}, { context: 100_000 }])
+    expect(ModelRoute.overLimit(definition, 0, 500_000)).toBe(false)
+    expect(ModelRoute.overLimit(definition, 1, 150_000)).toBe(true)
   })
 })

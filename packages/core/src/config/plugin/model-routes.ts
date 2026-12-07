@@ -33,6 +33,18 @@ import { strictest } from "../../model-tier-limits.js"
 const knownModelLimit = (value: number | undefined) =>
   value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
 
+/** A leaf's effective context ceiling: the model's known context limit folded with the
+ * per-target ceiling on the path that reached it. An unknown (non-positive) catalog context
+ * is not a ceiling (#3022) — it must not collapse the leaf's ceiling to zero. Returns
+ * undefined when neither the model nor the path bounds the leaf. */
+const leafContextCeiling = (modelContext: number, contextLimit: number | undefined): number | undefined => {
+  const effective = Math.min(
+    knownModelLimit(modelContext) ?? Number.POSITIVE_INFINITY,
+    contextLimit ?? Number.POSITIVE_INFINITY,
+  )
+  return Number.isFinite(effective) ? effective : undefined
+}
+
 type SourceModel = {
   readonly ref: Model.Ref
   readonly model: Model.Info
@@ -421,10 +433,12 @@ function routeModel(
 ): Model.Info {
   const first = expanded[0].model
   const hasEffortRungs = expanded.some((target) => target.effort !== undefined)
-  // A leaf serves at most its own limit and the per-target ceilings on the path that reached it.
-  const leafCeiling = (target: (typeof expanded)[number]) =>
-    Math.min(target.model.limit.context, target.contextLimit ?? Number.POSITIVE_INFINITY)
-  const leafContext = Math.min(...expanded.map(leafCeiling))
+  // A leaf serves at most its own known limit and the per-target ceilings on the path that
+  // reached it. Leaves whose catalog context is unknown bound nothing; when no leaf bounds
+  // the route, the presented context stays 0, the unknown sentinel downstream code reads.
+  const leafCeilings = expanded.map((target) => leafContextCeiling(target.model.limit.context, target.contextLimit))
+  const knownCeilings = leafCeilings.filter((ceiling): ceiling is number => ceiling !== undefined)
+  const leafContext = knownCeilings.length > 0 ? Math.min(...knownCeilings) : undefined
   const health = ModelRoute.policy(
     { ...route.health, firstTokenTimeoutMs: firstTokenTimeout(id, routes, route) },
     directory,
@@ -483,9 +497,10 @@ function routeModel(
         // folded in) so eligibility needs nothing beyond the definition and the request size.
         ...(expanded.some((target) => target.contextLimit !== undefined)
           ? {
-              targetLimits: expanded.map((target) => ({
-                context: Math.min(target.model.limit.context, target.contextLimit ?? Number.POSITIVE_INFINITY),
-              })),
+              targetLimits: expanded.map((target, index) => {
+                const ceiling = leafCeilings[index]
+                return ceiling === undefined ? {} : { context: ceiling }
+              }),
             }
           : {}),
         ...(targetTierLimits === undefined ? {} : { targetTierLimits }),
@@ -502,7 +517,10 @@ function routeModel(
     cost: first.cost,
     status: "active",
     limit: {
-      context: route.limit?.context !== undefined ? Math.min(route.limit.context, leafContext) : leafContext,
+      context:
+        route.limit?.context !== undefined
+          ? Math.min(route.limit.context, leafContext ?? Number.POSITIVE_INFINITY)
+          : (leafContext ?? 0),
       output: Math.min(...expanded.map((target) => target.model.limit.output)),
       ...(expanded.every((target) => target.model.limit.input !== undefined)
         ? {
@@ -2259,9 +2277,10 @@ export function retargetDefinition(
   // (#869 Codex P2). Built by the same rule the provider transform uses.
   const targetLimits =
     current.targetLimits !== undefined || leaves.some((leaf) => leaf.contextLimit !== undefined)
-      ? leaves.map((leaf) => ({
-          context: Math.min(leaf.model.limit.context, leaf.contextLimit ?? Number.POSITIVE_INFINITY),
-        }))
+      ? leaves.map((leaf) => {
+          const ceiling = leafContextCeiling(leaf.model.limit.context, leaf.contextLimit)
+          return ceiling === undefined ? {} : { context: ceiling }
+        })
       : undefined
   const targetTierLimits = current.targetTierLimits !== undefined || leaves.some((leaf) => leaf.effort !== undefined)
     ? leaves.map((target) => {
