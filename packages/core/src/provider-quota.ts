@@ -86,14 +86,32 @@ export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* 
   const credentials = yield* Credential.Service
   const stored = yield* credentials.list(Integration.ID.make(providerID))
   const selected = stored.at(-1)
-  const selectedCredential =
-    selected && Credential.isSessionCookie(selected.value)
-      ? selected
-      : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
-  if (!selectedCredential || !Credential.isSessionCookie(selectedCredential.value)) return undefined
+  // Candidates in precedence order: the active session cookie first, then quota-only cookies
+  // newest-first. The first candidate that normalizes wins, so an unusable active cookie (empty
+  // or CR/LF-bearing) falls back to a valid quota-only cookie instead of resolving undefined
+  // (opencode#3041). Ordinary deselected cookies are never candidates.
+  const candidates = [
+    ...(selected && Credential.isSessionCookie(selected.value) ? [selected] : []),
+    ...stored
+      .filter((item) => item !== selected && Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
+      .reverse(),
+  ]
+  let selectedCredential: (typeof stored)[number] | undefined
+  let quotaCredential: ReturnType<typeof normalizeOpenDesignCredential> = null
+  for (const candidate of candidates) {
+    if (!Credential.isSessionCookie(candidate.value)) continue
+    const normalized = normalizeOpenDesignCredential({
+      cookie: candidate.value.cookie,
+      workspaceId: candidate.value.workspaceID,
+    })
+    if (!normalized) continue
+    selectedCredential = candidate
+    quotaCredential = normalized
+    break
+  }
+  if (!selectedCredential || !quotaCredential || !Credential.isSessionCookie(selectedCredential.value))
+    return undefined
   const cookie = selectedCredential.value
-  const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
-  if (!quotaCredential) return undefined
   const now = yield* Clock.currentTimeMillis
   const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join(
     "\u0000",
