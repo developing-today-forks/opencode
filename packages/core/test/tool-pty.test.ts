@@ -108,6 +108,31 @@ const it = testEffect(
   ]),
 )
 
+// A resolve stub that reports every target as living on another machine ("gpu"): the minimal
+// fake of the resolve layer the #3070 acceptance criteria allow for driving PTY spawn's
+// non-local branch without a paired machine. Spawn rejects on `target.machine` before any
+// other FileAccess method or host filesystem validation runs, so only `resolve` is stubbed.
+const remoteIt = testEffect(
+  AppNodeBuilder.build(nodes, [
+    SessionExecution.node.replace(executionNode),
+    Permission.node.replace(permission),
+    Global.node.replace(tempGlobalLayer),
+    offlineModels,
+    PluginSupervisor.node.replace(ptyPluginSupervisor),
+    FileAccess.node.replace(
+      Layer.mock(FileAccess.Service, {
+        resolve: (input) =>
+          Effect.succeed({
+            absolute: AbsolutePath.make(input.path.startsWith("/") ? input.path : `/${input.path}`),
+            resource: input.path,
+            environment: { path } as Environment.Interface,
+            machine: Environment.ID.make("gpu"),
+          }),
+      }),
+    ),
+  ]),
+)
+
 const call = (input: typeof PtyTool.Input.Type, id = "call-pty") => ({
   sessionID,
   ...toolIdentity,
@@ -359,6 +384,45 @@ describe("PtyTool", () => {
           deniedShell = undefined
           const killed = yield* executeTool(registry, call({ action: "kill", id }, "call-kill-cat"))
           expect(killed.status).toBe("completed")
+        }),
+      ),
+    ))
+
+  const remoteTest = isWindows || !PersistentPty.available ? remoteIt.live.skip : remoteIt.live
+
+  remoteTest("spawn rejects a workdir on another machine even when the path also exists locally (opencode#3070)", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          // `directory` is a real local directory; the stubbed resolve reports it as a target
+          // on machine "gpu", so spawn must fail with the unsupported-target error and create
+          // no terminal instead of silently running on this host (#3061).
+          const rejected = yield* executeTool(
+            registry,
+            call({ action: "spawn", workdir: directory, command: "cat", title: "remote test" }),
+          )
+          expect(rejected.status).toBe("error")
+          expect(rejected.error?.message).toContain("does not support a working directory on another machine")
+          const listed = yield* executeTool(registry, call({ action: "list" }, "call-list-remote-local"))
+          expect(textOf(listed)).toBe("No terminals in this session.")
+        }),
+      ),
+    ))
+
+  remoteTest("spawn rejects a remote-only workdir before any host filesystem validation (opencode#3070)", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          // This path does not exist on this host: if spawn validated the host filesystem
+          // before the machine check, the error would be about existence, not the target.
+          const rejected = yield* executeTool(
+            registry,
+            call({ action: "spawn", workdir: "/remote-only/no-such-directory", command: "cat", title: "remote only" }),
+          )
+          expect(rejected.status).toBe("error")
+          expect(rejected.error?.message).toContain("does not support a working directory on another machine")
+          const listed = yield* executeTool(registry, call({ action: "list" }, "call-list-remote-only"))
+          expect(textOf(listed)).toBe("No terminals in this session.")
         }),
       ),
     ))
