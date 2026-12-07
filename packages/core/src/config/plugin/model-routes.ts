@@ -438,7 +438,7 @@ function routeModel(
   // the route, the presented context stays 0, the unknown sentinel downstream code reads.
   const leafCeilings = expanded.map((target) => leafContextCeiling(target.model.limit.context, target.contextLimit))
   const knownCeilings = leafCeilings.filter((ceiling): ceiling is number => ceiling !== undefined)
-  const leafContext = knownCeilings.length > 0 ? Math.min(...knownCeilings) : 0
+  const leafContext = knownCeilings.length > 0 ? Math.min(...knownCeilings) : undefined
   const health = ModelRoute.policy(
     { ...route.health, firstTokenTimeoutMs: firstTokenTimeout(id, routes, route) },
     directory,
@@ -517,7 +517,10 @@ function routeModel(
     cost: first.cost,
     status: "active",
     limit: {
-      context: route.limit?.context !== undefined ? Math.min(route.limit.context, leafContext) : leafContext,
+      context:
+        route.limit?.context !== undefined
+          ? Math.min(route.limit.context, leafContext ?? Number.POSITIVE_INFINITY)
+          : (leafContext ?? 0),
       output: Math.min(...expanded.map((target) => target.model.limit.output)),
       ...(expanded.every((target) => target.model.limit.input !== undefined)
         ? {
