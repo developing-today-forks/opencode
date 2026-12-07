@@ -195,6 +195,29 @@ describe("SessionSearch", () => {
     }),
   )
 
+  it.effect("does not let one session's documents starve other matching sessions (opencode#3029)", () =>
+    Effect.gen(function* () {
+      const { search, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "a", title: "Dominant session" })
+      yield* addSession({ id: "b", title: "Quiet session" })
+      // 405 short matching documents in one session exceed both the old 100-document default
+      // candidate limit and its 400-document maximum; the other session's single match is
+      // longer, so it ranks after every one of them. Oracle: distinct-session results must
+      // not be silently starved by another session's document count.
+      yield* addMessages(
+        "a",
+        Array.from({ length: 405 }, (_, index) => user(`a${index}`, `needle note ${index}`)),
+      )
+      yield* addMessages("b", [user("b1", `needle ${"filler ".repeat(100)}`)])
+      yield* buildIndex
+
+      const found = yield* search.search({ query: "needle" })
+      expect(found.results?.map((r) => r.sessionID)).toEqual([ses("a"), ses("b")])
+      expect(found.results?.[0]?.matches.length).toBe(3)
+      expect(found.results?.[1]?.matches[0]?.messageID).toBe(msg("b1"))
+    }),
+  )
+
   it.effect("folds accents on query and centers snippets on accented and stemmed matches while preserving original text", () =>
     Effect.gen(function* () {
       const { search, addSession, addMessages, buildIndex } = yield* setup
