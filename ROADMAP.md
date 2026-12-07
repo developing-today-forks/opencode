@@ -38,17 +38,9 @@ The fork projects mcpx tools into Code Mode, starts a detached daemon with just-
 
 The fork adds named route pools, scheduled weights, request telemetry with cost, route review tools and plan or quota tracking.
 
-| Title                                         | Horizon | Status | Intent                                                                           | Links |
-| --------------------------------------------- | ------- | ------ | -------------------------------------------------------------------------------- | ----- |
-| Generic OpenAI façades on the server          | Now     | shaped | One `/v1/chat/completions` + `/v1/responses` façade on the server; proxy doors retire behind it. | #1146, [design](specs/2026-11-01T04-10-00Z_design_openai-facades.md) |
-| Show authoritative cost in the desktop header | Later   | idea   | Use the models.dev `cost_usd`.                                                   | #7    |
-| Prompt cache use across model pools           | Later   | idea   | Through `compatibility.cacheFormat`.                                             | #9    |
-| Auto-check plan steps                         | Later   | idea   | Use turn file change summaries to tick plan steps.                               | #10   |
 
 ## CI and test health
 
-| Title                                    | Horizon | Status   | Intent                                                                                                      | Links |
-| ---------------------------------------- | ------- | -------- | ----------------------------------------------------------------------------------------------------------- | ----- |
 
 ## Upstream sync
 
