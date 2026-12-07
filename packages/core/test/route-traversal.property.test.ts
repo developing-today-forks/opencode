@@ -80,8 +80,6 @@ const materialize = (spec: GraphSpec) => {
 }
 
 const identityKey = (identity: LeafIdentity) => JSON.stringify(identity)
-const poolKey = (node: Exclude<NodeSpec, { kind: "leaf" }>) =>
-  node.kind === "pool" ? JSON.stringify(["pool", node.id]) : JSON.stringify(["tier", node.id, node.tier])
 
 type RefResult = {
   readonly events: WalkEvent[]
@@ -93,7 +91,10 @@ type RefResult = {
   readonly edgeCount: number
 }
 
-/** Independent depth-first oracle for the D5 contract, keyed by structured identities. */
+/** Independent depth-first oracle for the D5 contract. Its visit state is derived from the
+ * contract itself — a pool is expanded once per unique tagged path, a pool among its own
+ * ancestors is a cycle, and a skipped leaf replays its skip reason — not from the
+ * implementation's keying. */
 const referenceWalk = (spec: GraphSpec): RefResult => {
   const events: WalkEvent[] = []
   const expanded = new Set<string>()
@@ -102,7 +103,7 @@ const referenceWalk = (spec: GraphSpec): RefResult => {
   const reached = new Set<string>()
   const outcomes = new Map<string, Outcome>()
   let winner: number | undefined
-  const visit = (index: number, path: Path): boolean => {
+  const visit = (index: number, path: Path, ancestors: readonly string[]): boolean => {
     const node = spec.nodes[index]!
     const currentPath = [...path, pathKey(node)]
     if (node.kind === "leaf") {
@@ -111,7 +112,11 @@ const referenceWalk = (spec: GraphSpec): RefResult => {
       reached.add(key)
       const first = leaves.get(key)
       if (first) {
-        events.push({ outcome: "already-processed", path: currentPath, first_seen_path: first, identity })
+        const prior = outcomes.get(key)
+        if (prior === "tier-limit") events.push({ outcome: "tier-limit-exceeded", path: currentPath, identity })
+        else if (prior === "wall") events.push({ outcome: "walled-skipped", path: currentPath, identity })
+        else if (prior === "budget") events.push({ outcome: "budget-skipped", path: currentPath, identity })
+        else events.push({ outcome: "already-processed", path: currentPath, first_seen_path: first, identity })
         return false
       }
       leaves.set(key, currentPath)
@@ -131,20 +136,22 @@ const referenceWalk = (spec: GraphSpec): RefResult => {
       }
       return false
     }
-    const key = poolKey(node)
-    if (expanded.has(key)) {
+    const own = JSON.stringify(pathKey(node))
+    if (ancestors.includes(own) || expanded.has(JSON.stringify(currentPath))) {
       events.push({ outcome: "cycle-skipped", path: currentPath })
       return false
     }
-    expanded.add(key)
-    if (node.kind === "tier" && node.members.length === 0) {
-      events.push({ outcome: "skipped-empty", pool_id: `pool-${node.id}`, tier: node.tier, path: currentPath })
+    expanded.add(JSON.stringify(currentPath))
+    if (node.members.length === 0) {
+      if (node.kind === "tier")
+        events.push({ outcome: "skipped-empty", pool_id: `pool-${node.id}`, tier: node.tier, path: currentPath })
+      else events.push({ outcome: "skipped-empty", pool_id: `pool-${node.id}`, path: currentPath })
       return false
     }
-    return node.members.some((target) => visit(target, currentPath))
+    return node.members.some((target) => visit(target, currentPath, [...ancestors, own]))
   }
   const synthetic = spec.roots.length
-  for (const root of spec.roots) if (visit(root, [])) break
+  for (const root of spec.roots) if (visit(root, [], [])) break
   const edgeCount = spec.nodes.reduce((sum, node) => sum + (node.kind === "leaf" ? 0 : node.members.length), synthetic)
   return { events, winner, attempted, reached, outcomes, expanded, edgeCount }
 }
@@ -181,7 +188,6 @@ describe("ordered decision-pool traversal", () => {
         expect(new Set(attemptCalls).size).toBe(attemptCalls.length)
         expect(state.visitedPools.size).toBe(reference.expanded.size)
         expect(state.visitedLeaves.size).toBe(reference.reached.size)
-        expect(state.visitedPools.size + state.visitedLeaves.size).toBeLessThanOrEqual(spec.nodes.length + reference.edgeCount + 1)
         if (reference.winner === undefined) {
           const covered = new Set(
             reference.events
@@ -225,6 +231,64 @@ describe("ordered decision-pool traversal", () => {
       { isTierLimitExceeded: () => false, isWalled: () => false, isBudgetClosed: () => false, attempt: () => "failed" },
     )
     expect(result.events.map((event) => event.outcome)).toEqual(["skipped-empty", "cycle-skipped"])
+  })
+
+  test("a pool shared by two distinct paths is walked on both, not reported as a cycle", () => {
+    const leaf = { kind: "leaf", member: member("door", "model", "variant") } as const
+    const shared = { kind: "pool", pool_id: "shared", members: [leaf] } as const
+    const calls: string[] = []
+    const result = walkDecisionPools(
+      [
+        { kind: "pool", pool_id: "left", members: [shared] },
+        { kind: "pool", pool_id: "right", members: [shared] },
+      ],
+      { visitedPools: new Set(), visitedLeaves: new Map() },
+      {
+        isTierLimitExceeded: () => false,
+        isWalled: () => false,
+        isBudgetClosed: () => false,
+        attempt: (item) => {
+          calls.push(item.door)
+          return "failed"
+        },
+      },
+    )
+    expect(calls).toEqual(["door"])
+    expect(result.events.map((event) => event.outcome)).toEqual(["attempted", "failed", "already-processed"])
+  })
+
+  test("a pool reachable from itself still terminates as a cycle", () => {
+    const members: DecisionNode[] = []
+    const self = { kind: "pool", pool_id: "self", members } as const
+    members.push(self)
+    const result = walkDecisionPools(
+      [self],
+      { visitedPools: new Set(), visitedLeaves: new Map() },
+      { isTierLimitExceeded: () => false, isWalled: () => false, isBudgetClosed: () => false, attempt: () => "failed" },
+    )
+    expect(result.events.map((event) => event.outcome)).toEqual(["cycle-skipped"])
+  })
+
+  test("a leaf re-encountered after a wall skip reports the wall skip again", () => {
+    const leaf = { kind: "leaf", member: member("door", "model", "variant") } as const
+    const result = walkDecisionPools(
+      [
+        { kind: "pool", pool_id: "left", members: [leaf] },
+        { kind: "pool", pool_id: "right", members: [leaf] },
+      ],
+      { visitedPools: new Set(), visitedLeaves: new Map() },
+      { isTierLimitExceeded: () => false, isWalled: () => true, isBudgetClosed: () => false, attempt: () => "failed" },
+    )
+    expect(result.events.map((event) => event.outcome)).toEqual(["walled-skipped", "walled-skipped"])
+  })
+
+  test("an empty non-tier pool emits skipped-empty", () => {
+    const result = walkDecisionPools(
+      [{ kind: "pool", pool_id: "empty", members: [] }],
+      { visitedPools: new Set(), visitedLeaves: new Map() },
+      { isTierLimitExceeded: () => false, isWalled: () => false, isBudgetClosed: () => false, attempt: () => "failed" },
+    )
+    expect(result.events.map((event) => event.outcome)).toEqual(["skipped-empty"])
   })
 
   test("tier-limit preflight precedes wall and budget checks and skipped leaves are never attempted", () => {
