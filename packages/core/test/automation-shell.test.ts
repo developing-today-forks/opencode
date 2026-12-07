@@ -20,7 +20,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
-import { Clock, Effect, Fiber, Layer, Schedule } from "effect"
+import { Clock, DateTime, Effect, Fiber, Layer, Schedule } from "effect"
 import { rm } from "node:fs/promises"
 import path from "node:path"
 import { offlineModels } from "./fixture/models"
@@ -411,7 +411,10 @@ it.live("a manual run racing a due timer keeps both runs and the schedule advanc
       )
     expect(ran.runCount).toBe(2)
     // The timer's occurrence was not lost: the schedule moved past the slot that came due.
+    // Compare epoch millis directly: DateTime.Utc's toString() is `DateTime.Utc(<iso>)`,
+    // which Date.parse cannot read, so the old assertion failed with NaN for any value
+    // (opencode#3069 — the first execution of this test found the defect in the test).
     expect(ran.nextDueAt).not.toBeUndefined()
-    expect(Date.parse(ran.nextDueAt!.toString())).toBeGreaterThan(now)
+    expect(DateTime.toEpochMillis(ran.nextDueAt!)).toBeGreaterThan(now)
   }),
 )
