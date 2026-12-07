@@ -214,7 +214,7 @@ describe("ProviderQuota.sessionCookie", () => {
       const stub = upstream({ status: 200, body: usagePayload })
       const answer = yield* ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
       expect(answer).toMatchObject({ providerId: "opendesign", ok: true, credentialId: quotaCookie.id })
-      expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=<redacted>")
+      expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=fallback-quota-cookie")
       expect(JSON.stringify(answer)).not.toContain("fallback-quota-cookie")
     }),
   )
