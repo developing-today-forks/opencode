@@ -172,6 +172,17 @@ describe("Media", () => {
       expect(Media.detectMediaType(ftyp("3gp4"))).toBe("video/3gpp")
       expect(Media.detectMediaType(ftyp("3gp5"))).toBe("video/3gpp")
       expect(fileMediaType(ftyp("3gp5"), "clip.3gp")).toBe("video/3gpp")
+      // #3072: the brand set is exactly 3GPP releases 3gp1-3gp9 plus 3GPP2 brands 3g2a/3g2b/3g2c.
+      expect(Media.detectMediaType(ftyp("3gp9"))).toBe("video/3gpp")
+      expect(Media.detectMediaType(ftyp("3g2a"))).toBe("video/3gpp")
+      expect(Media.detectMediaType(ftyp("3g2b"))).toBe("video/3gpp")
+      expect(Media.detectMediaType(ftyp("3g2c"))).toBe("video/3gpp")
+      // An unrecognized 3gp*-prefixed brand keeps the documented video/mp4 fallback.
+      expect(Media.detectMediaType(ftyp("3gpz"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("3g2z"))).toBe("video/mp4")
+      // The extension fallback rescues 3GPP2 files whose bytes do not sniff.
+      expect(fileMediaType(Uint8Array.from([1, 2, 3]), "clip.3g2")).toBe("video/3gpp")
+      expect(fileMediaType(Uint8Array.from([1, 2, 3]), "clip.3gp")).toBe("video/3gpp")
       expect(fileMediaType(ftyp("M4A "), "song.m4a")).toBe("audio/mp4")
       expect(fileMediaType(ftyp("avif"), "photo.avif")).toBe("image/avif")
       expect(fileMediaType(Uint8Array.from([1, 2, 3]), "photo.avif")).toBe("image/avif")

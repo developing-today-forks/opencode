@@ -35,9 +35,10 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
     if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
     if (brand === "qt  ") return "video/quicktime"
     if (brand === "M4A " || brand === "M4B " || brand === "M4P ") return "audio/mp4"
-    // 3GPP files share MP4's container; their major brand names the release (`3gp1`…`3gp9`), and unrecognized
-    // brands still fall back to video/mp4 below.
-    if (brand.startsWith("3gp")) return "video/3gpp"
+    // 3GPP and 3GPP2 files share MP4's container. The supported major brands are exactly the 3GPP releases
+    // `3gp1`…`3gp9` and the 3GPP2 brands `3g2a`, `3g2b` and `3g2c`; any other brand — including an
+    // unrecognized `3gp*` brand — still falls back to video/mp4 below.
+    if (/^3gp[1-9]$/.test(brand) || brand === "3g2a" || brand === "3g2b" || brand === "3g2c") return "video/3gpp"
     return "video/mp4"
   }
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm"
@@ -65,6 +66,8 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   heif: "image/heif",
   pdf: "application/pdf",
   mp4: "video/mp4",
+  "3gp": "video/3gpp",
+  "3g2": "video/3gpp",
   mov: "video/quicktime",
   webm: "video/webm",
   mp3: "audio/mpeg",
