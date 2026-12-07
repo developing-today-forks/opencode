@@ -24,13 +24,18 @@ export type Path = readonly PathKey[]
 export type WalkEvent =
   | { readonly outcome: "cycle-skipped"; readonly path: Path }
   | { readonly outcome: "skipped-empty"; readonly pool_id: string; readonly tier: ModelRouteExpansion.EffortTier; readonly path: Path }
+  | { readonly outcome: "skipped-empty"; readonly pool_id: string; readonly path: Path }
   | { readonly outcome: "already-processed"; readonly path: Path; readonly first_seen_path: Path; readonly identity: LeafIdentity }
   | { readonly outcome: "tier-limit-exceeded" | "walled-skipped" | "budget-skipped"; readonly path: Path; readonly identity: LeafIdentity }
   | { readonly outcome: "attempted" | "success" | "failed"; readonly path: Path; readonly identity: LeafIdentity }
 
+/** The first outcome recorded for a leaf; a skip outcome is replayed verbatim on re-encounter. */
+export type LeafOutcome = "tier-limit-exceeded" | "walled-skipped" | "budget-skipped" | "attempted"
+
 export interface WalkState {
+  /** JSON-encoded tagged paths of pools already expanded; a pool is visited once per unique tagged path. */
   readonly visitedPools: Set<string>
-  readonly visitedLeaves: Map<string, { readonly path: Path; readonly member: D1ResolvedMember }>
+  readonly visitedLeaves: Map<string, { readonly path: Path; readonly member: D1ResolvedMember; readonly outcome: LeafOutcome }>
 }
 
 export interface WalkHooks {
@@ -52,11 +57,6 @@ const identityOf = (member: D1ResolvedMember): LeafIdentity => [
   member.model,
   member.nativeParameter === "omitted" ? ["omitted"] : ["variant", member.nativeVariant ?? ""],
 ]
-
-const poolKey = (node: Exclude<DecisionNode, { kind: "leaf" }>): string =>
-  node.kind === "pool"
-    ? JSON.stringify(["pool", node.pool_id])
-    : JSON.stringify(["tier", node.pool_id, node.tier])
 
 const pathKey = (node: DecisionNode): PathKey =>
   node.kind === "pool"
@@ -81,24 +81,30 @@ export const walkDecisionPools = (
       const key = JSON.stringify(identity)
       const first = state.visitedLeaves.get(key)
       if (first) {
-        events.push({ outcome: "already-processed", path, first_seen_path: first.path, identity })
+        // A leaf skipped by a preflight check keeps its skip reason: re-encountering it on
+        // another path reports why it was skipped, not a bare already-processed.
+        if (first.outcome !== "attempted") events.push({ outcome: first.outcome, path, identity })
+        else events.push({ outcome: "already-processed", path, first_seen_path: first.path, identity })
         return false
       }
-      state.visitedLeaves.set(key, { path, member: node.member })
 
       if (hooks.isTierLimitExceeded(node.member)) {
+        state.visitedLeaves.set(key, { path, member: node.member, outcome: "tier-limit-exceeded" })
         events.push({ outcome: "tier-limit-exceeded", path, identity })
         return false
       }
       if (hooks.isWalled(node.member)) {
+        state.visitedLeaves.set(key, { path, member: node.member, outcome: "walled-skipped" })
         events.push({ outcome: "walled-skipped", path, identity })
         return false
       }
       if (hooks.isBudgetClosed(node.member)) {
+        state.visitedLeaves.set(key, { path, member: node.member, outcome: "budget-skipped" })
         events.push({ outcome: "budget-skipped", path, identity })
         return false
       }
 
+      state.visitedLeaves.set(key, { path, member: node.member, outcome: "attempted" })
       events.push({ outcome: "attempted", path, identity })
       if (hooks.attempt(node.member) === "success") {
         events.push({ outcome: "success", path, identity })
@@ -109,15 +115,23 @@ export const walkDecisionPools = (
       return false
     }
 
-    const key = poolKey(node)
+    // A pool is visited once per unique tagged path: reaching the same pool again through a
+    // different path (a DAG) expands it again, while a pool that is its own ancestor is a
+    // true cycle, and the exact same tagged path repeated is reported as a cycle too.
+    if (parentPath.some((key) => JSON.stringify(key) === JSON.stringify(pathKey(node)))) {
+      events.push({ outcome: "cycle-skipped", path })
+      return false
+    }
+    const key = JSON.stringify(path)
     if (state.visitedPools.has(key)) {
       events.push({ outcome: "cycle-skipped", path })
       return false
     }
     state.visitedPools.add(key)
 
-    if (node.kind === "tier" && node.members.length === 0) {
-      events.push({ outcome: "skipped-empty", pool_id: node.pool_id, tier: node.tier, path })
+    if (node.members.length === 0) {
+      if (node.kind === "tier") events.push({ outcome: "skipped-empty", pool_id: node.pool_id, tier: node.tier, path })
+      else events.push({ outcome: "skipped-empty", pool_id: node.pool_id, path })
       return false
     }
 
