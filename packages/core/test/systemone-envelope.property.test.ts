@@ -50,7 +50,11 @@ describe("stripSystemOneEnvelope (D5-S04 property)", () => {
         const stripped = SystemOne.stripSystemOneEnvelope(body)
         expect(stripped).toEqual(expected)
         // Semantic (post-parse/canonical-serialization) equality, not raw bytes.
-        expect(JSON.parse(JSON.stringify(stripped))).toEqual(expected)
+        // Canonicalize BOTH sides: a raw JSON round-trip rewrites values
+        // like -0 to 0, so comparing the round-tripped strip against the
+        // un-round-tripped expectation would fail on representation, not
+        // on the strip. The oracle is equality of the canonical forms.
+        expect(JSON.parse(JSON.stringify(stripped))).toEqual(JSON.parse(JSON.stringify(expected)))
         // No top-level x- key survives the strip.
         expect(Object.keys(stripped).some((key) => key.startsWith("x-"))).toBe(false)
       }),
