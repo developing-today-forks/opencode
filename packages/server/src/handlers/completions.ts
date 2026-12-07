@@ -413,7 +413,7 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
           const nativeRefs = yield* Effect.forEach(nativeCandidates, (ref) =>
             resolver.resolveDecision(Model.Ref.parse(ref)).pipe(
               Effect.map((model) => (model?.route.id === SystemOne.NATIVE_PROTOCOL_ID ? ref : undefined)),
-              Effect.catchAll(() => Effect.succeed(undefined)),
+              Effect.catch(() => Effect.succeed(undefined)),
             ),
           )
           const accepted = SystemOne.acceptedModels(
