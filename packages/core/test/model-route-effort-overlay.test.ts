@@ -43,7 +43,11 @@ type OverlayRoute = {
     readonly effort?: Readonly<Record<Tier, Rung>>
   }[]
   readonly nodes: readonly {
-    readonly children: readonly { readonly leaf?: number; readonly effortOrder?: Partial<Record<Tier, number>> }[]
+    readonly children: readonly {
+    readonly leaf?: number
+    readonly node?: number
+    readonly effortOrder?: Partial<Record<Tier, number>>
+  }[]
   }[]
 }
 
@@ -133,8 +137,8 @@ describe("D1 keyed effort overlays", () => {
     const expanded = expandPools(
       "selector",
       new Map([
-        ["inner", { levels: tiers, targets: [target("a", rungs("low", "medium", "xhigh")), target("b")] } as ConfigModelRoutes.Route],
-        ["selector", pool([nestedTarget("inner") as ReturnType<typeof target>])],
+        ["inner", { levels: tiers, targets: [target("a", rungs("low", "medium", "xhigh")), target("b")] } as unknown as ConfigModelRoutes.Route],
+        ["selector", pool([nestedTarget("inner") as unknown as ReturnType<typeof target>])],
       ]),
       ["a", "b"],
     )
@@ -158,7 +162,7 @@ describe("D1 keyed effort overlays", () => {
         ["other", other],
         [
           "selector",
-          pool([nestedTarget("inner") as ReturnType<typeof target>, nestedTarget("other") as ReturnType<typeof target>]),
+          pool([nestedTarget("inner") as unknown as ReturnType<typeof target>, nestedTarget("other") as unknown as ReturnType<typeof target>]),
         ],
       ]),
       ["a", "b", "c"],
@@ -170,7 +174,7 @@ describe("D1 keyed effort overlays", () => {
       new Map([
         ["loop-a", { levels: tiers, targets: [nestedTarget("loop-b")] } as unknown as ConfigModelRoutes.Route],
         ["loop-b", { levels: tiers, targets: [nestedTarget("loop-a")] } as unknown as ConfigModelRoutes.Route],
-        ["selector", pool([nestedTarget("loop-a") as ReturnType<typeof target>])],
+        ["selector", pool([nestedTarget("loop-a") as unknown as ReturnType<typeof target>])],
       ]),
       ["a"],
     )
@@ -182,10 +186,10 @@ describe("D1 keyed effort overlays", () => {
     const expanded = expandPools(
       "selector",
       new Map([
-        ["inner", { levels: tiers, targets: [target("a")] } as ConfigModelRoutes.Route],
+        ["inner", { levels: tiers, targets: [target("a")] } as unknown as ConfigModelRoutes.Route],
         [
           "selector",
-          pool([nestedTarget("inner") as ReturnType<typeof target>], {
+          pool([nestedTarget("inner") as unknown as ReturnType<typeof target>], {
             low: {
               operations: [{ op: "set", member: "openai/a", native: "low", priority: 100, source: "test" }],
             },

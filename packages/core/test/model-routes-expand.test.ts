@@ -1391,7 +1391,7 @@ describe("unknown catalog context limits (#3022)", () => {
     ])
 
   const definitionOf = (info: Model.Info) =>
-    info.settings[ModelRoute.SETTING] as unknown as ModelRoute.Definition
+    info.settings![ModelRoute.SETTING] as unknown as ModelRoute.Definition
 
   test("an unknown-context model keeps its per-target cap instead of a zero ceiling", () => {
     const info = createRouteModel(
@@ -1467,7 +1467,7 @@ describe("retarget refreshes derived caps (#3028)", () => {
     ])
 
   const definitionOf = (info: Model.Info) =>
-    info.settings[ModelRoute.SETTING] as unknown as ModelRoute.Definition
+    info.settings![ModelRoute.SETTING] as unknown as ModelRoute.Definition
 
   test("a model cap change with unchanged targets refreshes target and tier caps", () => {
     const stored = definitionOf(createRouteModel("r", routes(), editorFor(catalogWith(1_000)))!)
