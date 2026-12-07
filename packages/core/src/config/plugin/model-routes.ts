@@ -2269,7 +2269,6 @@ export function retargetDefinition(
         )
       )
     })
-  if (same && sameVariants) return { definition: undefined, variants }
   const targetCacheFormats = leaves.map((leaf) => (leaf.cacheFormat ? { cacheFormat: leaf.cacheFormat } : {}))
   // Per-target ceilings are parallel to `targets`, so a retarget that adds a leaf
   // (a door set picking up a transform-created model) must rebuild them or the
@@ -2303,6 +2302,14 @@ export function retargetDefinition(
         }
       })
     : undefined
+  // Identical refs and variants are still not a no-op when the effective caps moved:
+  // a transform can revise a model's advertised limits without changing its id, target
+  // refs, or effort mapping, and the stored per-target and tier caps are derived from
+  // that metadata — keeping them would keep enforcing the obsolete caps (#3028).
+  const sameLimits =
+    JSON.stringify(targetLimits) === JSON.stringify(current.targetLimits) &&
+    JSON.stringify(targetTierLimits) === JSON.stringify(current.targetTierLimits)
+  if (same && sameVariants && sameLimits) return { definition: undefined, variants }
   const route = routes.get(String(current.id))
   const targetFirstTokenTimeouts = route ? targetWaits(route, routes, leaves) : undefined
   const {
