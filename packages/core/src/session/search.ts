@@ -211,31 +211,50 @@ const searchSessions = Effect.fnUntraced(function* (
   if (!fallback) return { results: [] }
 
   const limit = clamp(input.limit ?? 5, 1, 20)
-  const hitLimit = Math.min(400, Math.max(100, limit * 20))
   const filters = sessionConditions({
     sessionID: input.sessionID,
     projectID: input.sessionID ? undefined : input.projectID,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
-  const runMatch = (expression: string) =>
+  // Rank distinct sessions by their best-matching document before any per-session document
+  // cap applies: limiting documents first lets one long session consume the whole candidate
+  // budget and silently starve every other matching session (opencode#3029). bm25() is only
+  // legal in the select list of a query directly over the FTS table, so the hits are
+  // materialized in a CTE first and all grouping/window ranking runs over its plain score
+  // column. `best` keeps the top `limit` sessions by their best document; the outer select
+  // then keeps at most MAX_MATCHES_PER_SESSION documents per chosen session.
+  const runSearch = (expression: string) =>
     db.all<{ source_id: string; session_id: string; score: number }>(sql`
-      SELECT d.source_id AS source_id, d.session_id AS session_id,
-        bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
-      FROM session_search
-      JOIN session_search_document AS d ON d.id = session_search.rowid
-      JOIN session_v2 ON session_v2.id = d.session_id
-      WHERE session_search MATCH ${expression}${filters.length > 0 ? sql` AND ${and(...filters)}` : sql``}
-      ORDER BY score
-      LIMIT ${hitLimit}
+      WITH hits AS (
+        SELECT d.source_id AS source_id, d.session_id AS session_id,
+          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
+        FROM session_search
+        JOIN session_search_document AS d ON d.id = session_search.rowid
+        JOIN session_v2 ON session_v2.id = d.session_id
+        WHERE session_search MATCH ${expression}${filters.length > 0 ? sql` AND ${and(...filters)}` : sql``}
+      ),
+      ranked AS (
+        SELECT source_id, session_id, score,
+          ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY score) AS rank_in_session
+        FROM hits
+      ),
+      best AS (
+        SELECT session_id FROM ranked WHERE rank_in_session = 1 ORDER BY score LIMIT ${limit}
+      )
+      SELECT ranked.source_id AS source_id, ranked.session_id AS session_id, ranked.score AS score
+      FROM ranked
+      JOIN best ON best.session_id = ranked.session_id
+      WHERE ranked.rank_in_session <= ${MAX_MATCHES_PER_SESSION}
+      ORDER BY ranked.score
     `)
 
   const raw = hasFtsSyntax(folded) ? folded : fallback
-  const hits = yield* runMatch(raw).pipe(
+  const hits = yield* runSearch(raw).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
       if (raw !== fallback) {
-        return runMatch(fallback).pipe(
+        return runSearch(fallback).pipe(
           Effect.catch((retryError) => {
             if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
             return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
