@@ -75,7 +75,9 @@ const settleAnswer = (key: string, result: Promise<QuotaResult>, answer: QuotaRe
  * cookie, and the result carries none. The answer comes from the integration's selected credential (the
  * active one, as Credential.list orders it last). An inactive cookie is eligible only when explicitly
  * marked quotaOnly; this lets the quota route use its own cookie without replacing the active inference
- * key. Ordinary deselected cookies remain ignored (opencode#2804).
+ * key. Ordinary deselected cookies remain ignored (opencode#2804). If the
+ * active cookie cannot be normalized for quota use, the newest valid
+ * quotaOnly cookie is tried instead of giving up (opencode#3041).
  * Resolves undefined too for a provider with no session-cookie quota.
  */
 export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* (
@@ -86,14 +88,33 @@ export const sessionCookie = Effect.fn("ProviderQuota.sessionCookie")(function* 
   const credentials = yield* Credential.Service
   const stored = yield* credentials.list(Integration.ID.make(providerID))
   const selected = stored.at(-1)
-  const selectedCredential =
-    selected && Credential.isSessionCookie(selected.value)
-      ? selected
-      : stored.findLast((item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true)
-  if (!selectedCredential || !Credential.isSessionCookie(selectedCredential.value)) return undefined
+  // Candidates in precedence order: the selected (active) session cookie first,
+  // then the newest inactive quotaOnly cookie. A candidate that cannot be
+  // normalized (empty or CR/LF-bearing cookie/workspace) does not end the
+  // search: the quotaOnly fallback exists precisely so a separate quota
+  // credential can serve when the active one cannot (opencode#3041).
+  const candidates: typeof stored = []
+  if (selected && Credential.isSessionCookie(selected.value)) candidates.push(selected)
+  const quotaOnly = stored.findLast(
+    (item) => Credential.isSessionCookie(item.value) && item.value.quotaOnly === true && item.id !== selected?.id,
+  )
+  if (quotaOnly) candidates.push(quotaOnly)
+  let selectedCredential: (typeof stored)[number] | undefined
+  let quotaCredential: ReturnType<typeof normalizeOpenDesignCredential> = null
+  for (const candidate of candidates) {
+    if (!Credential.isSessionCookie(candidate.value)) continue
+    const normalized = normalizeOpenDesignCredential({
+      cookie: candidate.value.cookie,
+      workspaceId: candidate.value.workspaceID,
+    })
+    if (!normalized) continue
+    selectedCredential = candidate
+    quotaCredential = normalized
+    break
+  }
+  if (!selectedCredential || !quotaCredential || !Credential.isSessionCookie(selectedCredential.value))
+    return undefined
   const cookie = selectedCredential.value
-  const quotaCredential = normalizeOpenDesignCredential({ cookie: cookie.cookie, workspaceId: cookie.workspaceID })
-  if (!quotaCredential) return undefined
   const now = yield* Clock.currentTimeMillis
   const key = [providerID, selectedCredential.id, cookie.workspaceID, SharedCache.fingerprint(cookie.cookie)].join(
     "\u0000",
