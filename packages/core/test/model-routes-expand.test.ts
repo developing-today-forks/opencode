@@ -5,6 +5,7 @@ import {
   configuredWindows,
   createRouteModel,
   expand,
+  retargetDefinition,
   routeVariants,
   routeWeightRules,
   weightRulesAcross,
@@ -1430,5 +1431,62 @@ describe("unknown catalog context limits (#3022)", () => {
     expect(definition.targetLimits).toEqual([{}, { context: 100_000 }])
     expect(ModelRoute.overLimit(definition, 0, 500_000)).toBe(false)
     expect(ModelRoute.overLimit(definition, 1, 150_000)).toBe(true)
+  })
+})
+
+describe("retarget refreshes derived caps (#3028)", () => {
+  const withContext = (providerID: Provider.ID, id: string, context: number) =>
+    [
+      id,
+      {
+        ...Model.Info.default(providerID, Model.ID.make(id)),
+        limit: { context, output: 32_000 },
+      },
+    ] as const
+
+  const editorFor = (
+    catalog: Map<Provider.ID, ReadonlyMap<string, Model.Info>>,
+  ): ModelCatalogEditor => ({
+    ids: (providerID) => [...(catalog.get(providerID)?.keys() ?? [])],
+    get: (providerID, modelID) => catalog.get(providerID)?.get(String(modelID)),
+    provider: {
+      list: () => [...catalog].map(([id, models]) => ({ provider: { id }, models })),
+    },
+  })
+
+  const catalogWith = (context: number) =>
+    new Map<Provider.ID, ReadonlyMap<string, Model.Info>>([[anthropic, new Map([withContext(anthropic, "m", context)])]])
+
+  const routes = () =>
+    route([
+      {
+        model: "anthropic/m",
+        limit: { context: 1_000 },
+        effort: { low: { omitted: true }, medium: { omitted: true }, high: { omitted: true } },
+      } as unknown as string,
+    ])
+
+  const definitionOf = (info: Model.Info) =>
+    info.settings[ModelRoute.SETTING] as unknown as ModelRoute.Definition
+
+  test("a model cap change with unchanged targets refreshes target and tier caps", () => {
+    const stored = definitionOf(createRouteModel("r", routes(), editorFor(catalogWith(1_000)))!)
+    expect(stored.targetLimits).toEqual([{ context: 1_000 }])
+    expect(stored.targetTierLimits?.[0]?.low?.total).toBe(1_000)
+
+    const result = retargetDefinition(stored, routes(), editorFor(catalogWith(500)))
+    expect(result).toBeDefined()
+    expect(result!.definition).toBeDefined()
+    expect(result!.definition!.targetLimits).toEqual([{ context: 500 }])
+    expect(result!.definition!.targetTierLimits?.[0]?.low?.total).toBe(500)
+    expect(ModelRoute.overLimit(result!.definition!, 0, 750, "low")).toBe(true)
+    expect(ModelRoute.overLimit(result!.definition!, 0, 400, "low")).toBe(false)
+  })
+
+  test("unchanged targets, variants, and caps remain a no-op", () => {
+    const stored = definitionOf(createRouteModel("r", routes(), editorFor(catalogWith(1_000)))!)
+    const result = retargetDefinition(stored, routes(), editorFor(catalogWith(1_000)))
+    expect(result).toBeDefined()
+    expect(result!.definition).toBeUndefined()
   })
 })
