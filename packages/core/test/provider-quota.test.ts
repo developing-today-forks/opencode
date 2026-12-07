@@ -194,6 +194,31 @@ describe("ProviderQuota.sessionCookie", () => {
     }),
   )
 
+  it.effect("falls back to a valid quota-only cookie when the active session cookie is unusable (opencode#3041)", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const quotaCookie = yield* credentials.create({
+        integrationID: Integration.ID.make("opendesign"),
+        label: "Open Design quota session",
+        value: Credential.SessionCookie.make({
+          type: "session-cookie",
+          cookie: "fallback-quota-cookie",
+          workspaceID: "wrk_fallback_quota",
+          quotaOnly: true,
+        }),
+        activate: false,
+      })
+      // The active credential is a session cookie, but its value cannot be normalized
+      // (it contains CR/LF), so quota must fall back instead of resolving undefined.
+      yield* storeCookie("unusable\r\nactive-cookie", "wrk_active_unusable")
+      const stub = upstream({ status: 200, body: usagePayload })
+      const answer = yield* ProviderQuota.sessionCookie("opendesign", { fetchImpl: stub.fetchImpl })
+      expect(answer).toMatchObject({ providerId: "opendesign", ok: true, credentialId: quotaCookie.id })
+      expect(cookiesSeen(stub.seen)).toContain("better-auth.session_token=fallback-quota-cookie")
+      expect(JSON.stringify(answer)).not.toContain("fallback-quota-cookie")
+    }),
+  )
+
   it.effect("reuses one upstream fetch for repeated and concurrent calls (opencode#2804)", () =>
     Effect.gen(function* () {
       yield* storeCookie("shared-fetch-cookie", "wrk_shared")
