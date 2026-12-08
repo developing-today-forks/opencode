@@ -31,7 +31,7 @@ const failHooks = {
   attempt: () => "failed" as const,
 }
 
-/** 20 layers of 2 pools; each pool points at both pools of the next layer. */
+/** 20 layers of 2 pools; each pool points at both members of the next layer (the last layer's pools point at both leaves). */
 const buildLayeredDag = (layers: number): DecisionNode[] => {
   let current: DecisionNode[] = [
     { kind: "leaf", member: leafMember("a") },
@@ -57,21 +57,21 @@ describe("decision-pool expansion budget", () => {
   test("a 20-layer shared-pool DAG with all attempts failing truncates at the graph-size budget", () => {
     const roots = buildLayeredDag(20)
     // 2 roots x 2^19 distinct tagged paths = 2^20 paths through the DAG.
-    // Budget is nodes + edges + 1: 42 nodes (40 pools + 2 leaves) and 80
-    // edges (38 pools x 2 members + 2 pools x 1 leaf + 2 roots) = 123.
-    expect(defaultExpansionBudget(roots)).toBe(123)
+    // Budget is nodes + edges + 1: 42 nodes (40 pools + 2 leaves) and 82
+    // edges (40 pools x 2 members + 2 roots) = 125.
+    expect(defaultExpansionBudget(roots)).toBe(125)
     const state = { visitedPools: new Set<string>(), visitedLeaves: new Map() }
     const result = walkDecisionPools(roots, state, failHooks)
     expect(result.winner).toBeUndefined()
-    expect(state.visitedPools.size).toBe(123)
+    expect(state.visitedPools.size).toBe(125)
     const exceeded = budgetEvents(result.events)
     expect(exceeded).toHaveLength(1)
-    expect(exceeded[0]?.budget).toBe(123)
+    expect(exceeded[0]?.budget).toBe(125)
     // Events stay bounded by the same graph-size function (each visit emits
     // at most two events; visits are roots plus one member call per
     // expansion fan-out; the single budget event is the +1) — far below
     // the 2^20 distinct paths the unbounded walk would emit events for.
-    expect(result.events.length).toBeLessThanOrEqual(2 * (2 + 123 * 2) + 1)
+    expect(result.events.length).toBeLessThanOrEqual(2 * (2 + 125 * 2) + 1)
     // The walk still did real work before truncating: both distinct leaves
     // were attempted exactly once (leaves dedupe globally), and no
     // truncation was misreported as a cycle — a DAG has none.
