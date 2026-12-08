@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import FastCheck from "fast-check"
 import {
+  DEFAULT_MAX_POOL_EXPANSIONS,
   walkDecisionPools,
   type D1ResolvedMember,
   type DecisionNode,
@@ -8,6 +9,7 @@ import {
   type Path,
   type PathKey,
   type WalkEvent,
+  type WalkState,
 } from "@opencode/core/decision/pool-walk"
 
 type Outcome = "tier-limit" | "wall" | "budget" | "success" | "failed"
@@ -188,6 +190,15 @@ describe("ordered decision-pool traversal", () => {
         expect(new Set(attemptCalls).size).toBe(attemptCalls.length)
         expect(state.visitedPools.size).toBe(reference.expanded.size)
         expect(state.visitedLeaves.size).toBe(reference.reached.size)
+        // Restored size bound (#3091): the walk carries an explicit expansion
+        // budget, so pool expansions are bounded by the budget — not by the
+        // number of distinct paths — and every event belongs to one visit, of
+        // which there are at most roots + expansions x fan-out, with at most
+        // two events per visit. The oracle regime never hits the default budget.
+        const maxFanout = Math.max(1, ...spec.nodes.map((node) => (node.kind === "leaf" ? 0 : node.members.length)))
+        expect(state.visitedPools.size).toBeLessThanOrEqual(DEFAULT_MAX_POOL_EXPANSIONS)
+        expect(result.events.length).toBeLessThanOrEqual(2 * (spec.roots.length + state.visitedPools.size * maxFanout))
+        expect(result.events.some((event) => event.outcome === "budget-exhausted")).toBe(false)
         if (reference.winner === undefined) {
           const covered = new Set(
             reference.events
@@ -199,6 +210,48 @@ describe("ordered decision-pool traversal", () => {
       }),
       { seed: 9399, numRuns: 500 },
     )
+  })
+
+  test("a layered shared-pool DAG terminates under the expansion budget on the all-fail walk", () => {
+    // 20 layers of 2 pools; every pool points at both pools of the next layer
+    // and the last layer points at two failing leaves: 2^20 distinct paths,
+    // 42 pools, 2 leaves. Unbounded, the all-fail walk would expand once per
+    // path; the explicit budget stops it after a single budget-exhausted event.
+    const layers = 20
+    const leafA = { kind: "leaf", member: member("door/a", "model/a", "v/1") } as const
+    const leafB = { kind: "leaf", member: member("door/b", "model/b", "v/2") } as const
+    const failHooks = {
+      isTierLimitExceeded: () => false,
+      isWalled: () => false,
+      isBudgetClosed: () => false,
+      attempt: () => "failed" as const,
+    }
+    let next: DecisionNode[] = [
+      { kind: "pool", pool_id: "layer-19-a", members: [leafA, leafB] },
+      { kind: "pool", pool_id: "layer-19-b", members: [leafA, leafB] },
+    ]
+    for (let layer = layers - 2; layer >= 0; layer--) {
+      next = [
+        { kind: "pool", pool_id: `layer-${layer}-a`, members: next },
+        { kind: "pool", pool_id: `layer-${layer}-b`, members: next },
+      ]
+    }
+    const root = next[0]!
+    expect(2 ** layers).toBeGreaterThan(DEFAULT_MAX_POOL_EXPANSIONS)
+
+    const smallBudget: WalkState = { visitedPools: new Set(), visitedLeaves: new Map(), maxPoolExpansions: 50 }
+    const small = walkDecisionPools([root], smallBudget, failHooks)
+    expect(small.winner).toBeUndefined()
+    expect(smallBudget.visitedPools.size).toBeLessThanOrEqual(50)
+    expect(small.events.filter((event) => event.outcome === "budget-exhausted")).toHaveLength(1)
+    expect(small.events.length).toBeLessThanOrEqual(2 * (1 + smallBudget.visitedPools.size * 2))
+
+    const defaultBudget: WalkState = { visitedPools: new Set(), visitedLeaves: new Map() }
+    const bounded = walkDecisionPools([root], defaultBudget, failHooks)
+    expect(bounded.winner).toBeUndefined()
+    expect(defaultBudget.visitedPools.size).toBeLessThanOrEqual(DEFAULT_MAX_POOL_EXPANSIONS)
+    expect(bounded.events.filter((event) => event.outcome === "budget-exhausted")).toHaveLength(1)
+    expect(bounded.events.length).toBeLessThanOrEqual(2 * (1 + defaultBudget.visitedPools.size * 2))
   })
 
   test("a successful leaf stops traversal before later roots and callbacks", () => {

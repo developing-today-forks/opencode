@@ -23,6 +23,7 @@ export type Path = readonly PathKey[]
 
 export type WalkEvent =
   | { readonly outcome: "cycle-skipped"; readonly path: Path }
+  | { readonly outcome: "budget-exhausted"; readonly path: Path }
   | { readonly outcome: "skipped-empty"; readonly pool_id: string; readonly tier: ModelRouteExpansion.EffortTier; readonly path: Path }
   | { readonly outcome: "skipped-empty"; readonly pool_id: string; readonly path: Path }
   | { readonly outcome: "already-processed"; readonly path: Path; readonly first_seen_path: Path; readonly identity: LeafIdentity }
@@ -32,10 +33,26 @@ export type WalkEvent =
 /** The first outcome recorded for a leaf; a skip outcome is replayed verbatim on re-encounter. */
 export type LeafOutcome = "tier-limit-exceeded" | "walled-skipped" | "budget-skipped" | "attempted"
 
+/**
+ * Default cap on pool expansions in one walk. A pool expands once per unique
+ * tagged path, so a layered shared-pool DAG has exponentially many distinct
+ * paths (2^n for n layers of 2 pools); without a cap the all-fail walk expands
+ * once per path. Callers that know their graph is small and want the
+ * unbounded walk can raise this per walk via {@link WalkState.maxPoolExpansions}.
+ */
+export const DEFAULT_MAX_POOL_EXPANSIONS = 10_000
+
 export interface WalkState {
   /** JSON-encoded tagged paths of pools already expanded; a pool is visited once per unique tagged path. */
   readonly visitedPools: Set<string>
   readonly visitedLeaves: Map<string, { readonly path: Path; readonly member: D1ResolvedMember; readonly outcome: LeafOutcome }>
+  /**
+   * Maximum pool expansions for this walk; defaults to {@link DEFAULT_MAX_POOL_EXPANSIONS}.
+   * Once the cap is reached the walk stops after a single `budget-exhausted` event, so
+   * pool expansions are bounded by the cap, node visits by roots + expansions x fan-out,
+   * and emitted events by two per visit.
+   */
+  readonly maxPoolExpansions?: number
 }
 
 export interface WalkHooks {
@@ -72,7 +89,9 @@ export const walkDecisionPools = (
   hooks: WalkHooks,
 ): WalkResult => {
   const events: WalkEvent[] = []
+  const maxPoolExpansions = state.maxPoolExpansions ?? DEFAULT_MAX_POOL_EXPANSIONS
   let winner: Extract<DecisionNode, { kind: "leaf" }> | undefined
+  let budgetExhausted = false
 
   const visit = (node: DecisionNode, parentPath: Path): boolean => {
     const path = [...parentPath, pathKey(node)]
@@ -127,6 +146,15 @@ export const walkDecisionPools = (
       events.push({ outcome: "cycle-skipped", path })
       return false
     }
+    // The expansion budget is the only bound on a per-path walk: a layered
+    // shared-pool DAG would otherwise expand once per distinct path. On
+    // exhaustion the walk stops after this single event; no further pool
+    // expands and no further event is emitted.
+    if (state.visitedPools.size >= maxPoolExpansions) {
+      events.push({ outcome: "budget-exhausted", path })
+      budgetExhausted = true
+      return false
+    }
     state.visitedPools.add(key)
 
     if (node.members.length === 0) {
@@ -135,10 +163,16 @@ export const walkDecisionPools = (
       return false
     }
 
-    for (const member of node.members) if (visit(member, path)) return true
+    for (const member of node.members) {
+      if (visit(member, path)) return true
+      if (budgetExhausted) return false
+    }
     return false
   }
 
-  for (const root of roots) if (visit(root, [])) break
+  for (const root of roots) {
+    if (visit(root, [])) break
+    if (budgetExhausted) break
+  }
   return winner === undefined ? { events } : { events, winner }
 }
