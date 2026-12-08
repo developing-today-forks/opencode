@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import FastCheck from "fast-check"
 import {
+  defaultExpansionBudget,
   walkDecisionPools,
   type D1ResolvedMember,
   type DecisionNode,
@@ -178,23 +179,49 @@ describe("ordered decision-pool traversal", () => {
         }
         const state = { visitedPools: new Set<string>(), visitedLeaves: new Map() }
         const result = walkDecisionPools(roots, state, hooks)
-        expect(signature(result.events)).toBe(signature(reference.events))
-        expect(result.winner && identityKey(leafIdentity(result.winner.member))).toBe(
-          reference.winner === undefined
-            ? undefined
-            : identityKey(leafIdentity(memberFor((spec.nodes[reference.winner] as Extract<NodeSpec, { kind: "leaf" }>).member, (spec.nodes[reference.winner] as Extract<NodeSpec, { kind: "leaf" }>).omitted))),
-        )
-        expect(attemptCalls).toEqual(reference.attempted)
-        expect(new Set(attemptCalls).size).toBe(attemptCalls.length)
-        expect(state.visitedPools.size).toBe(reference.expanded.size)
-        expect(state.visitedLeaves.size).toBe(reference.reached.size)
-        if (reference.winner === undefined) {
-          const covered = new Set(
-            reference.events
-              .filter((event) => ["attempted", "walled-skipped", "tier-limit-exceeded", "budget-skipped"].includes(event.outcome))
-              .map((event) => "identity" in event ? identityKey(event.identity) : ""),
+        const budget = defaultExpansionBudget(roots)
+        // Restored size bound (#3091): expansions are capped by a function of
+        // the graph size, never of the distinct-path count. The combined
+        // `visitedPools + visitedLeaves <= nodes + edges + 1` bound #3079
+        // deleted cannot hold under per-path keying, so it is replaced by the
+        // expansion cap plus an events bound derived from it: every visit
+        // emits at most two events, visits are roots plus one member call per
+        // expansion fan-out, and the single budget-exceeded event is the +1.
+        expect(state.visitedPools.size).toBeLessThanOrEqual(budget)
+        const maxFanOut = Math.max(0, ...spec.nodes.map((node) => (node.kind === "leaf" ? 0 : node.members.length)))
+        expect(result.events.length).toBeLessThanOrEqual(2 * (roots.length + budget * maxFanOut) + 1)
+        if (reference.expanded.size <= budget) {
+          expect(signature(result.events)).toBe(signature(reference.events))
+          expect(result.winner && identityKey(leafIdentity(result.winner.member))).toBe(
+            reference.winner === undefined
+              ? undefined
+              : identityKey(leafIdentity(memberFor((spec.nodes[reference.winner] as Extract<NodeSpec, { kind: "leaf" }>).member, (spec.nodes[reference.winner] as Extract<NodeSpec, { kind: "leaf" }>).omitted))),
           )
-          expect(covered).toEqual(reference.reached)
+          expect(attemptCalls).toEqual(reference.attempted)
+          expect(new Set(attemptCalls).size).toBe(attemptCalls.length)
+          expect(state.visitedPools.size).toBe(reference.expanded.size)
+          expect(state.visitedLeaves.size).toBe(reference.reached.size)
+          if (reference.winner === undefined) {
+            const covered = new Set(
+              reference.events
+                .filter((event) => ["attempted", "walled-skipped", "tier-limit-exceeded", "budget-skipped"].includes(event.outcome))
+                .map((event) => "identity" in event ? identityKey(event.identity) : ""),
+            )
+            expect(covered).toEqual(reference.reached)
+          }
+        } else {
+          // The unbounded oracle expands past the budget, so the walk
+          // truncates: exactly the budget's worth of expansions, one budget
+          // event carrying the budget, and no winner (a winner found within
+          // the budget would stop the oracle at the same point).
+          expect(state.visitedPools.size).toBe(budget)
+          expect(result.winner).toBeUndefined()
+          const budgetEvents = result.events.filter(
+            (event): event is Extract<WalkEvent, { outcome: "expansion-budget-exceeded" }> =>
+              event.outcome === "expansion-budget-exceeded",
+          )
+          expect(budgetEvents).toHaveLength(1)
+          expect(budgetEvents[0]?.budget).toBe(budget)
         }
       }),
       { seed: 9399, numRuns: 500 },

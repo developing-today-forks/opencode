@@ -28,6 +28,7 @@ export type WalkEvent =
   | { readonly outcome: "already-processed"; readonly path: Path; readonly first_seen_path: Path; readonly identity: LeafIdentity }
   | { readonly outcome: "tier-limit-exceeded" | "walled-skipped" | "budget-skipped"; readonly path: Path; readonly identity: LeafIdentity }
   | { readonly outcome: "attempted" | "success" | "failed"; readonly path: Path; readonly identity: LeafIdentity }
+  | { readonly outcome: "expansion-budget-exceeded"; readonly path: Path; readonly budget: number }
 
 /** The first outcome recorded for a leaf; a skip outcome is replayed verbatim on re-encounter. */
 export type LeafOutcome = "tier-limit-exceeded" | "walled-skipped" | "budget-skipped" | "attempted"
@@ -43,6 +44,40 @@ export interface WalkHooks {
   readonly isWalled: (member: D1ResolvedMember) => boolean
   readonly isBudgetClosed: (member: D1ResolvedMember) => boolean
   readonly attempt: (member: D1ResolvedMember) => "success" | "failed"
+}
+
+export interface WalkOptions {
+  /**
+   * Cap on pool expansions for one walk. A pool reached through a new tagged
+   * path expands again, so without a cap a layered shared-pool DAG expands
+   * once per distinct path (2^n for n two-choice layers) on the all-fail
+   * walk. Defaults to `defaultExpansionBudget(roots)`.
+   */
+  readonly maxExpansions?: number
+}
+
+/**
+ * Default expansion budget for a walk: `nodes + edges + 1` over the distinct
+ * nodes reachable from the roots, where edges counts each distinct
+ * pool/tier's members plus one synthetic edge per root (the same shape as
+ * the bound the per-path keying removed). The count is a function of the
+ * graph size, never of the number of distinct paths through it, so the
+ * walk's expansions — and therefore its emitted events — stay bounded even
+ * when the path count is exponential.
+ */
+export const defaultExpansionBudget = (roots: readonly DecisionNode[]): number => {
+  const seen = new Set<DecisionNode>()
+  const stack = [...roots]
+  let edges = roots.length
+  while (stack.length > 0) {
+    const node = stack.pop()
+    if (node === undefined || seen.has(node)) continue
+    seen.add(node)
+    if (node.kind === "leaf") continue
+    edges += node.members.length
+    stack.push(...node.members)
+  }
+  return seen.size + edges + 1
 }
 
 export interface WalkResult {
@@ -65,14 +100,25 @@ const pathKey = (node: DecisionNode): PathKey =>
       ? { kind: "tier", pool_id: node.pool_id, tier: node.tier }
       : { kind: "leaf", identity: identityOf(node.member) }
 
-/** Walk ordered decision roots once, sharing the caller's visit state across roots. */
+/**
+ * Walk ordered decision roots once, sharing the caller's visit state across roots.
+ *
+ * A pool expands once per unique tagged path, so the walk stops expanding once
+ * `maxExpansions` pool expansions are spent and reports the truncation once as
+ * an `expansion-budget-exceeded` event carrying the budget; a winner found
+ * before the cap still short-circuits the walk.
+ */
 export const walkDecisionPools = (
   roots: readonly DecisionNode[],
   state: WalkState,
   hooks: WalkHooks,
+  options?: WalkOptions,
 ): WalkResult => {
   const events: WalkEvent[] = []
   let winner: Extract<DecisionNode, { kind: "leaf" }> | undefined
+  const maxExpansions = options?.maxExpansions ?? defaultExpansionBudget(roots)
+  let expansions = 0
+  let exhausted = false
 
   const visit = (node: DecisionNode, parentPath: Path): boolean => {
     const path = [...parentPath, pathKey(node)]
@@ -127,6 +173,19 @@ export const walkDecisionPools = (
       events.push({ outcome: "cycle-skipped", path })
       return false
     }
+    // The expansion budget caps the walk at a function of the graph size,
+    // not of the distinct-path count: once spent, the next pool that would
+    // expand reports the truncation once and the walk unwinds without a
+    // winner (unless one was already found). Cycle-skipped visits above do
+    // not consume budget — they are not expansions.
+    if (expansions >= maxExpansions) {
+      if (!exhausted) {
+        exhausted = true
+        events.push({ outcome: "expansion-budget-exceeded", path, budget: maxExpansions })
+      }
+      return false
+    }
+    expansions += 1
     state.visitedPools.add(key)
 
     if (node.members.length === 0) {
@@ -135,10 +194,16 @@ export const walkDecisionPools = (
       return false
     }
 
-    for (const member of node.members) if (visit(member, path)) return true
+    for (const member of node.members) {
+      if (exhausted) break
+      if (visit(member, path)) return true
+    }
     return false
   }
 
-  for (const root of roots) if (visit(root, [])) break
+  for (const root of roots) {
+    if (exhausted) break
+    if (visit(root, [])) break
+  }
   return winner === undefined ? { events } : { events, winner }
 }
