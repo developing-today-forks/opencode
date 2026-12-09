@@ -171,7 +171,7 @@ describe("claudeCodeAuth — fail-closed credential behavior (#6117)", () => {
       }),
     ).catch((cause: unknown) => cause)
     expect(JSON.stringify(error)).toContain("expired")
-    expect(JSON.stringify(error)).toContain("in-product sign-in")
+    expect(JSON.stringify(error)).toContain("opencode auth login claude-code")
     expect(JSON.stringify(error)).not.toContain("Run `claude`")
   })
 
@@ -253,11 +253,10 @@ describe("claudeCodeAuth - the CLI's User-Agent, re-stamped after the transport 
 })
 
 describe("messages — no message instructs running the `claude` binary (#1852)", () => {
-  test("the not-signed-in and expired messages name the in-product sign-in", () => {
+  test("the not-signed-in and expired messages name the reachable CLI sign-in", () => {
     expect(NOT_SIGNED_IN_MESSAGE).not.toContain("Run `claude`")
-    expect(NOT_SIGNED_IN_MESSAGE).toContain("in-product")
-    expect(expiredMessage(1_000)).not.toContain("Run `claude`")
-    expect(expiredMessage(1_000)).toContain("in-product sign-in")
+    expect(expiredMessage(1_000)).toContain("opencode auth login claude-code")
+    expect(NOT_SIGNED_IN_MESSAGE).toContain("opencode auth login claude-code")
     expect(expiredMessage(1_000)).toContain("no refresh token")
     expect(expiredMessage(1_000)).not.toContain("does not refresh")
   })
@@ -819,7 +818,7 @@ describe("claudeCodeAuth — renewal lead, rate-limit wait, and hold (#6120)", (
       expect(JSON.stringify(error)).toContain(`HTTP ${status}`)
       expect(JSON.stringify(error)).toContain("ProviderInternal")
       expect(JSON.stringify(error)).not.toContain("Authentication")
-      expect(JSON.stringify(error)).not.toContain("in-product sign-in")
+      expect(JSON.stringify(error)).not.toContain("auth login claude-code")
       expect(store.get(CREDENTIALS_PATH)).toBe(before)
       expect(sleeps).toEqual([])
     },
@@ -1012,7 +1011,7 @@ describe("claudeCodeAuth — OAuth renewal on an expired file credential (#1818)
     const before = store.get(CREDENTIALS_PATH)
     const error = await apply(sources).catch((cause: unknown) => cause)
     expect(JSON.stringify(error)).toContain("HTTP 400")
-    expect(JSON.stringify(error)).toContain("in-product sign-in")
+    expect(JSON.stringify(error)).toContain("opencode auth login claude-code")
     expect(store.get(CREDENTIALS_PATH)).toBe(before)
   })
 

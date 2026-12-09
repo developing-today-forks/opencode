@@ -77,7 +77,7 @@ const PermissionParams = {
 
 const LoginParams = {
   target: Argument.String("target").pipe(
-    Argument.withDescription("Integration ID, name, or well-known provider URL"),
+    Argument.withDescription("Integration ID, name, well-known provider URL, or claude-code"),
     Argument.optional,
   ),
   method: Flag.String("method").pipe(Flag.withDescription("Authentication method ID"), Flag.optional),

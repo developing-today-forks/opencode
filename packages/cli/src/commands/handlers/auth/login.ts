@@ -1,6 +1,7 @@
-import { intro, log, outro, select, spinner, text } from "@clack/prompts"
+import { intro, log, outro, password, select, spinner, text } from "@clack/prompts"
 import { Effect, Option } from "effect"
 import type { FormAnswer, IntegrationInfo, OpenCodeClient } from "@opencode/client"
+import { beginClaudeCodeSignIn, type ClaudeCodeSignIn } from "@opencode/ai/providers/claude-code"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { selectIntegration, type IntegrationChoice } from "../../../ui/integration-picker"
@@ -40,11 +41,27 @@ export default Runtime.handler(
   ),
 )
 
-const login = Effect.fn("cli.auth.login.run")(function* (input: {
-  target?: string
-  method?: string
-  answer?: ReadonlyArray<string>
-}) {
+type ClaudeCodeLoginDependencies = {
+  readonly begin?: () => Promise<ClaudeCodeSignIn>
+  readonly ask?: () => Effect.Effect<string>
+  readonly print?: (message: string) => void
+  readonly success?: (message: string) => void
+}
+
+type LoginDependencies = {
+  readonly claudeCode?: ClaudeCodeLoginDependencies
+}
+
+export const login = Effect.fn("cli.auth.login.run")(function* (
+  input: {
+    target?: string
+    method?: string
+    answer?: ReadonlyArray<string>
+  },
+  dependencies: LoginDependencies = {},
+) {
+  if (input.target?.toLowerCase() === "claude-code" || input.target?.toLowerCase() === "_claude")
+    return yield* claudeCodeLogin(dependencies.claudeCode)
   if (!input.target)
     yield* requireInteractive("Pass an integration ID or name when running without an interactive terminal")
   intro("Connect an integration")
@@ -56,6 +73,30 @@ const login = Effect.fn("cli.auth.login.run")(function* (input: {
   const answer = yield* answerForm(method.type === "command" ? undefined : method.form, input.answer)
   yield* authenticate(client, integration, method, answer)
   outro("Done")
+})
+
+const claudeCodeLogin = Effect.fn("cli.auth.login.claude-code")(function* (
+  dependencies: ClaudeCodeLoginDependencies = {},
+) {
+  const signIn = yield* request(() => (dependencies.begin ?? beginClaudeCodeSignIn)())
+  const print = dependencies.print ?? log.info
+  print(signIn.instructions)
+  print(signIn.url)
+  if (process.stdin.isTTY && process.stdout.isTTY) yield* openUrl(signIn.url)
+  const pasted = dependencies.ask ? yield* dependencies.ask() : yield* readClaudeCodeCode
+  yield* request(() => signIn.callback(pasted))
+  const success = dependencies.success ?? log.success
+  success("Connected to Claude Code")
+})
+
+const readClaudeCodeCode = Effect.gen(function* () {
+  yield* requireInteractive("Claude Code sign-in requires an interactive terminal")
+  return yield* prompt<string>(() =>
+    password({
+      message: "Paste the full code#state value",
+      validate: (value) => (!value ? "Required" : undefined),
+    }),
+  )
 })
 
 const findIntegration = Effect.fn("cli.auth.login.integration")(function* (client: OpenCodeClient, target?: string) {
