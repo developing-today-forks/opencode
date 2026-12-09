@@ -442,7 +442,7 @@ export class ClaudeCodeRefreshRateLimited extends Error {
  * HTTP 400 invalid_grant and kin): the one renewal failure that is an
  * outcome rather than a wait. The standing retry never retries past
  * this error; the renewal stops and requests keep the fail-loud floor
- * until the in-product sign-in runs again.
+ * until `opencode auth login claude-code` runs again.
  */
 export class ClaudeCodeRefreshRejected extends ClaudeCodeRefreshError {}
 
@@ -524,7 +524,7 @@ const exchangeRefreshToken = async (
   }).catch((cause: unknown) => {
     throw new ClaudeCodeRefreshError(
       `Claude Code OAuth refresh failed to reach the token endpoint: ${cause instanceof Error ? cause.message : "network error"}. ` +
-        "Re-run the claude-code provider's in-product sign-in if this persists.",
+        "Run `opencode auth login claude-code` to sign in again if this persists.",
     )
   })
   if (response.status === 429)
@@ -537,7 +537,7 @@ const exchangeRefreshToken = async (
   if (!response.ok)
     throw new ClaudeCodeRefreshRejected(
       `Claude Code OAuth refresh was rejected with HTTP ${response.status}. ` +
-        "Re-run the claude-code provider's in-product sign-in if this persists.",
+        "Run `opencode auth login claude-code` to sign in again if this persists.",
     )
   let data: unknown
   try {
