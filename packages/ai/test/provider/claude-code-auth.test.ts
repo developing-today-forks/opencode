@@ -818,7 +818,7 @@ describe("claudeCodeAuth — renewal lead, rate-limit wait, and hold (#6120)", (
       expect(JSON.stringify(error)).toContain(`HTTP ${status}`)
       expect(JSON.stringify(error)).toContain("ProviderInternal")
       expect(JSON.stringify(error)).not.toContain("Authentication")
-      expect(JSON.stringify(error)).not.toContain("in-product sign-in")
+      expect(JSON.stringify(error)).not.toContain("auth login claude-code")
       expect(store.get(CREDENTIALS_PATH)).toBe(before)
       expect(sleeps).toEqual([])
     },
