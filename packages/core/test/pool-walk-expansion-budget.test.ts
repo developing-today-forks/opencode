@@ -93,4 +93,30 @@ describe("decision-pool expansion budget", () => {
     expect(result.events.map((event) => event.outcome)).toEqual(["attempted", "failed", "expansion-budget-exceeded"])
     expect(budgetEvents(result.events)[0]?.budget).toBe(3)
   })
+
+  test.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 2.5])(
+    "an invalid explicit budget (%p) throws before the walk starts (#3095)",
+    (maxExpansions) => {
+      // Oracle: `expansions >= NaN` and `>= Infinity` are never true, so
+      // accepting either would silently restore the unbounded walk.
+      const roots = buildLayeredDag(20)
+      const state = { visitedPools: new Set<string>(), visitedLeaves: new Map() }
+      let attempts = 0
+      const hooks = { ...failHooks, attempt: () => (attempts++, "failed" as const) }
+      expect(() => walkDecisionPools(roots, state, hooks, { maxExpansions })).toThrow(RangeError)
+      expect(attempts).toBe(0)
+      expect(state.visitedPools.size).toBe(0)
+    },
+  )
+
+  test("a zero budget is valid and truncates before the first expansion", () => {
+    const roots = buildLayeredDag(3)
+    const state = { visitedPools: new Set<string>(), visitedLeaves: new Map() }
+    const result = walkDecisionPools(roots, state, failHooks, { maxExpansions: 0 })
+    expect(result.winner).toBeUndefined()
+    expect(state.visitedPools.size).toBe(0)
+    const exceeded = budgetEvents(result.events)
+    expect(exceeded).toHaveLength(1)
+    expect(exceeded[0]?.budget).toBe(0)
+  })
 })

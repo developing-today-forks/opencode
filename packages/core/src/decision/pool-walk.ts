@@ -52,8 +52,22 @@ export interface WalkOptions {
    * path expands again, so without a cap a layered shared-pool DAG expands
    * once per distinct path (2^n for n two-choice layers) on the all-fail
    * walk. Defaults to `defaultExpansionBudget(roots)`.
+   *
+   * An explicit value must be a non-negative safe integer; anything else
+   * (NaN, Infinity, a negative or fractional number) throws a `RangeError`
+   * before the walk starts, because a value the `>=` check can never reach
+   * would silently restore the unbounded walk.
    */
   readonly maxExpansions?: number
+}
+
+/** The budget a walk enforces: the validated explicit option, or the graph-size default. */
+export const resolveExpansionBudget = (roots: readonly DecisionNode[], options?: WalkOptions): number => {
+  const explicit = options?.maxExpansions
+  if (explicit == null) return defaultExpansionBudget(roots)
+  if (!Number.isSafeInteger(explicit) || explicit < 0)
+    throw new RangeError(`maxExpansions must be a non-negative safe integer, got ${String(explicit)}`)
+  return explicit
 }
 
 /**
@@ -116,7 +130,7 @@ export const walkDecisionPools = (
 ): WalkResult => {
   const events: WalkEvent[] = []
   let winner: Extract<DecisionNode, { kind: "leaf" }> | undefined
-  const maxExpansions = options?.maxExpansions ?? defaultExpansionBudget(roots)
+  const maxExpansions = resolveExpansionBudget(roots, options)
   let expansions = 0
   let exhausted = false
 
