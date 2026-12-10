@@ -48,6 +48,7 @@ type OverlayRoute = {
     readonly leaf?: number
     readonly node?: number
     readonly effortOrder?: Partial<Record<Tier, number>>
+    readonly effort?: Partial<Record<Tier, Rung>>
   }[]
   }[]
 }
@@ -229,6 +230,62 @@ describe("D1 keyed effort overlays", () => {
 
     expect(expanded.leaves[0]?.ref.variant).toBe("xhigh")
     expect(expanded.leaves[0]?.effort).toEqual({ low: "xhigh", medium: "xhigh", high: "xhigh" })
+  })
+
+  test("legacy nested pins, remaps, and provider-route members derive the exact medium rung", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        [
+          "inner",
+          {
+            levels: tiers,
+            targets: [
+              { model: model("remapped"), variants: { medium: "low" } },
+              { model: { ...model("pinned"), variant: "high" } },
+              { model: model("unsupported"), variants: { medium: false } },
+              { model: { providerID: "plan", model: "provider-member" } },
+            ],
+          } as unknown as ConfigModelRoutes.Route,
+        ],
+        ["selector", pool([nestedTarget("inner") as unknown as ReturnType<typeof target>])],
+      ]),
+      ["remapped", "pinned", "unsupported", "provider-member"],
+      new Map([["plan", { providers: ["openai"], selection: "ordered" as const, weights: {} }]]),
+    )
+
+    const resolved = overlayView(expanded)?.pools.get("selector")
+    expect(expanded.leaves.map(key)).toEqual([
+      "openai/remapped",
+      "openai/pinned",
+      "openai/unsupported",
+      "openai/provider-member",
+    ])
+    expect(expanded.leaves[1]?.ref.variant).toBe("high")
+    expect(expanded.leaves[1]?.effort).toEqual({ low: "high", medium: "high", high: "high" })
+    expect(resolved?.tiers.medium.members.map((member) => [member.member, member.native])).toEqual([
+      ["openai/remapped", "low"],
+      ["openai/pinned", "high"],
+      ["openai/unsupported", false],
+      ["openai/provider-member", "medium"],
+    ])
+    for (const tier of ["low", "high"] as const)
+      expect(resolved?.tiers[tier].members.map((member) => [member.member, member.native])).toEqual(
+        resolved?.tiers.medium.members.map((member) => [member.member, member.native]),
+      )
+    expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+    expect(expanded.nodes.some((node) => node.providerRoute === "plan")).toBe(true)
+    expect(
+      expanded.nodes
+        .flatMap((node) => node.children)
+        .filter((child) => child.leaf !== undefined)
+        .map((child) => child.effort),
+    ).toEqual([
+      { low: "low", medium: "low", high: "low" },
+      undefined,
+      { low: false, medium: false, high: false },
+      { low: "medium", medium: "medium", high: "medium" },
+    ])
   })
 
   test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
