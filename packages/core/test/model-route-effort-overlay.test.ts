@@ -179,6 +179,7 @@ describe("D1 keyed effort overlays", () => {
       "low",
     ])
     expect(expanded.leaves[0]?.ref.variant).toBe("low")
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "low", high: "low" })
   })
 
   test("provider-route members expand to concrete D1 pool keys while keeping the provider group", () => {
