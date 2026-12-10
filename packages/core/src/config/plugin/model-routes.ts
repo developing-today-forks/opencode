@@ -1299,18 +1299,15 @@ function expandCollected(
             }
         }
       }
-      const low = leafEffort.low
-      const medium = leafEffort.medium
-      const high = leafEffort.high
+      const nodeEffort = (native: ModelRouteExpansion.EffortRung | undefined): Model.VariantID | false | undefined => {
+        if (native === false) return false
+        if (typeof native === "string") return Model.VariantID.make(native)
+      }
+      const low = nodeEffort(leafEffort.low)
+      const medium = nodeEffort(leafEffort.medium)
+      const high = nodeEffort(leafEffort.high)
       const effort =
-        low !== undefined && medium !== undefined && high !== undefined &&
-        typeof low !== "object" && typeof medium !== "object" && typeof high !== "object"
-          ? {
-              low: low === false ? false : Model.VariantID.make(low),
-              medium: medium === false ? false : Model.VariantID.make(medium),
-              high: high === false ? false : Model.VariantID.make(high),
-            }
-          : undefined
+        low !== undefined && medium !== undefined && high !== undefined ? { low, medium, high } : undefined
       node.children.push({
         ...child,
         ...(effortOrder ? { effortOrder } : {}),
