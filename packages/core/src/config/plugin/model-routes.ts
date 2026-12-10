@@ -1921,10 +1921,6 @@ function applyRouteEffortOverlays(
       const spec = targetSpec(target)
       const ref = targetRef(spec.model)
       if (String(ref.providerID) === String(ModelRoute.PROVIDER_ID)) {
-        if (spec.effort !== undefined) {
-          fail("D1 effort overlays require nested route references without target-level effort tables")
-          return undefined
-        }
         const inner = routeName(String(ref.id))
         if (inner === undefined) {
           fail("D1 effort overlay names unknown nested pool " + JSON.stringify(String(ref.id)))
