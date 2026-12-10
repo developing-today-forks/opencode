@@ -1143,6 +1143,10 @@ type ExpandShared = {
   readonly members: Map<string, ReadonlySet<string>>
   readonly models: () => readonly { readonly providerID: Provider.ID; readonly id: Model.ID }[]
   readonly effortOrder: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
+  readonly effortByPool: ReadonlyMap<
+    string,
+    ReadonlyMap<string, Partial<Record<ModelRouteExpansion.EffortTier, ModelRouteExpansion.EffortRung>>>,
+  >
 }
 
 function expandCollected(
@@ -1274,7 +1278,33 @@ function expandCollected(
     const attached = new Set<string>()
     const attach = (child: ModelRoute.Node["children"][number], key: string) => {
       const effortOrder = shared.effortOrder.get(routeID)?.get(key)
-      node.children.push({ ...child, ...(effortOrder ? { effortOrder } : {}) })
+      const leafEffort: Partial<Record<ModelRouteExpansion.EffortTier, ModelRouteExpansion.EffortRung>> = {}
+      if (child.leaf !== undefined) {
+        for (const poolID of nextTrail) {
+          const memberEffort = shared.effortByPool.get(poolID)?.get(key)
+          if (!memberEffort) continue
+          for (const tier of ModelRouteExpansion.EFFORT_TIERS) {
+            const native = memberEffort[tier]
+            if (native === undefined || leafEffort[tier] !== undefined) continue
+            leafEffort[tier] = typeof native === "string" ? Model.VariantID.make(native) : native
+          }
+        }
+        if (Object.keys(leafEffort).length > 0) {
+          const leaf = result[child.leaf]
+          if (leaf) result[child.leaf] = { ...leaf, effort: { ...leaf.effort, ...leafEffort } }
+        }
+      }
+      const effort: Partial<Record<ModelRouteExpansion.EffortTier, Model.VariantID | false>> = {}
+      for (const tier of ModelRouteExpansion.EFFORT_TIERS) {
+        const native = leafEffort[tier]
+        if (native === undefined || typeof native === "object") continue
+        effort[tier] = native === false ? false : Model.VariantID.make(native)
+      }
+      node.children.push({
+        ...child,
+        ...(effortOrder ? { effortOrder } : {}),
+        ...(Object.keys(effort).length > 0 ? { effort } : {}),
+      })
       // A nested pool's weight key names a pool, so it matches in any case.
       const weight =
         (current.weights ? ownValue(current.weights, key) : undefined) ??
@@ -1596,8 +1626,8 @@ function expandCollected(
           seen.add(key)
           seen.add(seenKey)
           placed.add(leafKey)
-          leafByKey.set(key, result.length)
-          attach({ leaf: result.length, ...(gate ? { gate } : {}) }, leafKey)
+          const leafIndex = result.length
+          leafByKey.set(key, leafIndex)
           // A leaf's own cache_format wins, then the route that declared it, then an enclosing
           // route's. The first route to reach a shared model fixes it for that leaf.
           const cacheFormat = spec.cache_format ?? current.cache_format ?? inheritedCacheFormat
@@ -1621,6 +1651,7 @@ function expandCollected(
             ...(ceiling !== undefined ? { contextLimit: ceiling } : {}),
             path: [...nextTrail],
           })
+          attach({ leaf: leafIndex, ...(gate ? { gate } : {}) }, leafKey)
         }
       }
     }
@@ -1724,6 +1755,7 @@ type RouteEffortOverlayApplication = {
   readonly diagnostics: readonly string[]
   readonly resolution: ModelRouteExpansion.EffortOverlayResolution<ConfigModelRoutes.Target>
   readonly orderByPool: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
+  readonly effortByPool: ExpandShared["effortByPool"]
 }
 
 /** Adapt the D1 keyed overlay contract to the route expander's concrete targets. */
@@ -1731,6 +1763,8 @@ function applyRouteEffortOverlays(
   routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
   candidate: CandidateFn,
   providerRoutes: ReadonlyMap<string, ModelRoute.ProviderRoute>,
+  definitions: ReadonlyMap<Provider.ID, ReadonlyMap<string, Model.Info>>,
+  windows: ReadonlyMap<string, ModelRouteSchedule.Window>,
 ): RouteEffortOverlayApplication {
   const diagnostics: string[] = []
   const inputs = new Map<string, ModelRouteExpansion.EffortOverlayPool<ConfigModelRoutes.Target>>()
@@ -1781,13 +1815,11 @@ function applyRouteEffortOverlays(
     return matches.length === 1 ? matches[0] : undefined
   }
   /** Pools whose medium list reaches concrete members through nested route references. Their
-   * effective route keeps the nested targets, so the nested graph, weights, and fallback
-   * traversal survive; the overlay resolution below only records the expanded member set. */
+   * effective route keeps the nested targets and carries resolved member rungs on the leaf
+   * edges, so the nested graph, weights, and fallback traversal survive. */
   const compositePools = new Set<string>()
-  /** Expand a nested pool into its concrete medium members, in traversal order. A leaf reached
-   * twice with the same D1 rung table (a shared nested pool) is kept once, at its first
-   * position; a leaf reached with a different table, or a reference cycle, fails closed
-   * through `fail`. Returns undefined when any failure was reported. */
+  /** Expand a legacy nested pool with the route engine itself, so its pins, remaps, and
+   * provider-route groups are resolved by the same code that will build the runtime tree. */
   const collectNested = (
     poolID: string,
     stack: readonly string[],
@@ -1812,28 +1844,22 @@ function applyRouteEffortOverlays(
       fail("D1 effort overlays require nested pool " + JSON.stringify(poolID) + " to declare explicit targets")
       return undefined
     }
-    const members: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
-    const tables = new Map<string, string>()
-    const push = (member: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>) => {
-      const table = JSON.stringify(targetSpec(member.value).effort)
-      const prior = tables.get(member.member)
-      if (prior !== undefined) {
-        if (prior !== table) {
-          fail("duplicate medium member key " + JSON.stringify(member.member))
-          return false
-        }
-        return true
-      }
-      tables.set(member.member, table)
-      members.push(member)
-      return true
+    const nestedShared: ExpandShared = {
+      candidate,
+      members: new Map(),
+      models: () =>
+        [...definitions].flatMap(([providerID, models]) =>
+          [...models.keys()].map((id) => ({ providerID, id: Model.ID.make(id) })),
+        ),
+      effortOrder: new Map(),
+      effortByPool: new Map(),
     }
     for (const target of nested.targets) {
       const spec = targetSpec(target)
       const ref = targetRef(spec.model)
       if (String(ref.providerID) === String(ModelRoute.PROVIDER_ID)) {
-        if (ref.variant !== undefined || spec.effort !== undefined) {
-          fail("D1 effort overlays require unpinned concrete provider/model targets")
+        if (spec.effort !== undefined) {
+          fail("D1 effort overlays require nested route references without target-level effort tables")
           return undefined
         }
         const inner = routeName(String(ref.id))
@@ -1841,21 +1867,60 @@ function applyRouteEffortOverlays(
           fail("D1 effort overlay names unknown nested pool " + JSON.stringify(String(ref.id)))
           return undefined
         }
-        const innerMembers = collectNested(inner, [...stack, poolID], fail)
-        if (innerMembers === undefined) return undefined
-        for (const member of innerMembers) if (!push(member)) return undefined
+        if (collectNested(inner, [...stack, poolID], fail) === undefined) return undefined
+      } else if (!providerRoutes.has(String(ref.providerID)) && candidate(ref.providerID, ref.id) === undefined) {
+        fail("D1 effort overlay names unknown model " + `${ref.providerID}/${ref.id}`)
+        return undefined
+      }
+    }
+    const expanded = expandCollected(
+      poolID,
+      routes,
+      definitions,
+      windows,
+      providerRoutes,
+      candidate,
+      new Set(),
+      nestedShared,
+    )
+    if (expanded.cut) {
+      fail("D1 effort overlay nested route could not be fully expanded")
+      return undefined
+    }
+    const members: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    const tables = new Map<string, string>()
+    for (const leaf of expanded.leaves) {
+      const member = `${leaf.ref.providerID}/${leaf.ref.id}`
+      const mapped = leaf.variantMap?.medium
+      const native =
+        leaf.effort?.medium ??
+        (leaf.fixedVariant && leaf.ref.variant !== undefined
+          ? String(leaf.ref.variant)
+          : mapped === false
+            ? false
+            : mapped !== undefined
+              ? String(mapped)
+              : leaf.model.variants.some((variant) => String(variant.id) === "medium")
+                ? "medium"
+                : false)
+      const table = JSON.stringify(native)
+      const prior = tables.get(member)
+      if (prior !== undefined) {
+        if (prior !== table) {
+          fail("duplicate medium member key " + JSON.stringify(member))
+          return undefined
+        }
         continue
       }
-      const member = keyFor(target)
-      if (member === undefined) {
-        fail("D1 effort overlays require unpinned concrete provider/model targets")
-        return undefined
-      }
-      if (spec.effort === undefined) {
-        fail("medium target " + JSON.stringify(member) + " has no D1 native rung table")
-        return undefined
-      }
-      if (!push({ member, value: target, native: spec.effort.medium })) return undefined
+      tables.set(member, table)
+      members.push({
+        member,
+        value: {
+          ...modelTarget({ providerID: String(leaf.ref.providerID), model: String(leaf.ref.id) }),
+          ...(leaf.effort === undefined ? {} : { effort: leaf.effort }),
+        },
+        native,
+      })
     }
     return members
   }
@@ -1908,6 +1973,7 @@ function applyRouteEffortOverlays(
     if (overlayRoute && (route.targets === undefined || route.targets.length === 0))
       invalidForPool("D1 effort overlays require a non-empty explicit medium target list")
     const seen = new Set<string>()
+    const mediumRungs = new Map<string, ModelRouteExpansion.EffortRung>()
     const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
     let validSource = route.targets !== undefined && route.targets.length > 0
     let composite = false
@@ -1940,6 +2006,7 @@ function applyRouteEffortOverlays(
             const prior = targetByKey.get(leaf.member)
             if (
               prior === undefined ||
+              JSON.stringify(mediumRungs.get(leaf.member)) !== JSON.stringify(leaf.native) ||
               JSON.stringify(targetSpec(prior).effort) !== JSON.stringify(targetSpec(leaf.value).effort)
             ) {
               invalidForPool("duplicate medium member key " + JSON.stringify(leaf.member))
@@ -1949,6 +2016,7 @@ function applyRouteEffortOverlays(
           }
           seen.add(leaf.member)
           targetByKey.set(leaf.member, leaf.value)
+          mediumRungs.set(leaf.member, leaf.native)
           medium.push(leaf)
         }
         continue
@@ -1971,6 +2039,7 @@ function applyRouteEffortOverlays(
         validSource = false
         continue
       }
+      mediumRungs.set(member, spec.effort.medium)
       medium.push({ member, value: target, native: spec.effort.medium })
     }
     if (composite && validSource) compositePools.add(id)
@@ -2053,6 +2122,10 @@ function applyRouteEffortOverlays(
   for (const cycle of resolution.cycleSkipped)
     diagnostics.push("pool " + cycle.pool + " tier " + cycle.tier + " cycle-skipped: " + cycle.path.join(" -> "))
   const orderByPool = new Map<string, ReadonlyMap<string, EffortOrder>>()
+  const effortByPool = new Map<
+    string,
+    ReadonlyMap<string, Partial<Record<TierKey, ModelRouteExpansion.EffortRung>>>,
+  >()
   const effective = new Map(routes)
   for (const [id, route] of routes) {
     if (route.effort === undefined || invalid.has(id)) continue
@@ -2063,11 +2136,15 @@ function applyRouteEffortOverlays(
       continue
     }
     const tierOrder = new Map<string, EffortOrder>()
+    const tierEffort = new Map<string, Partial<Record<TierKey, ModelRouteExpansion.EffortRung>>>()
     for (const tier of canonical) {
       const members = pool.tiers[tier].members
       members.forEach((member, index) => {
         const prior = tierOrder.get(member.member) ?? {}
         tierOrder.set(member.member, { ...prior, [tier]: index })
+        if (!compositePools.has(id) || targetSpec(member.value).effort !== undefined) return
+        const effort = tierEffort.get(member.member) ?? {}
+        tierEffort.set(member.member, { ...effort, [tier]: member.native })
         if (member.native === false) return
         const target = member.value
         const spec = targetSpec(target)
@@ -2116,11 +2193,11 @@ function applyRouteEffortOverlays(
     }
     orderByPool.set(id, tierOrder)
     if (invalid.has(id)) continue
+    if (compositePools.has(id)) effortByPool.set(id, tierEffort)
     if (compositePools.has(id)) {
       // Keep the nested targets as declared: flattening them into this pool would discard
-      // the nested graph, its weights, and its fallback traversal. The leaves carry their
-      // own D1 rung tables, which is what the medium expansion above was verified against,
-      // and tier selection reaches them through the nested nodes at runtime.
+      // the nested graph, its weights, and its fallback traversal. Resolved member rungs
+      // travel on the corresponding nested leaf edges in `expandCollected`.
       const next = { ...route, levels: route.levels ?? [...canonical] }
       delete next.effort
       effective.set(id, next)
@@ -2157,7 +2234,7 @@ function applyRouteEffortOverlays(
   for (const id of invalid) {
     if (routes.get(id)?.effort !== undefined) effective.delete(id)
   }
-  return { routes: effective, diagnostics, resolution, orderByPool }
+  return { routes: effective, diagnostics, resolution, orderByPool, effortByPool }
 }
 
 type TierKey = ModelRouteExpansion.EffortTier
@@ -2185,11 +2262,12 @@ export function expand(
     if (!memo.has(key)) memo.set(key, rawCandidate(providerID, modelID))
     return memo.get(key)
   }
-  const overlays = applyRouteEffortOverlays(routes, candidate, providerRoutes)
+  const overlays = applyRouteEffortOverlays(routes, candidate, providerRoutes, definitions, windows)
   const shared: ExpandShared = {
     candidate,
     members: new Map(),
     effortOrder: overlays.orderByPool,
+    effortByPool: overlays.effortByPool,
     models: () =>
       (catalog ??= [...definitions].flatMap(([providerID, models]) =>
         [...models.keys()].map((modelID) => ({ providerID, id: Model.ID.make(modelID) })),
