@@ -66,7 +66,12 @@ const pool = (
     targets,
     effort: { default: "medium", tiers: overlays },
   }) as unknown as ConfigModelRoutes.Route
-const expandPools = (id: string, routes: ReadonlyMap<string, ConfigModelRoutes.Route>, names: readonly string[]) => {
+const expandPools = (
+  id: string,
+  routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
+  names: readonly string[],
+  providerRoutes: ReadonlyMap<string, ModelRoute.ProviderRoute> = new Map(),
+) => {
   const providerID = Provider.ID.make("openai")
   const models = new Map<string, Model.Info>(
     names.map((name) => {
@@ -82,7 +87,7 @@ const expandPools = (id: string, routes: ReadonlyMap<string, ConfigModelRoutes.R
       ]
     }),
   )
-  return expand(id, routes, new Map([[providerID, models]])) as unknown as OverlayRoute
+  return expand(id, routes, new Map([[providerID, models]]), new Map(), providerRoutes) as unknown as OverlayRoute
 }
 const key = (leaf: OverlayRoute["leaves"][number]) => `${leaf.ref.providerID}/${leaf.ref.id}`
 const overlayView = (expanded: OverlayRoute) => expanded.effortOverlays
@@ -150,6 +155,47 @@ describe("D1 keyed effort overlays", () => {
       "openai/b",
     ])
     expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+  })
+
+  test("legacy nested pins, remaps, and provider-route members derive the exact medium rung", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        [
+          "inner",
+          {
+            levels: tiers,
+            targets: [
+              { model: model("remapped"), variants: { medium: "low" } },
+              { model: { ...model("pinned"), variant: "high" } },
+              { model: { providerID: "plan", model: "provider-member" } },
+            ],
+          } as unknown as ConfigModelRoutes.Route,
+        ],
+        ["selector", pool([nestedTarget("inner") as unknown as ReturnType<typeof target>])],
+      ]),
+      ["remapped", "pinned", "provider-member"],
+      new Map([["plan", { providers: ["openai"], selection: "ordered", weights: {} }]]),
+    )
+
+    const resolved = overlayView(expanded)?.pools.get("selector")
+    expect(expanded.leaves.map(key)).toEqual([
+      "openai/remapped",
+      "openai/pinned",
+      "openai/provider-member",
+    ])
+    expect(expanded.leaves[1]?.ref.variant).toBe("high")
+    expect(resolved?.tiers.medium.members.map((member) => [member.member, member.native])).toEqual([
+      ["openai/remapped", "low"],
+      ["openai/pinned", "high"],
+      ["openai/provider-member", "medium"],
+    ])
+    for (const tier of ["low", "high"] as const)
+      expect(resolved?.tiers[tier].members.map((member) => [member.member, member.native])).toEqual(
+        resolved?.tiers.medium.members.map((member) => [member.member, member.native]),
+      )
+    expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+    expect(expanded.nodes.some((node) => node.providerRoute === "plan")).toBe(true)
   })
 
   test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
