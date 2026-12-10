@@ -1536,16 +1536,24 @@ function expandCollected(
           // on those providers (#985).
           const producible = (candidate: string) =>
             model.variants.some((item) => item.id === candidate) || (doorModels?.has(`${id}-${candidate}`) ?? false)
+          const requestedEffort =
+            requested === undefined ? undefined : ModelRouteExpansion.canonicalEffortTier(String(requested))
+          const pinnedRung = requestedEffort === undefined ? undefined : spec.effort?.[requestedEffort]
           const remapped = requested ? spec.variants?.[requested] : undefined
           const variant =
-            requested === undefined
-              ? undefined
-              : remapped !== undefined && remapped !== false && producible(remapped)
-                ? Model.VariantID.make(remapped)
-                : producible(requested)
-                  ? requested
-                  : undefined
-          if (requested && !variant) continue
+            pinnedRung === undefined
+              ? requested === undefined
+                ? undefined
+                : remapped !== undefined && remapped !== false && producible(remapped)
+                  ? Model.VariantID.make(remapped)
+                  : producible(requested)
+                    ? requested
+                    : undefined
+              : typeof pinnedRung === "string" && producible(pinnedRung)
+                ? Model.VariantID.make(pinnedRung)
+                : undefined
+          if (pinnedRung === false || (typeof pinnedRung === "string" && !variant)) continue
+          if (requested && pinnedRung === undefined && !variant) continue
           const resolved = Model.Ref.make({
             providerID: door,
             id: Model.ID.make(id),
@@ -1588,6 +1596,14 @@ function expandCollected(
             ...levelMap({ providerID: door, id: Model.ID.make(id) }, model, spec.variants ?? {}),
             ...(spec.effort ? effortVariantMap(model, spec.effort) : {}),
           }
+          // A nested route pin fixes this leaf across every outer D1 tier. Otherwise the leaf's
+          // own effort table would override the pinned Model.Ref.variant at dispatch.
+          const fixedEffort =
+            pinnedRung !== undefined
+              ? { low: pinnedRung, medium: pinnedRung, high: pinnedRung }
+              : requested !== undefined && variant !== undefined
+                ? { low: variant, medium: variant, high: variant }
+                : undefined
           seen.add(key)
           seen.add(seenKey)
           placed.add(leafKey)
@@ -1611,7 +1627,7 @@ function expandCollected(
             fixedVariant: ref.variant !== undefined || inheritedVariant !== undefined,
             ...(defaultVariant ? { defaultVariant } : {}),
             ...(Object.keys(variantMap).length ? { variantMap } : {}),
-            ...(spec.effort ? { effort: spec.effort } : {}),
+            ...(fixedEffort ? { effort: fixedEffort } : spec.effort ? { effort: spec.effort } : {}),
             ...(cacheFormat ? { cacheFormat } : {}),
             ...(ceiling !== undefined ? { contextLimit: ceiling } : {}),
             path: [...nextTrail],
