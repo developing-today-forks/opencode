@@ -39,7 +39,7 @@ type OverlayRoute = {
   readonly effortOverlays?: OverlayResultView
   readonly diagnostics: readonly string[]
   readonly leaves: readonly {
-      readonly ref: { readonly providerID: string; readonly id: string; readonly variant?: string }
+    readonly ref: { readonly providerID: string; readonly id: string; readonly variant?: string }
     readonly effort?: Readonly<Record<Tier, Rung>>
   }[]
   readonly nodes: readonly {
@@ -48,7 +48,7 @@ type OverlayRoute = {
     readonly leaf?: number
     readonly node?: number
     readonly effortOrder?: Partial<Record<Tier, number>>
-      readonly effort?: Partial<Record<Tier, Rung>>
+    readonly effort?: Partial<Record<Tier, Rung>>
   }[]
   }[]
 }
@@ -157,6 +157,79 @@ describe("D1 keyed effort overlays", () => {
       "openai/b",
     ])
     expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+  })
+
+  test("a pinned nested route keeps its native rung through the parent medium overlay", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        ["inner", { levels: tiers, targets: [target("fixture-model")] } as unknown as ConfigModelRoutes.Route],
+        [
+          "selector",
+          pool([
+            {
+              model: { providerID: ModelRoute.PROVIDER_ID, model: "inner", variant: "low" },
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+    )
+
+    expect(overlayView(expanded)?.pools.get("selector")?.tiers.medium.members.map((member) => member.native)).toEqual([
+      "low",
+    ])
+    expect(expanded.leaves[0]?.ref.variant).toBe("low")
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "low", high: "low" })
+  })
+
+  test("provider-route members expand to concrete D1 pool keys while keeping the provider group", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([
+            {
+              model: { providerID: "openai-plan", model: "fixture-model" },
+              effort: rungs("low", "medium", "xhigh"),
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+      new Map([[
+        "openai-plan",
+        { providers: ["openai"], selection: "ordered", weights: {} },
+      ]]),
+    )
+
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.medium.members.map((member) => member.member)).toEqual([
+      "openai/fixture-model",
+    ])
+    expect(expanded.nodes.some((node) => node.providerRoute === "openai-plan")).toBe(true)
+  })
+
+  test("a concrete native pin with a legacy remap preserves its effective medium rung", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([
+            {
+              model: { providerID: "openai", model: "fixture-model", variant: "medium" },
+              variants: { medium: "xhigh" },
+              effort: rungs("low", "xhigh", "xhigh"),
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+    )
+
+    expect(expanded.leaves[0]?.ref.variant).toBe("xhigh")
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "xhigh", medium: "xhigh", high: "xhigh" })
   })
 
   test("legacy nested pins, remaps, and provider-route members derive the exact medium rung", () => {
