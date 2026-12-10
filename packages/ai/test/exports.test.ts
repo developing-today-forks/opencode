@@ -191,6 +191,23 @@ describe("public exports", () => {
     expect(names).toContain("zaiCodingPlan")
   })
 
+  test("fork provider namespaces stay on their subpaths, not the barrel (#3092)", async () => {
+    // Decision recorded on #3092: keep upstream's functions-only barrel (pinned above) and support the
+    // fork namespaces through subpath imports. Pin the subpaths so a sync cannot drop them silently.
+    const fork = {
+      "./providers/antigravity": "./src/providers/antigravity.ts",
+      "./providers/claude-code": "./src/providers/claude-code.ts",
+      "./providers/commandcode": "./src/providers/commandcode.ts",
+      "./providers/muse-direct": "./src/providers/muse-direct.ts",
+      "./providers/vibe": "./src/providers/vibe.ts",
+    }
+    const exports: Record<string, string> = manifest.exports
+    for (const [path, target] of Object.entries(fork)) expect(exports[path]).toBe(target)
+    const providers = await import("@opencode/ai/providers")
+    for (const name of ["Antigravity", "ClaudeCode", "Commandcode", "MuseDirect", "Vibe"])
+      expect(name in providers).toBe(false)
+  })
+
   test("provider package paths keep model and leak no internals", async () => {
     const paths = Object.keys(manifest.exports).filter((path) => path.startsWith("./providers/"))
     const modules = await Promise.all(
