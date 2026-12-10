@@ -262,6 +262,7 @@ describe("D1 keyed effort overlays", () => {
       "openai/provider-member",
     ])
     expect(expanded.leaves[1]?.ref.variant).toBe("high")
+    expect(expanded.leaves[1]?.effort).toEqual({ low: "high", medium: "high", high: "high" })
     expect(resolved?.tiers.medium.members.map((member) => [member.member, member.native])).toEqual([
       ["openai/remapped", "low"],
       ["openai/pinned", "high"],
@@ -281,7 +282,7 @@ describe("D1 keyed effort overlays", () => {
         .map((child) => child.effort),
     ).toEqual([
       { low: "low", medium: "low", high: "low" },
-      { low: "high", medium: "high", high: "high" },
+      undefined,
       { low: false, medium: false, high: false },
       { low: "medium", medium: "medium", high: "medium" },
     ])
