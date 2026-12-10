@@ -1143,10 +1143,7 @@ type ExpandShared = {
   readonly members: Map<string, ReadonlySet<string>>
   readonly models: () => readonly { readonly providerID: Provider.ID; readonly id: Model.ID }[]
   readonly effortOrder: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
-  readonly effortByPool: ReadonlyMap<
-    string,
-    ReadonlyMap<string, Partial<Record<ModelRouteExpansion.EffortTier, ModelRouteExpansion.EffortRung>>>,
-  >
+  readonly effortByPool: PoolEffortByID
 }
 
 function expandCollected(
@@ -1749,13 +1746,18 @@ function keptTo(target: SourceModel, levels: readonly string[]): SourceModel {
 }
 
 type EffortOrder = Partial<Record<ModelRouteExpansion.EffortTier, number>>
+type PoolEffortRows = ReadonlyMap<
+  string,
+  Partial<Record<ModelRouteExpansion.EffortTier, ModelRouteExpansion.EffortRung>>
+>
+type PoolEffortByID = ReadonlyMap<string, PoolEffortRows>
 
 type RouteEffortOverlayApplication = {
   readonly routes: ReadonlyMap<string, ConfigModelRoutes.Route>
   readonly diagnostics: readonly string[]
   readonly resolution: ModelRouteExpansion.EffortOverlayResolution<ConfigModelRoutes.Target>
   readonly orderByPool: ReadonlyMap<string, ReadonlyMap<string, EffortOrder>>
-  readonly effortByPool: ExpandShared["effortByPool"]
+  readonly effortByPool: PoolEffortByID
 }
 
 /** Adapt the D1 keyed overlay contract to the route expander's concrete targets. */
@@ -2122,10 +2124,7 @@ function applyRouteEffortOverlays(
   for (const cycle of resolution.cycleSkipped)
     diagnostics.push("pool " + cycle.pool + " tier " + cycle.tier + " cycle-skipped: " + cycle.path.join(" -> "))
   const orderByPool = new Map<string, ReadonlyMap<string, EffortOrder>>()
-  const effortByPool = new Map<
-    string,
-    ReadonlyMap<string, Partial<Record<TierKey, ModelRouteExpansion.EffortRung>>>,
-  >()
+  const effortByPool = new Map<string, PoolEffortRows>()
   const effective = new Map(routes)
   for (const [id, route] of routes) {
     if (route.effort === undefined || invalid.has(id)) continue
