@@ -45,6 +45,13 @@ await client.text({ model: provider.model("gpt-4o-mini"), prompt: "Hello", http:
 await client.dispose()
 ```
 
+`@opencode/ai/providers` exports `Provider` and one lowercase function per upstream provider, and nothing else;
+that shape is pinned by `test/exports.test.ts`. The fork's own providers are namespace modules, so they are not
+re-exported from that barrel: import them from their subpaths instead — `@opencode/ai/providers/antigravity`
+(`Antigravity`), `@opencode/ai/providers/claude-code` (`ClaudeCode`), `@opencode/ai/providers/commandcode`
+(`Commandcode`), `@opencode/ai/providers/muse-direct` (`MuseDirect`), and `@opencode/ai/providers/vibe` (`Vibe`).
+Those subpaths are the supported route (#3092); a future upstream sync must not silently drop them.
+
 The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces and methods, returning `Effect` or
 `Stream`:
 
