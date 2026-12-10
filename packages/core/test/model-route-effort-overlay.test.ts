@@ -207,7 +207,7 @@ describe("D1 keyed effort overlays", () => {
     expect(expanded.nodes.some((node) => node.providerRoute === "openai-plan")).toBe(true)
   })
 
-  test("a concrete native pin can be represented by an explicit D1 rung table", () => {
+  test("a concrete native pin with a legacy remap preserves its effective medium rung", () => {
     const expanded = expandPools(
       "workhorse",
       new Map([
@@ -226,7 +226,7 @@ describe("D1 keyed effort overlays", () => {
     )
 
     expect(expanded.leaves[0]?.ref.variant).toBe("xhigh")
-    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "xhigh", high: "xhigh" })
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "xhigh", medium: "xhigh", high: "xhigh" })
   })
 
   test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
