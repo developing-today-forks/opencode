@@ -1314,7 +1314,7 @@ function expandCollected(
       node.children.push({
         ...child,
         ...(effortOrder ? { effortOrder } : {}),
-        ...(Object.keys(effort).length > 0 ? { effort } : {}),
+        ...(effort ? { effort } : {}),
       })
       // A nested pool's weight key names a pool, so it matches in any case.
       const weight =
