@@ -47,10 +47,10 @@ const parallelRequest = (id: string) => {
 for (const item of [
   { cassette: "cline-pass-glm-5.3", model: "cline-pass/glm-5.3" },
   { cassette: "cline-pass-glm-5.3-flash", model: "cline-pass/glm-5.3-flash" },
-  { cassette: "cline-pass-glm-5.2", model: "cline-pass/glm-5.2" },
+  { cassette: "cline-pass-glm-5.2", model: "z-ai/glm-5.2" },
   { cassette: "cline-pass-kimi-k3", model: "cline-pass/kimi-k3" },
-  { cassette: "cline-pass-kimi-k2.6", model: "cline-pass/kimi-k2.6" },
-  { cassette: "cline-pass-kimi-k2.7-code", model: "cline-pass/kimi-k2.7-code" },
+  { cassette: "cline-pass-kimi-k2.6", model: "moonshotai/kimi-k2.6" },
+  { cassette: "cline-pass-kimi-k2.7-code", model: "moonshotai/kimi-k2.7-code" },
 ]) {
   describe(`ClinePass ${item.model} recorded`, () => {
     recorded.effect.with("parallel tool calls", { cassette: `${item.cassette}-parallel-tools` }, () => {
