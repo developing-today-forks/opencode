@@ -1288,15 +1288,29 @@ function expandCollected(
         }
         if (Object.keys(leafEffort).length > 0) {
           const leaf = result[child.leaf]
-          if (leaf) result[child.leaf] = { ...leaf, effort: { ...leaf.effort, ...leafEffort } }
+          if (leaf)
+            result[child.leaf] = {
+              ...leaf,
+              effort: {
+                low: leafEffort.low ?? leaf.effort?.low ?? false,
+                medium: leafEffort.medium ?? leaf.effort?.medium ?? false,
+                high: leafEffort.high ?? leaf.effort?.high ?? false,
+              },
+            }
         }
       }
-      const effort: Partial<Record<ModelRouteExpansion.EffortTier, Model.VariantID | false>> = {}
-      for (const tier of ModelRouteExpansion.EFFORT_TIERS) {
-        const native = leafEffort[tier]
-        if (native === undefined || typeof native === "object") continue
-        effort[tier] = native === false ? false : Model.VariantID.make(native)
-      }
+      const low = leafEffort.low
+      const medium = leafEffort.medium
+      const high = leafEffort.high
+      const effort =
+        low !== undefined && medium !== undefined && high !== undefined &&
+        typeof low !== "object" && typeof medium !== "object" && typeof high !== "object"
+          ? {
+              low: low === false ? false : Model.VariantID.make(low),
+              medium: medium === false ? false : Model.VariantID.make(medium),
+              high: high === false ? false : Model.VariantID.make(high),
+            }
+          : undefined
       node.children.push({
         ...child,
         ...(effortOrder ? { effortOrder } : {}),
@@ -1918,7 +1932,10 @@ function applyRouteEffortOverlays(
       members.push({
         member,
         value: {
-          ...modelTarget({ providerID: String(leaf.ref.providerID), model: String(leaf.ref.id) }),
+          ...modelTarget({
+            providerID: Provider.ID.make(leaf.ref.providerID),
+            model: Model.ID.make(leaf.ref.id),
+          }),
           ...(leaf.effort === undefined ? {} : { effort: leaf.effort }),
         },
         native,

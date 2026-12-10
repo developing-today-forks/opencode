@@ -39,10 +39,11 @@ type OverlayRoute = {
   readonly effortOverlays?: OverlayResultView
   readonly diagnostics: readonly string[]
   readonly leaves: readonly {
-    readonly ref: { readonly providerID: string; readonly id: string }
+      readonly ref: { readonly providerID: string; readonly id: string; readonly variant?: string }
     readonly effort?: Readonly<Record<Tier, Rung>>
   }[]
   readonly nodes: readonly {
+    readonly providerRoute?: string
     readonly children: readonly {
     readonly leaf?: number
     readonly node?: number
