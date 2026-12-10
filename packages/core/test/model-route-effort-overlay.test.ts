@@ -216,7 +216,8 @@ describe("D1 keyed effort overlays", () => {
           pool([
             {
               model: { providerID: "openai", model: "fixture-model", variant: "medium" },
-              effort: rungs("low", "medium", "xhigh"),
+              variants: { medium: "xhigh" },
+              effort: rungs("low", "xhigh", "xhigh"),
             } as unknown as ReturnType<typeof target>,
           ]),
         ],
@@ -224,8 +225,8 @@ describe("D1 keyed effort overlays", () => {
       ["fixture-model"],
     )
 
-    expect(expanded.leaves[0]?.ref.variant).toBe("medium")
-    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "medium", high: "xhigh" })
+    expect(expanded.leaves[0]?.ref.variant).toBe("xhigh")
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "xhigh", high: "xhigh" })
   })
 
   test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
