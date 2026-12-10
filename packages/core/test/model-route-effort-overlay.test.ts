@@ -66,7 +66,12 @@ const pool = (
     targets,
     effort: { default: "medium", tiers: overlays },
   }) as unknown as ConfigModelRoutes.Route
-const expandPools = (id: string, routes: ReadonlyMap<string, ConfigModelRoutes.Route>, names: readonly string[]) => {
+const expandPools = (
+  id: string,
+  routes: ReadonlyMap<string, ConfigModelRoutes.Route>,
+  names: readonly string[],
+  providerRoutes: ReadonlyMap<string, ModelRoute.ProviderRoute> = new Map(),
+) => {
   const providerID = Provider.ID.make("openai")
   const models = new Map<string, Model.Info>(
     names.map((name) => {
@@ -82,7 +87,7 @@ const expandPools = (id: string, routes: ReadonlyMap<string, ConfigModelRoutes.R
       ]
     }),
   )
-  return expand(id, routes, new Map([[providerID, models]])) as unknown as OverlayRoute
+  return expand(id, routes, new Map([[providerID, models]]), new Map(), providerRoutes) as unknown as OverlayRoute
 }
 const key = (leaf: OverlayRoute["leaves"][number]) => `${leaf.ref.providerID}/${leaf.ref.id}`
 const overlayView = (expanded: OverlayRoute) => expanded.effortOverlays
@@ -150,6 +155,77 @@ describe("D1 keyed effort overlays", () => {
       "openai/b",
     ])
     expect(expanded.nodes[0]?.children[0]?.node).toBeDefined()
+  })
+
+  test("a pinned nested route keeps its native rung through the parent medium overlay", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        ["inner", { levels: tiers, targets: [target("fixture-model")] } as unknown as ConfigModelRoutes.Route],
+        [
+          "selector",
+          pool([
+            {
+              model: { providerID: ModelRoute.PROVIDER_ID, model: "inner", variant: "low" },
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+    )
+
+    expect(overlayView(expanded)?.pools.get("selector")?.tiers.medium.members.map((member) => member.native)).toEqual([
+      "low",
+    ])
+    expect(expanded.leaves[0]?.ref.variant).toBe("low")
+  })
+
+  test("provider-route members expand to concrete D1 pool keys while keeping the provider group", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([
+            {
+              model: { providerID: "openai-plan", model: "fixture-model" },
+              effort: rungs("low", "medium", "xhigh"),
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+      new Map([[
+        "openai-plan",
+        { providers: ["openai"], selection: "ordered", weights: {} },
+      ]]),
+    )
+
+    expect(overlayView(expanded)?.pools.get("workhorse")?.tiers.medium.members.map((member) => member.member)).toEqual([
+      "openai/fixture-model",
+    ])
+    expect(expanded.nodes.some((node) => node.providerRoute === "openai-plan")).toBe(true)
+  })
+
+  test("a concrete native pin can be represented by an explicit D1 rung table", () => {
+    const expanded = expandPools(
+      "workhorse",
+      new Map([
+        [
+          "workhorse",
+          pool([
+            {
+              model: { providerID: "openai", model: "fixture-model", variant: "medium" },
+              effort: rungs("low", "medium", "xhigh"),
+            } as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["fixture-model"],
+    )
+
+    expect(expanded.leaves[0]?.ref.variant).toBe("medium")
+    expect(expanded.leaves[0]?.effort).toEqual({ low: "low", medium: "medium", high: "xhigh" })
   })
 
   test("shared nested pools resolve deterministically and a nested cycle fails closed", () => {
