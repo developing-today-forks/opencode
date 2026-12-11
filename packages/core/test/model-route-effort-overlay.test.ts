@@ -725,4 +725,122 @@ describe("D1 keyed effort overlays", () => {
     expect(expanded.leaves).toHaveLength(0)
     expect(expanded.diagnostics.join("\n")).toContain("native variant")
   })
+
+  test("a model seated at two rungs by a nested round-robin route keeps both seats under an overlay", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        [
+          "rr",
+          {
+            levels: tiers,
+            selection: "round-robin",
+            targets: [
+              { model: { ...model("dual"), variant: "medium" } },
+              { model: { ...model("dual"), variant: "high" } },
+              target("solo"),
+            ],
+          } as unknown as ConfigModelRoutes.Route,
+        ],
+        ["selector", pool([nestedTarget("rr") as unknown as ReturnType<typeof target>])],
+      ]),
+      ["dual", "solo"],
+    )
+
+    const resolved = overlayView(expanded)?.pools.get("selector")
+    expect(expanded.diagnostics.join("\n")).not.toContain("duplicate medium member")
+    expect(resolved?.tiers.medium.members.map((member) => [member.member, member.native])).toEqual([
+      ["openai/dual#medium", "medium"],
+      ["openai/dual#high", "high"],
+      ["openai/solo", "medium"],
+    ])
+    // Inherited tiers keep each seat's own medium rung: the multi-rung seat is not
+    // collapsed to a single rung at low or high either.
+    for (const tier of ["low", "high"] as const)
+      expect(resolved?.tiers[tier].members.map((member) => [member.member, member.native])).toEqual(
+        resolved?.tiers.medium.members.map((member) => [member.member, member.native]),
+      )
+    expect(expanded.leaves.map(key)).toEqual(["openai/dual", "openai/dual", "openai/solo"])
+    expect(expanded.leaves.slice(0, 2).map((leaf) => leaf.ref.variant)).toEqual(["medium", "high"])
+    expect(
+      expanded.nodes
+        .flatMap((node) => node.children)
+        .filter((child) => child.leaf !== undefined)
+        .map((child) => child.effort),
+    ).toEqual([
+      { low: "medium", medium: "medium", high: "medium" },
+      { low: "high", medium: "high", high: "high" },
+      { low: "low", medium: "medium", high: "xhigh" },
+    ])
+  })
+
+  test("a shared model reached at different rungs through two nested paths keeps both seats", () => {
+    const expanded = expandPools(
+      "selector",
+      new Map([
+        [
+          "low-path",
+          { levels: tiers, targets: [{ model: { ...model("shared"), variant: "low" } }] } as unknown as ConfigModelRoutes.Route,
+        ],
+        [
+          "high-path",
+          { levels: tiers, targets: [{ model: { ...model("shared"), variant: "high" } }] } as unknown as ConfigModelRoutes.Route,
+        ],
+        [
+          "selector",
+          pool([
+            nestedTarget("low-path") as unknown as ReturnType<typeof target>,
+            nestedTarget("high-path") as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["shared"],
+    )
+
+    const resolved = overlayView(expanded)?.pools.get("selector")
+    expect(expanded.diagnostics.join("\n")).not.toContain("duplicate medium member")
+    expect(resolved?.tiers.medium.members.map((member) => [member.member, member.native])).toEqual([
+      ["openai/shared#low", "low"],
+      ["openai/shared#high", "high"],
+    ])
+    expect(expanded.leaves.map((leaf) => leaf.ref.variant)).toEqual(["low", "high"])
+    expect(expanded.leaves.map((leaf) => leaf.effort)).toEqual([
+      { low: "low", medium: "low", high: "low" },
+      { low: "high", medium: "high", high: "high" },
+    ])
+  })
+
+  test("exact duplicate seats at the same rung with conflicting tables still fail closed", () => {
+    const conflictingNested = expandPools(
+      "selector",
+      new Map([
+        [
+          "one",
+          { levels: tiers, targets: [target("a", rungs("low", "medium", "xhigh"))] } as unknown as ConfigModelRoutes.Route,
+        ],
+        [
+          "two",
+          { levels: tiers, targets: [target("a", rungs("xhigh", "medium", "low"))] } as unknown as ConfigModelRoutes.Route,
+        ],
+        [
+          "selector",
+          pool([
+            nestedTarget("one") as unknown as ReturnType<typeof target>,
+            nestedTarget("two") as unknown as ReturnType<typeof target>,
+          ]),
+        ],
+      ]),
+      ["a"],
+    )
+    expect(conflictingNested.leaves).toHaveLength(0)
+    expect(conflictingNested.diagnostics.join("\n")).toContain("duplicate medium member")
+
+    const duplicateDirect = expandPools(
+      "workhorse",
+      new Map([["workhorse", pool([target("a"), target("a")])]]),
+      ["a"],
+    )
+    expect(duplicateDirect.leaves).toHaveLength(0)
+    expect(duplicateDirect.diagnostics.join("\n")).toContain("duplicate medium member")
+  })
 })
