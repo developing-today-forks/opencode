@@ -1280,11 +1280,29 @@ function expandCollected(
     nodes.push(node)
     const attached = new Set<string>()
     const attach = (child: ModelRoute.Node["children"][number], key: string) => {
-      const effortOrder = shared.effortOrder.get(routeID)?.get(key)
+      // A leaf whose model holds several overlay seats in an enclosing pool is keyed by
+      // provider/model#<medium rung> there; try that seat key before the plain key.
+      const leafMedium = child.leaf !== undefined ? result[child.leaf]?.effort?.medium : undefined
+      const seatKeys: readonly string[] =
+        leafMedium === undefined
+          ? [key]
+          : [
+              key +
+                "#" +
+                (typeof leafMedium === "string"
+                  ? String(leafMedium)
+                  : leafMedium === false
+                    ? "unsupported"
+                    : "omitted"),
+              key,
+            ]
+      const effortOrder = seatKeys.map((seatKey) => shared.effortOrder.get(routeID)?.get(seatKey)).find((v) => v !== undefined)
       const leafEffort: Partial<Record<ModelRouteExpansion.EffortTier, ModelRouteExpansion.EffortRung>> = {}
       if (child.leaf !== undefined) {
         for (const poolID of nextTrail) {
-          const memberEffort = shared.effortByPool.get(poolID)?.get(key)
+          const memberEffort = seatKeys
+            .map((seatKey) => shared.effortByPool.get(poolID)?.get(seatKey))
+            .find((v) => v !== undefined)
           if (!memberEffort) continue
           for (const tier of ModelRouteExpansion.EFFORT_TIERS) {
             const native = memberEffort[tier]
@@ -1804,6 +1822,11 @@ function applyRouteEffortOverlays(
       return undefined
     return provider + "/" + String(ref.id)
   }
+  /** The seat discriminator for a native medium rung, mirroring the `#variant` leaf identity
+   * the plain expansion already uses: a string rung names itself, an unsupported rung is
+   * "unsupported", and a rung that omits the provider parameter is "omitted". */
+  const rungDiscriminator = (native: ModelRouteExpansion.EffortRung) =>
+    typeof native === "string" ? native : native === false ? "unsupported" : "omitted"
   const providerMembers = (target: ConfigModelRoutes.Target) => {
     const spec = targetSpec(target)
     const ref = targetRef(spec.model)
@@ -1947,7 +1970,13 @@ function applyRouteEffortOverlays(
       return undefined
     }
     const members: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
-    const tables = new Map<string, string>()
+    // A model may hold several seats in one pool at different native medium rungs (a
+    // data-gathering round-robin seating it at medium and at high, say): those are distinct
+    // seats, kept apart by the pool-level seat keying in the caller. Only an exact repeat
+    // of a seat (same model, same rung, same rung table — a shared nested pool reached
+    // twice) collapses to one; the same model at the same rung with a conflicting rung
+    // table fails closed.
+    const tables = new Map<string, Map<string, string>>()
     for (const leaf of expanded.leaves) {
       const member = `${leaf.ref.providerID}/${leaf.ref.id}`
       const mapped = leaf.variantMap?.medium
@@ -1963,15 +1992,17 @@ function applyRouteEffortOverlays(
                 ? "medium"
                 : false)
       const table = JSON.stringify(native)
-      const prior = tables.get(member)
+      const byRung = tables.get(member) ?? new Map<string, string>()
+      const prior = byRung.get(table)
       if (prior !== undefined) {
-        if (prior !== table) {
+        if (prior !== JSON.stringify(leaf.effort ?? null)) {
           fail("duplicate medium member key " + JSON.stringify(member))
           return undefined
         }
         continue
       }
-      tables.set(member, table)
+      byRung.set(table, JSON.stringify(leaf.effort ?? null))
+      tables.set(member, byRung)
       members.push({
         member,
         value: {
@@ -2034,9 +2065,21 @@ function applyRouteEffortOverlays(
       invalidForPool("D1 effort overlays require explicit targets, not dynamic selectors")
     if (overlayRoute && (route.targets === undefined || route.targets.length === 0))
       invalidForPool("D1 effort overlays require a non-empty explicit medium target list")
-    const seen = new Set<string>()
-    const mediumRungs = new Map<string, ModelRouteExpansion.EffortRung>()
-    const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    // Medium seats are collected before member keys are assigned: one model may hold
+    // several seats in a pool at different native medium rungs (see collectNested). Seats
+    // are keyed by provider/model, plus a `#<rung>` discriminator when the model holds
+    // more than one rung in this pool — the `#variant` leaf-identity shape the plain
+    // expansion uses. An exact repeat of a seat (same model, same rung, same rung table)
+    // reached through a shared nested pool collapses to the first seat; the same model
+    // at the same rung with a conflicting table, or repeated as two direct targets,
+    // fails closed.
+    type Seat = {
+      readonly base: string
+      readonly value: ConfigModelRoutes.Target
+      readonly native: ModelRouteExpansion.EffortRung
+      readonly direct: boolean
+    }
+    const seats: Seat[] = []
     let validSource = route.targets !== undefined && route.targets.length > 0
     let composite = false
     for (const target of route.targets ?? []) {
@@ -2060,22 +2103,7 @@ function applyRouteEffortOverlays(
         }
         for (const leaf of leaves) {
           const member = ref.variant === undefined ? leaf : pinMember(leaf, String(ref.variant), spec.variants)
-          if (seen.has(member.member)) {
-            const prior = targetByKey.get(member.member)
-            if (
-              prior === undefined ||
-              JSON.stringify(mediumRungs.get(member.member)) !== JSON.stringify(member.native) ||
-              JSON.stringify(targetSpec(prior).effort) !== JSON.stringify(targetSpec(member.value).effort)
-            ) {
-              invalidForPool("duplicate medium member key " + JSON.stringify(member.member))
-              validSource = false
-            }
-            continue
-          }
-          seen.add(member.member)
-          targetByKey.set(member.member, member.value)
-          mediumRungs.set(member.member, member.native)
-          medium.push(member)
+          seats.push({ base: member.member, value: member.value, native: member.native, direct: false })
         }
         continue
       }
@@ -2094,21 +2122,43 @@ function applyRouteEffortOverlays(
           validSource = false
           continue
         }
-        if (seen.has(member)) {
-          invalidForPool("duplicate medium member key " + JSON.stringify(member))
-          validSource = false
-          continue
-        }
-        seen.add(member)
-        targetByKey.set(member, concrete)
         if (concreteSpec.effort === undefined) {
           invalidForPool("medium target " + JSON.stringify(member) + " has no D1 native rung table")
           validSource = false
           continue
         }
-        mediumRungs.set(member, concreteSpec.effort.medium)
-        medium.push({ member, value: concrete, native: concreteSpec.effort.medium })
+        seats.push({ base: member, value: concrete, native: concreteSpec.effort.medium, direct: true })
       }
+    }
+    const seatGroups = new Map<string, Seat>()
+    for (const seat of seats) {
+      const groupKey = seat.base + "\0" + JSON.stringify(seat.native)
+      const prior = seatGroups.get(groupKey)
+      if (prior !== undefined) {
+        if (
+          (prior.direct && seat.direct) ||
+          JSON.stringify(targetSpec(prior.value).effort) !== JSON.stringify(targetSpec(seat.value).effort)
+        ) {
+          invalidForPool("duplicate medium member key " + JSON.stringify(seat.base))
+          validSource = false
+        }
+        continue
+      }
+      seatGroups.set(groupKey, seat)
+    }
+    const rungsByBase = new Map<string, Set<string>>()
+    for (const seat of seatGroups.values()) {
+      const rungs = rungsByBase.get(seat.base) ?? new Set<string>()
+      rungs.add(JSON.stringify(seat.native))
+      rungsByBase.set(seat.base, rungs)
+    }
+    const medium: ModelRouteExpansion.EffortOverlayMember<ConfigModelRoutes.Target>[] = []
+    for (const seat of seatGroups.values()) {
+      const key =
+        (rungsByBase.get(seat.base)?.size ?? 0) > 1 ? seat.base + "#" + rungDiscriminator(seat.native) : seat.base
+      if (!targetByKey.has(seat.base)) targetByKey.set(seat.base, seat.value)
+      targetByKey.set(key, seat.value)
+      medium.push({ member: key, value: seat.value, native: seat.native })
     }
     if (composite && validSource) compositePools.add(id)
     if (overlayRoute && composite) {
@@ -2130,14 +2180,19 @@ function applyRouteEffortOverlays(
         for (const operation of overlay?.operations ?? []) {
           if (operation.op === "add") {
             const value = modelTarget(operation.model)
-            if (keyFor(value) !== operation.member)
+            const addBase = keyFor(value)
+            if (addBase === undefined || (operation.member !== addBase && !operation.member.startsWith(addBase + "#")))
               invalidForPool("add member key must match its provider/model target")
             targetByKey.set(operation.member, value)
           }
           if (operation.op === "replace")
             operation.members.forEach((item) => {
               const value = modelTarget(item.model)
-              if (keyFor(value) !== item.member)
+              const replaceBase = keyFor(value)
+              if (
+                replaceBase === undefined ||
+                (item.member !== replaceBase && !item.member.startsWith(replaceBase + "#"))
+              )
                 invalidForPool("replace member key must match its provider/model target")
               targetByKey.set(item.member, value)
             })

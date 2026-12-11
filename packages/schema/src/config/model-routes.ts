@@ -55,16 +55,16 @@ export type EffortRungs = typeof EffortRungs.Type
 
 const EffortMemberKey = Schema.String.check(
   routeFilter("effort-member-key", (value: string) =>
-    value.trim() === value && /^[^/\s#]+\/[^\s#]+$/.test(value)
+    value.trim() === value && /^[^/\s#]+\/[^\s#]+(#[^\s#]+)?$/.test(value)
       ? undefined
-      : `invalid effort member key ${JSON.stringify(value)}: expected provider/model`,
+      : `invalid effort member key ${JSON.stringify(value)}: expected provider/model or provider/model#<native-rung>`,
   ),
 )
 
 /** Stable insertion points use member identities rather than list indexes. */
 export const EffortOverlayPosition = Schema.String.check(
   routeFilter("effort-overlay-position", (value: string) =>
-    value === "first" || value === "last" || /^(before|after):[^\s/#]+\/[^\s#]+$/.test(value)
+    value === "first" || value === "last" || /^(before|after):[^\s/#]+\/[^\s#]+(#[^\s#]+)?$/.test(value)
       ? undefined
       : `invalid effort overlay position ${JSON.stringify(value)}: expected first, last, before:<provider/model>, or after:<provider/model>`,
   ),
