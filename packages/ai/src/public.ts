@@ -5,7 +5,7 @@ export {
   ContentBlockID,
   ToolCallID,
   JsonSchema,
-  ProviderOptions,
+  NativeOptions,
   ProviderMetadata,
   GenerationOptions,
   HttpTimeout,
@@ -95,7 +95,7 @@ export type {
   RequestHttpOptions,
   RequestOptions,
   LanguageModelInput,
-  LanguageModelProviderOptions,
+  LanguageModelNativeOptions,
   LLMRequest,
   MediaPartInput,
   RequestTimeout,
@@ -171,6 +171,25 @@ export type {
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
+export { SpeechEvent, SpeechModel, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
+export type { SpeechFormat, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export {
+  TranscriptionEvent,
+  TranscriptionModel,
+  TranscriptionModelSchema,
+  TranscriptionResponse,
+  TranscriptionSegment,
+  TranscriptionTimestamps,
+  TranscriptionWord,
+} from "./transcription.js"
+export type {
+  TranscriptionJob,
+  TranscriptionModelOptions,
+  TranscriptionOptions,
+  TranscriptionRequest,
+  TranscriptionRequestInput,
+  TranscriptionStatus,
+} from "./transcription.js"
 export { Media } from "./media.js"
 export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
 export type {

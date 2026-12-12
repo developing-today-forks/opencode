@@ -21,10 +21,7 @@ pub fn option_number<S: Serializer>(value: &Option<f64>, serializer: S) -> Resul
 
 /// For an optional and nullable number: `Some(None)` is written as `null`, and `Some(Some(value))`
 /// as [`option_number`] writes it. A `None` field is skipped by its `skip_serializing_if`.
-pub fn double_option_number<S: Serializer>(
-    value: &Option<Option<f64>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+pub fn double_option_number<S: Serializer>(value: &Option<Option<f64>>, serializer: S) -> Result<S::Ok, S::Error> {
     match value {
         Some(value) => option_number(value, serializer),
         None => serializer.serialize_none(),
@@ -39,10 +36,7 @@ mod tests {
 
     #[derive(Serialize)]
     struct Field {
-        #[serde(
-            serialize_with = "double_option_number",
-            skip_serializing_if = "Option::is_none"
-        )]
+        #[serde(serialize_with = "double_option_number", skip_serializing_if = "Option::is_none")]
         value: Option<Option<f64>>,
     }
 

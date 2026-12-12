@@ -424,7 +424,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     api,
     options: {
       http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
-      providerOptions: projected.settings,
+      native: projected.settings,
     },
     compatibility: info.compatibility,
   })
@@ -529,7 +529,7 @@ function callProviderOptions(
   modelID: ID,
   optionKey: string,
 ): SharedV3ProviderOptions | undefined {
-  const options = requestProviderOptions(request.providerOptions, packageName, modelID, optionKey)
+  const options = requestProviderOptions(request.native, packageName, modelID, optionKey)
   if (packageName !== "@ai-sdk/github-copilot") return options
   const promptCacheKey = ProviderShared.promptCacheKey(request)
   if (promptCacheKey === undefined) return options
@@ -728,7 +728,7 @@ function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice 
 }
 
 function requestProviderOptions(
-  input: LLMRequest["providerOptions"],
+  input: LLMRequest["native"],
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,

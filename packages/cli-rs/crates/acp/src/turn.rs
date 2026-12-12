@@ -216,8 +216,10 @@ impl Turns {
             return Ok(());
         }
         let Ok(id) = decode_session_id(session_id) else { return Ok(()) };
-        let result =
-            self.client.session_interrupt(&SessionInterruptInput { session_id: SessionID(id), resume: None, force: None }).await;
+        let result = self
+            .client
+            .session_interrupt(&SessionInterruptInput { session_id: SessionID(id), resume: None, force: None })
+            .await;
         match result {
             Err(error) if crate::client::is_declared(&error, "SessionNotFoundError") => Ok(()),
             result => check(result).map(|_| ()),
@@ -443,7 +445,8 @@ impl Turns {
                         delivery: Some(Some(SessionInboxDelivery::Steer)),
                         ..SessionCommandInput::default()
                     })
-                    .await,
+                    .await
+                    .map(|_| ()),
             );
         }
         check(

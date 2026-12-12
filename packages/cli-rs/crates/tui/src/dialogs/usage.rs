@@ -44,7 +44,11 @@ pub fn served_by_console(provider: Option<&ProviderInfoWithModels>) -> bool {
     })
 }
 
-pub fn model_usage(info: &UsageLimitsInfo, model: &ModelInfo, provider: Option<&ProviderInfoWithModels>) -> Option<ModelUsage> {
+pub fn model_usage(
+    info: &UsageLimitsInfo,
+    model: &ModelInfo,
+    provider: Option<&ProviderInfoWithModels>,
+) -> Option<ModelUsage> {
     if crate::dialogs::model::is_free(model) {
         return None;
     }

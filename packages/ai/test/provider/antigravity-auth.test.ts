@@ -29,9 +29,10 @@ describe("Antigravity token refresh bounding (#1469)", () => {
       let refreshCalls = 0
       let observedRefreshToken: string | undefined
       const layer = handlerLayer((input) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           refreshCalls += 1
-          const body = new URLSearchParams(input.body)
+          const { call } = yield* observe([], input)
+          const body = new URLSearchParams(call.body)
           observedRefreshToken = body.get("refresh_token") ?? undefined
           return input.respond(JSON.stringify({ access_token: "fresh-token", expires_in: 3600 }), {
             headers: { "content-type": "application/json" },

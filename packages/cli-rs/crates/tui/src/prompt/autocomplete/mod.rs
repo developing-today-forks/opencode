@@ -666,7 +666,12 @@ impl State {
         let query_for_results = search.to_owned();
         if mode == Mode::Directory {
             let search = parse::directory_search(Flavor::NATIVE, &base, &directory, &home);
-            let input = FileListInput { location: request_location, path: Some(search.directory.clone()) };
+            let input = FileListInput {
+                location: request_location,
+                path: Some(search.directory.clone()),
+                limit: None,
+                offset: None,
+            };
             tui.app.spawn(async move { client.file_list(&input).await }, move |_, result| {
                 finish(result.ok().map(|output| Results {
                     items: directory_items(&base, &search, output, width),

@@ -3,6 +3,7 @@ import { SessionElicitationDock } from "@/session/requests/session-elicitation-d
 import { SessionPermissionDock } from "@/session/requests/session-permission-dock"
 import { SessionQuestionDock } from "@/session/requests/session-question-dock"
 import { SessionWebSearchDock } from "@/session/requests/session-websearch-dock"
+import { useSettings } from "@/settings/model"
 import type { SessionComposerRegionController } from "./session-composer-region-controller"
 import { ComposerMorph, Grow } from "./spring-height"
 
@@ -31,6 +32,7 @@ export function SessionComposerRegion(props: {
   subagent: JSX.Element
 }) {
   const controller = props.controller
+  const settings = useSettings()
 
   const face = createMemo(() => {
     const websearch = controller.state.websearch.request()
@@ -66,7 +68,7 @@ export function SessionComposerRegion(props: {
                 </Grow>
                 <Grow
                   when={current().question}
-                  instant={!settings.general.newQuestionUI() || !questionMotion()}
+                  instant={!settings.general.questionComposer()}
                   fade
                   card
                   class={controller.child() ? "mb-2" : undefined}

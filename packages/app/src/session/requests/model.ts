@@ -142,7 +142,7 @@ export function createSessionRequestModel() {
     return data.session.form.list("global", ref)?.find((item) => item.metadata?.kind === "mcp-elicitation")
   })
 
-  const permissionRequest = createMemo((): PermissionRequest | undefined => {
+  const permissionRequest = createMemo((shown: PermissionRequest | undefined): PermissionRequest | undefined => {
     const id = params.id
 
     const enabled = settings.permissions.autoApproves(
@@ -156,6 +156,7 @@ export function createSessionRequestModel() {
       (item) =>
         needsUser(autoApprove.state(item.id), enabled && item.metadata?.required !== true) &&
         !isPermissionReplied(replyState(item.id)),
+      shown?.id,
     )
   })
 
@@ -243,7 +244,9 @@ export function createSessionRequestModel() {
           .sync(id, { children: true })
           .then(() => {
             const rootID = owner()
+
             if (!rootID || rootID === id) return
+
             return data.session
               .sync(rootID, { children: true })
               .then(() => data.session.sync(rootID, { children: true }))
@@ -305,7 +308,7 @@ export function createSessionRequestModel() {
   const scripts = createMemo(() => (primary() ? running.scripts() : []))
 
   const cancelJob = (id: string) =>
-    serverSDK.api.experimental.job.cancel({ id }).catch((error: unknown) => {
+    serverSDK.api.experimental.job.cancel({ id }).catch((error) => {
       // The job is already gone (finished and consumed, or never existed): nothing to cancel.
       if (isJobNotFoundError(error)) return
       throw error

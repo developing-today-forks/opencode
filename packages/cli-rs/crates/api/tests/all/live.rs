@@ -125,8 +125,11 @@ async fn live_reads_decode() {
             count,
         );
         report.check("vcs.get", client.vcs_get(&VcsGetInput { location: location() }).await, |_| String::new());
-        report
-            .check("vcs.status", client.vcs_status(&VcsStatusInput { location: location(), limit: None }).await, |_| String::new());
+        report.check(
+            "vcs.status",
+            client.vcs_status(&VcsStatusInput { location: location(), limit: None }).await,
+            |_| String::new(),
+        );
         report.check(
             "vcs.branch.list",
             client.vcs_branch_list(&VcsBranchListInput { location: location(), ..Default::default() }).await,
@@ -134,7 +137,11 @@ async fn live_reads_decode() {
         );
         report.check("shell.list", client.shell_list(&ShellListInput { location: location() }).await, count);
         report.check("pty.list", client.pty_list(&PtyListInput { location: location() }).await, count);
-        report.check("file.list", client.file_list(&FileListInput { location: location(), path: None }).await, count);
+        report.check(
+            "file.list",
+            client.file_list(&FileListInput { location: location(), path: None, ..FileListInput::default() }).await,
+            count,
+        );
         if let Some(project) = projects.as_ref().and_then(|items| items.first()) {
             let input = WorktreeListInput { project_id: project.id.clone() };
             report.check("worktree.list", client.worktree_list(&input).await, count);

@@ -391,7 +391,8 @@ async fn cancel(client: &Client, form: &Value, message: Option<String>) {
         return;
     }
     if let Ok(session_id) = decode_session_id(&session_id) {
-        let _ =
-            client.session_interrupt(&SessionInterruptInput { session_id: SessionID(session_id), resume: None, force: None }).await;
+        let _ = client
+            .session_interrupt(&SessionInterruptInput { session_id: SessionID(session_id), resume: None, force: None })
+            .await;
     }
 }

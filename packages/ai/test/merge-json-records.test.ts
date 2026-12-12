@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mergeJsonRecords, mergeProviderOptions } from "../src/schema/options.js"
+import { mergeJsonRecords, mergeNativeOptions } from "../src/schema/options.js"
 
 const protoRecord = (value: unknown) => Object.fromEntries([["__proto__", value]])
 
@@ -39,8 +39,8 @@ describe("mergeJsonRecords __proto__ handling", () => {
     expect(cfg["polluted"]).toBeUndefined()
   })
 
-  test("preserves __proto__ through mergeProviderOptions", () => {
-    const merged = mergeProviderOptions({ model: "m" }, protoRecord({ polluted: "provider" }))
+  test("preserves __proto__ through mergeNativeOptions", () => {
+    const merged = mergeNativeOptions({ model: "m" }, protoRecord({ polluted: "provider" }))
     expect(Object.hasOwn(merged!, "__proto__")).toBe(true)
     expect(JSON.parse(JSON.stringify(merged))).toEqual(JSON.parse('{"model":"m","__proto__":{"polluted":"provider"}}'))
     expect(Object.getPrototypeOf(merged!)).toBe(Object.prototype)

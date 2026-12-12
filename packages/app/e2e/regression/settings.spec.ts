@@ -324,7 +324,7 @@ for (const [locale, dict] of [
       ],
       sessionStatus: { [id]: { type: "busy" }, [childID]: { type: "busy" } },
       seed: { locale },
-      pageMessages: () => ({
+      pageMessages: (): { items: SessionMessageInfo[] } => ({
         items: [
           { id: "msg_activity_user", type: "user", text: "Inspect the activity capsule", time: { created: 1 } },
           {
@@ -1349,7 +1349,7 @@ test.describe("pages open before slow data", () => {
     await expect(toggle).not.toBeChecked()
     expect(actions).toEqual(["clickhouse:disconnect"])
     const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/config")
-    await push([{ id: "evt_config_extensions", created: 1, type: "config.updated", data: {} }])
+    await push([{ id: "evt_config_extensions", created: 1, type: "config.updated", data: { sections: [] } }])
     await refreshed
     await expect(toggle).not.toBeChecked()
 

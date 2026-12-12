@@ -452,6 +452,7 @@ export const withQuotaLegDeadline = async <T>(
   providerId: string,
   work: Promise<T>,
   deadlineMs: number = QUOTA_LEG_DEADLINE_MS,
+  deadlineKind: "leg" | "total run" = "leg",
 ): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -459,7 +460,7 @@ export const withQuotaLegDeadline = async <T>(
       work,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          const err = new Error(`quota provider "${providerId}" exceeded the ${deadlineMs}ms leg deadline`)
+          const err = new Error(`quota provider "${providerId}" exceeded the ${deadlineMs}ms ${deadlineKind} deadline`)
           err.name = "QuotaLegDeadlineError"
           reject(err)
         }, deadlineMs)
@@ -480,53 +481,59 @@ export const fetchAllQuota = async (
   }: { includeDisabled?: boolean; deadlineMs?: number; totalDeadlineMs?: number } = {},
 ): Promise<{ providerId: string; results: QuotaResult[] }[]> => {
   const { providerIds, probeFailures } = await listConfiguredQuotaProvidersDetailed(ctx, { includeDisabled })
-  const out: { providerId: string; results: QuotaResult[] }[] = []
   const startedAt = Date.now()
-  for (const id of providerIds) {
-    const remainingMs = totalDeadlineMs - (Date.now() - startedAt)
-    if (remainingMs <= 0) {
-      // Total run budget exhausted (#2883): do not start another
-      // leg; this provider still gets its own leg-timeout row.
-      out.push({
-        providerId: id,
-        results: [
-          buildResult({
-            providerId: id,
-            providerName: id,
-            ok: false,
-            configured: true,
-            error: `quota provider "${id}" exceeded the ${totalDeadlineMs}ms total run deadline`,
-            failureClass: "leg-timeout",
-          }),
-        ],
-      })
-      continue
-    }
-    try {
-      out.push({
-        providerId: id,
-        results: await withQuotaLegDeadline(
-          id,
-          fetchQuotaForProviderInstances(ctx, id),
-          Math.min(deadlineMs ?? QUOTA_LEG_DEADLINE_MS, remainingMs),
-        ),
-      })
-    } catch (err) {
-      out.push({
-        providerId: id,
-        results: [
-          buildResult({
-            providerId: id,
-            providerName: id,
-            ok: false,
-            configured: true,
-            error: err instanceof Error ? err.message : String(err),
-            failureClass: err instanceof Error && err.name === "QuotaLegDeadlineError" ? "leg-timeout" : "leg-error",
-          }),
-        ],
-      })
-    }
-  }
+  // A stalled provider must not consume the whole budget before other
+  // configured providers get a chance to return their independent result.
+  const out = await Promise.all(
+    providerIds.map(async (id) => {
+      const remainingMs = totalDeadlineMs - (Date.now() - startedAt)
+      if (remainingMs <= 0) {
+        // Total run budget exhausted (#2883): do not start another
+        // leg; this provider still gets its own leg-timeout row.
+        return {
+          providerId: id,
+          results: [
+            buildResult({
+              providerId: id,
+              providerName: id,
+              ok: false,
+              configured: true,
+              error: `quota provider "${id}" exceeded the ${totalDeadlineMs}ms total run deadline`,
+              failureClass: "leg-timeout",
+            }),
+          ],
+        }
+      }
+      const legDeadlineMs = Math.min(deadlineMs ?? QUOTA_LEG_DEADLINE_MS, remainingMs)
+      const deadlineKind = remainingMs < (deadlineMs ?? QUOTA_LEG_DEADLINE_MS) ? "total run" : "leg"
+      try {
+        return {
+          providerId: id,
+          results: await withQuotaLegDeadline(
+            id,
+            fetchQuotaForProviderInstances(ctx, id),
+            legDeadlineMs,
+            deadlineKind,
+          ),
+        }
+      } catch (err) {
+        return {
+          providerId: id,
+          results: [
+            buildResult({
+              providerId: id,
+              providerName: id,
+              ok: false,
+              configured: true,
+              error: err instanceof Error ? err.message : String(err),
+              failureClass:
+                err instanceof Error && err.name === "QuotaLegDeadlineError" ? "leg-timeout" : "leg-error",
+            }),
+          ],
+        }
+      }
+    }),
+  )
   for (const failure of probeFailures) {
     out.push({ providerId: failure.providerId, results: [quotaProbeFailureResult(failure)] })
   }

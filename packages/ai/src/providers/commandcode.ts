@@ -28,7 +28,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { CommandCode } from "../protocols/commandcode.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { CommandCodeAuth, type CredentialSources } from "./commandcode-auth.js"
 
 export const id = ProviderID.make("_commandcode")
@@ -107,12 +107,12 @@ const resolveBaseURL = (baseURL: string | undefined): string => {
 }
 
 const configuredApi = (input: Config) => {
-  const { baseURL, auth, apiKey, sources, cliVersion, ...rest } = input
+  const { baseURL, auth, apiKey, sources, cliVersion, native, providerOptions, ...rest } = input
   return CommandCode.api.with<ProviderOptionsInput>({
     baseURL: resolveBaseURL(baseURL),
     auth: CommandCodeAuth.commandCodeAuth({ auth, apiKey, sources, cliVersion }),
     metadataKey: id,
-    options: rest,
+    options: { ...rest, native: mergeNativeOptions(providerOptions, native) },
   })
 }
 

@@ -102,7 +102,7 @@ import {
   type LLMRequest,
   type MediaPart,
   type ProviderMetadata,
-  type ProviderOptions,
+  type NativeOptions,
   type ToolDefinition,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
@@ -115,7 +115,7 @@ export const PATH = "/alpha/generate"
 /** The CLI's own default output cap when a turn sets none (bundle: hC = 64e3). */
 export const DEFAULT_MAX_TOKENS = 64_000
 
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 export type ProviderOptionsInput = OptionsInput
 
 const Options = Schema.Struct({
@@ -325,7 +325,7 @@ export const buildServerConfig = (): typeof ServerConfig.Type => {
 const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLMRequest) {
   const flattened = ProviderShared.flattenToolRequest(request)
   const lowered = flattened.request
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
 
   // Fail closed on a forced tool choice: the wire has no tool_choice
   // field, so honoring one is impossible and downgrading it to auto

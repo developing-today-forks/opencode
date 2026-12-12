@@ -208,6 +208,7 @@ impl Goals {
         }
         let input = SessionCommandInput {
             session_id: SessionID(session.to_owned()),
+            id: None,
             name: "goal".to_owned(),
             text: text.to_owned(),
             ..SessionCommandInput::default()

@@ -78,7 +78,7 @@ it.effect("the request body matches the CLI bundle's createModelClient envelope"
         messages: [Message.user("weather in Oslo?")],
         tools,
         temperature: 0.4,
-        providerOptions: { reasoning_effort: "high" },
+        native: { reasoning_effort: "high" },
       }),
     )
     const body = compiled.body as Record<string, never>
@@ -140,7 +140,7 @@ it.effect("a serverConfig provider option replaces the built server config whole
       gitStatus: "Working tree clean",
       recentCommits: ["abc1234 fixture"],
     }
-    const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", providerOptions: { serverConfig } }))
+    const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", native: { serverConfig } }))
     expect((compiled.body as Record<string, never>).config).toEqual(serverConfig)
   }),
 )
@@ -252,7 +252,7 @@ it.effect("a valid UUID threadId is forwarded and an absent threadId stays absen
   Effect.gen(function* () {
     const uuid = "123e4567-e89b-42d3-a456-426614174000"
     const compiled = yield* compileRequest(
-      ai.request({ model, prompt: "hi", providerOptions: { threadId: uuid } }),
+      ai.request({ model, prompt: "hi", native: { threadId: uuid } }),
     )
     expect((compiled.body as Record<string, never>).threadId).toBe(uuid)
     const absent = yield* compileRequest(ai.request({ model, prompt: "hi" }))
@@ -263,7 +263,7 @@ it.effect("a valid UUID threadId is forwarded and an absent threadId stays absen
 it.effect("a non-UUID threadId is rejected locally instead of silently dropped", () =>
   Effect.gen(function* () {
     const result = yield* compileRequest(
-      ai.request({ model, prompt: "hi", providerOptions: { threadId: "not-a-uuid" } }),
+      ai.request({ model, prompt: "hi", native: { threadId: "not-a-uuid" } }),
     ).pipe(Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("threadId")
@@ -273,11 +273,11 @@ it.effect("a non-UUID threadId is rejected locally instead of silently dropped",
 it.effect("valid permissionMode values are forwarded and invalid ones are rejected locally", () =>
   Effect.gen(function* () {
     for (const permissionMode of ["standard", "auto-accept", "plan"] as const) {
-      const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", providerOptions: { permissionMode } }))
+      const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", native: { permissionMode } }))
       expect((compiled.body as Record<string, never>).permissionMode).toBe(permissionMode)
     }
     const result = yield* compileRequest(
-      ai.request({ model, prompt: "hi", providerOptions: { permissionMode: "yolo" } }),
+      ai.request({ model, prompt: "hi", native: { permissionMode: "yolo" } }),
     ).pipe(Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("permissionMode")

@@ -1,11 +1,17 @@
 import { Effect } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { EmbeddingModel, EmbeddingResponse, type EmbeddingOptions, type EmbeddingRequest } from "../embedding.js"
+import {
+  EmbeddingModel,
+  type EmbeddingModelRoute,
+  EmbeddingResponse,
+  type EmbeddingOptions,
+  type EmbeddingRequest,
+} from "../embedding.js"
 import {
   mergeTransport,
   ProviderID,
   type AIError,
-  type ProviderOptions,
+  type NativeOptions,
   type TransportOptions,
   type Usage,
 } from "../schema/index.js"
@@ -55,7 +61,7 @@ export interface Route extends TransportOptions {
   readonly maxValues?: number
   readonly model: <Options extends EmbeddingOptions = EmbeddingOptions>(input: {
     readonly id: string
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => EmbeddingModel<Options>
 }
 
@@ -80,17 +86,19 @@ export const make = (input: MakeInput): Route => {
   }
   return {
     ...route,
-    model: <Options extends EmbeddingOptions>(model: {
-      readonly id: string
-      readonly providerOptions?: ProviderOptions
-    }) =>
-      EmbeddingModel.make<Options>({
+    model: <Options extends EmbeddingOptions>(model: { readonly id: string; readonly native?: NativeOptions }) => {
+      const modelRoute: EmbeddingModelRoute<Options> = {
+        id: route.id,
+        generate: split(route.maxValues, transport(route).generate),
+      }
+      return EmbeddingModel.make<Options>({
         id: model.id,
         provider,
         transport: mergeTransport(route),
-        providerOptions: model.providerOptions,
-        route: { id: route.id, generate: split(route.maxValues, transport(route).generate) },
-      }),
+        native: model.native,
+        route: modelRoute,
+      })
+    },
   }
 }
 
@@ -131,7 +139,7 @@ const split =
     )
   }
 
-type Generate = EmbeddingModel["route"]["generate"]
+type Generate = EmbeddingModelRoute["generate"]
 
 // The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the one media routes use.
 const transport = (route: Omit<Route, "model">) =>

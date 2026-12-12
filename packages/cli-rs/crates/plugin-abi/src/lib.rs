@@ -62,8 +62,8 @@ pub use serde;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use types::{
-    IntegrationInfo, McpServer, ModelInfo, ModelRef, ProviderInfoWithModels, SessionInfo, SessionMessageInfo, UsageLimitsInfo,
-    V2Event, VcsInfo,
+    IntegrationInfo, McpServer, ModelInfo, ModelRef, ProviderInfoWithModels, SessionInfo, SessionMessageInfo,
+    UsageLimitsInfo, V2Event, VcsInfo,
 };
 
 /// The major version: changes only with a deliberate breaking change, and a major the host does not serve refuses the

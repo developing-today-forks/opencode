@@ -21,13 +21,13 @@ import { MuseDirectAuth, type CredentialSources } from "./muse-direct-auth.js"
 import { Api } from "../api.js"
 import type { RequestOptions } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
-import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
-import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
+import type { OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export const id = ProviderID.make("_muse")
 const baseURL = "https://api.meta.ai/v1"
 
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput
+export type ProviderOptionsInput = OpenResponsesNativeOptionsInput
 
 export type LanguageModelOptions = Omit<RequestOptions, "providerOptions"> & {
   readonly baseURL?: string
@@ -84,18 +84,18 @@ const responsesApi = Api.http({
 }).with<ProviderOptionsInput>({
   baseURL,
   metadataKey: "_muse",
-  options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+  options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
 })
 
 export const routes = [responsesApi]
 export const route = responsesApi
 
 export const configure = (input: LanguageModelOptions = {}) => {
-  const { apiKey, auth, sources, baseURL: endpoint, ...defaults } = input
+  const { apiKey, auth, sources, baseURL: endpoint, native, providerOptions, ...defaults } = input
   const configuredResponses = responsesApi.with<ProviderOptionsInput>({
     baseURL: endpoint ?? baseURL,
     auth: MuseDirectAuth.museDirectAuth({ auth, apiKey, sources }),
-    options: defaults,
+    options: { ...defaults, native: mergeNativeOptions(providerOptions, native) },
   })
   const responses = (modelID: string | ModelID) =>
     LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredResponses })

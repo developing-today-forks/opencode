@@ -205,7 +205,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     match (mode, command) {
         (Mode::Shell, _) => {
             let client = tui.data.client().clone();
-            let input = SessionShellInput { session_id: target.clone(), id: None, command: text };
+            let input = SessionShellInput { session_id: target.clone(), id: None, command: text, delivery: None };
             let interrupted = tui.prompt.interrupted(&target);
             tui.app.spawn(
                 async move {
@@ -227,6 +227,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         (Mode::Normal, Some((name, arguments))) => {
             let input = SessionCommandInput {
                 session_id: target.clone(),
+                id: None,
                 name,
                 text: arguments,
                 files,
@@ -241,7 +242,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
                     }
                     let client = commit.client.clone();
                     commit.run().await?;
-                    client.session_command(&input).await.map_err(Error::new)
+                    client.session_command(&input).await.map(|_| ()).map_err(Error::new)
                 },
                 move |_, result| failure.check("Failed to run command", result),
             );

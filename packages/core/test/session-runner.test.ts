@@ -2769,7 +2769,7 @@ describe("SessionRunnerLLM", () => {
       "presencePenalty",
       "seed",
       "stop",
-      "providerOptions",
+      "native",
       "http",
       "toolChoice",
       "cache",
@@ -3408,7 +3408,7 @@ describe("SessionRunnerLLM", () => {
       sessionID,
       model: { ...model, variant: Model.VariantID.make("low") },
     })
-    s.currentModel = LanguageModel.update(s.currentModel, { options: { providerOptions: { effort: "low" } } })
+    s.currentModel = LanguageModel.update(s.currentModel, { options: { native: { effort: "low" } } })
     yield* s.llm.push(TestLLM.text("Later answer", "text-effort-low"))
     yield* s.runPrompt("Second")
 
@@ -3985,7 +3985,7 @@ describe("SessionRunnerLLM", () => {
           "presencePenalty",
           "seed",
           "stop",
-          "providerOptions",
+          "native",
           "toolChoice",
           "cache",
           "affinity",
@@ -4672,7 +4672,7 @@ describe("SessionRunnerLLM", () => {
       api: OpenAIResponses.api.with({
         baseURL: "https://api.openai.com/v1",
         metadataKey: "openai",
-        options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
       }),
     })
     modelLimits.set("native", { context: 11_000, output: 1_000 })
@@ -4732,7 +4732,7 @@ describe("SessionRunnerLLM", () => {
       api: OpenAIResponses.api.with({
         baseURL: "https://api.openai.com/v1",
         metadataKey: "openai",
-        options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+        options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
       }),
     })
     modelLimits.set("native", { context: 11_000, output: 1_000 })

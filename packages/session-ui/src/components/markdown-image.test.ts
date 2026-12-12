@@ -15,6 +15,9 @@ test.each([
   ["foo.ts:0", "foo.ts"],
   ["foo.ts:0:5", "foo.ts"],
   ["src\\Makefile:10", "src/Makefile#L10"],
+  ["lnx:/home/me/out/video.mp4", "lnx:/home/me/out/video.mp4"],
+  ["lnx:/home/me/src/app.ts:42", "lnx:/home/me/src/app.ts#L42"],
+  ["win:C:\\Users\\me\\a%20b.png", "win:C:/Users/me/a b.png"],
 ])("recognizes local link %s", (href, path) => {
   expect(localLinkPath(href)).toBe(path)
 })
@@ -39,6 +42,8 @@ test.each([
   ["./images/chart%20one.svg", "./images/chart one.svg"],
   ["chart.png", "chart.png"],
   ["./chart%25.png", "./chart%.png"],
+  ["gpu:~/charts/chart%20one.png", "gpu:~/charts/chart one.png"],
+  ["win:C:%5Ccharts%5Cchart.png", "win:C:/charts/chart.png"],
 ])("recognizes local image %s", (source, path) => {
   expect(localImagePath(source)).toBe(path)
 })
@@ -53,6 +58,9 @@ test.each([
   "blob:https://example.com/image",
   "javascript:alert(1)",
   "custom:image.png",
+  "gpu:chart.png",
+  "local:/tmp/chart.png",
+  "win:\\\\server\\share\\chart.png",
   "C:chart.png",
   "chart%00.png",
   "chart%ZZ.png",
