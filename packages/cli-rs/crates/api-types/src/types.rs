@@ -8004,6 +8004,8 @@ pub struct CredentialSessionCookie {
     pub cookie: String,
     #[serde(rename = "workspaceID")]
     pub workspace_id: String,
+    #[serde(rename = "quotaOnly", default, skip_serializing_if = "Option::is_none")]
+    pub quota_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
 }
@@ -8149,6 +8151,8 @@ pub struct ExperimentalCredentialProviderQuotaOutputUsage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalCredentialProviderQuotaOutput {
+    #[serde(rename = "credentialId")]
+    pub credential_id: CredentialID,
     #[serde(rename = "providerId")]
     pub provider_id: String,
     #[serde(rename = "providerName")]
@@ -12205,6 +12209,7 @@ string_type!(BlobListCursor, "`Blob.ListCursor`");
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalBlobListInput {
     pub session_id: Option<SessionID>,
+    pub mime: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<BlobListCursor>,
 }
@@ -13119,6 +13124,44 @@ pub struct MachineUpdateResult {
 
 /// Output of `Client::experimental_machine_update`.
 pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
+
+/// Input of `Client::experimental_machine_file_ticket`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileTicketInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MachineFileTicket {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_file_ticket`.
+pub type ExperimentalMachineFileTicketOutput = MachineFileTicket;
+
+/// Input of `Client::experimental_machine_file_read`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileReadInput {
+    pub path: String,
+    pub ticket: Option<String>,
+}
+
+/// Input of `Client::experimental_machine_file_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileListInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineFileEntry {
+    pub path: String,
+    pub r#type: FileSystemEntryType,
+}
+
+/// Output of `Client::experimental_machine_file_list`.
+pub type ExperimentalMachineFileListOutput = Vec<MachineFileEntry>;
 
 /// Input of `Client::experimental_route_attribution`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -15750,6 +15793,108 @@ pub struct ConfigEntryDocumentInfoAliases {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueNoul {
+    pub r#type: tag::Noul,
+    pub noul: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueChoice {
+    pub r#type: tag::Choice,
+    pub choice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueScore {
+    pub r#type: tag::Score,
+    pub score: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValue {
+    Noul(ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueNoul),
+    Choice(ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueChoice),
+    Score(ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValueScore),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValue {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("noul") => raw.variant().map(Self::Noul),
+            Some("choice") => raw.variant().map(Self::Choice),
+            Some("score") => raw.variant().map(Self::Score),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValue {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Noul(value) => value.r#type.as_str(),
+            Self::Choice(value) => value.r#type.as_str(),
+            Self::Score(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionCloudflare {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neurons_per_utc_day: Option<i64>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub paid_neuron_cap: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionLean {
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecisionFallbackPools {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medium: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalDecision {
+    pub default: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_answers: Option<IndexMap<String, ConfigEntryDocumentInfoExperimentalDecisionDefaultAnswersValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare: Option<ConfigEntryDocumentInfoExperimentalDecisionCloudflare>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lean: Option<ConfigEntryDocumentInfoExperimentalDecisionLean>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_pools: Option<ConfigEntryDocumentInfoExperimentalDecisionFallbackPools>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tries: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_repairs_per_answer: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoExperimentalVideoGenerateObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ConfigEntryDocumentInfoModel>,
@@ -15788,6 +15933,51 @@ pub struct ConfigEntryDocumentInfoExperimentalModelRouteDemotion {
     pub threshold: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortRungsLowObject {
+    pub omitted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigModelRouteEffortRungsLow {
+    String(String),
+    Bool(bool),
+    Object(ConfigModelRouteEffortRungsLowObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigModelRouteEffortRungsLow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigModelRouteEffortRungsLow {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if raw.field("omitted").as_bool() == Some(true) {
+            if let Ok(member) = raw.decode() {
+                return Ok(Self::Object(member));
+            }
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortRungs {
+    pub low: ConfigModelRouteEffortRungsLow,
+    pub medium: ConfigModelRouteEffortRungsLow,
+    pub high: ConfigModelRouteEffortRungsLow,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15839,6 +16029,8 @@ pub struct ConfigModelRouteTargetObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variants: Option<IndexMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ConfigModelRouteEffortRungs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<ConfigModelRouteTargetObjectLimit>,
@@ -15878,6 +16070,223 @@ impl ConfigModelRouteTarget {
         }
         raw.unknown().map(Self::Unknown)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortOverlayOperationSet {
+    pub op: tag::Set,
+    pub member: String,
+    pub native: ConfigModelRouteEffortRungsLow,
+    pub priority: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortOverlayOperationAdd {
+    pub op: tag::Add,
+    pub member: String,
+    pub model: ConfigEntryDocumentInfoModel,
+    pub native: ConfigModelRouteEffortRungsLow,
+    pub position: String,
+    pub priority: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortOverlayOperationRemove {
+    pub op: tag::Remove,
+    pub member: String,
+    pub priority: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortOverlayOperationReplaceMembersItem {
+    pub member: String,
+    pub model: ConfigEntryDocumentInfoModel,
+    pub native: ConfigModelRouteEffortRungsLow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortOverlayOperationReplace {
+    pub op: tag::Replace,
+    pub members: Vec<ConfigModelRouteEffortOverlayOperationReplaceMembersItem>,
+    pub priority: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortOverlayOperationReplaceEffort {
+    pub op: tag::ReplaceEffort,
+    pub member: String,
+    pub native: ConfigModelRouteEffortRungsLow,
+    pub priority: i64,
+    pub source: String,
+}
+
+/// `Config.ModelRoute.EffortOverlayOperation`, tagged by `op`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigModelRouteEffortOverlayOperation {
+    Set(ConfigModelRouteEffortOverlayOperationSet),
+    Add(ConfigModelRouteEffortOverlayOperationAdd),
+    Remove(ConfigModelRouteEffortOverlayOperationRemove),
+    Replace(ConfigModelRouteEffortOverlayOperationReplace),
+    ReplaceEffort(ConfigModelRouteEffortOverlayOperationReplaceEffort),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigModelRouteEffortOverlayOperation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigModelRouteEffortOverlayOperation {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("op").as_str() {
+            Some("set") => raw.variant().map(Self::Set),
+            Some("add") => raw.variant().map(Self::Add),
+            Some("remove") => raw.variant().map(Self::Remove),
+            Some("replace") => raw.variant().map(Self::Replace),
+            Some("replace-effort") => raw.variant().map(Self::ReplaceEffort),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl ConfigModelRouteEffortOverlayOperation {
+    /// The `op` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Set(value) => value.op.as_str(),
+            Self::Add(value) => value.op.as_str(),
+            Self::Remove(value) => value.op.as_str(),
+            Self::Replace(value) => value.op.as_str(),
+            Self::ReplaceEffort(value) => value.op.as_str(),
+            Self::Unknown(value) => value.get("op").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `member` field, of the members that have it.
+    pub fn member(&self) -> Option<&str> {
+        match self {
+            Self::Set(value) => Some(value.member.as_str()),
+            Self::Add(value) => Some(value.member.as_str()),
+            Self::Remove(value) => Some(value.member.as_str()),
+            Self::ReplaceEffort(value) => Some(value.member.as_str()),
+            Self::Replace(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `native` field, of the members that have it.
+    pub fn native(&self) -> Option<&ConfigModelRouteEffortRungsLow> {
+        match self {
+            Self::Set(value) => Some(&value.native),
+            Self::Add(value) => Some(&value.native),
+            Self::ReplaceEffort(value) => Some(&value.native),
+            Self::Remove(_) | Self::Replace(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `priority` field, also of an unknown member.
+    pub fn priority(&self) -> i64 {
+        match self {
+            Self::Set(value) => value.priority,
+            Self::Add(value) => value.priority,
+            Self::Remove(value) => value.priority,
+            Self::Replace(value) => value.priority,
+            Self::ReplaceEffort(value) => value.priority,
+            Self::Unknown(value) => value.get("priority").and_then(serde_json::Value::as_i64).unwrap_or_default(),
+        }
+    }
+
+    /// The `source` field, also of an unknown member.
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Set(value) => value.source.as_str(),
+            Self::Add(value) => value.source.as_str(),
+            Self::Remove(value) => value.source.as_str(),
+            Self::Replace(value) => value.source.as_str(),
+            Self::ReplaceEffort(value) => value.source.as_str(),
+            Self::Unknown(value) => value.get("source").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+literal_enum! {
+ConfigModelRouteEffortTierOverlayReferencesItemSourceTier {
+    Low => "low",
+    Medium => "medium",
+    High => "high",
+}
+}
+
+literal_enum! {
+ConfigModelRouteEffortTierOverlayReferencesItemSupportedAxesItem {
+    Quality => "quality",
+    Cost => "cost",
+    Speed => "speed",
+}
+}
+
+literal_enum! {
+ConfigModelRouteEffortTierOverlayReferencesItemQualityBandStatus {
+    Proposed => "proposed",
+    Measured => "measured",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortTierOverlayReferencesItemQualityBand {
+    pub status: ConfigModelRouteEffortTierOverlayReferencesItemQualityBandStatus,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigModelRouteEffortTierOverlayReferencesItem {
+    #[serde(rename = "sourcePool")]
+    pub source_pool: String,
+    #[serde(rename = "sourceTier")]
+    pub source_tier: ConfigModelRouteEffortTierOverlayReferencesItemSourceTier,
+    pub position: String,
+    pub priority: i64,
+    pub source: String,
+    pub provenance: String,
+    #[serde(rename = "evidenceDate")]
+    pub evidence_date: String,
+    #[serde(rename = "supportedAxes")]
+    pub supported_axes: Vec<ConfigModelRouteEffortTierOverlayReferencesItemSupportedAxesItem>,
+    #[serde(rename = "qualityBand")]
+    pub quality_band: ConfigModelRouteEffortTierOverlayReferencesItemQualityBand,
+    #[serde(rename = "sourceMeasurements", default, skip_serializing_if = "Option::is_none")]
+    pub source_measurements: Option<IndexMap<String, f64>>,
+    #[serde(rename = "sampleCount", default, skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortTierOverlay {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operations: Option<Vec<ConfigModelRouteEffortOverlayOperation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<Vec<ConfigModelRouteEffortTierOverlayReferencesItem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortOverlayTiers {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<ConfigModelRouteEffortTierOverlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<ConfigModelRouteEffortTierOverlay>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigModelRouteEffortOverlay {
+    pub default: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<ConfigModelRouteEffortOverlayTiers>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -16162,6 +16571,8 @@ pub struct ConfigModelRoutesValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#match: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ConfigModelRouteEffortOverlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub levels: Option<Vec<String>>,
     #[serde(rename = "variantRules", default, skip_serializing_if = "Option::is_none")]
     pub variant_rules: Option<Vec<ConfigModelRoutesValueVariantRulesItem>>,
@@ -16422,6 +16833,8 @@ pub struct ConfigEntryDocumentInfoExperimentalRoutes {
 pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aliases: Option<ConfigEntryDocumentInfoAliases>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<ConfigEntryDocumentInfoExperimentalDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portable_shell_scanner: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -17531,37 +17944,39 @@ impl SessionCompactionDeltaView<'_> {
 /// Union members' tags. Each serializes as its literal and decodes from any string, since the union has picked the member.
 pub mod tag {
     tags! {
-        Active = "active", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated", Answered = "answered",
-        ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio", Before = "before",
-        Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled", Choice = "choice",
-        Code = "code", Codemode = "codemode", Command = "command", CommandUpdated = "command.updated",
-        Compaction = "compaction", Complete = "complete", Completed = "completed", ConfigUpdated = "config.updated",
-        Connected = "connected", Credential = "credential", CredentialSwitched = "credential.switched",
-        CredentialUpdated = "credential.updated", Cron = "cron", Delta = "delta", Detail = "detail",
-        Directory = "directory", Disabled = "disabled", Document = "document", Env = "env", Error = "error",
-        Event = "event", Every = "every", ExperimentalJobUpdated = "experimental.job.updated",
-        ExperimentalMcpEvent = "experimental.mcp.event", ExperimentalPushUpdated = "experimental.push.updated",
-        ExperimentalSpaceDeleted = "experimental.space.deleted", ExperimentalSpaceResync = "experimental.space.resync",
-        ExperimentalSpaceUpdated = "experimental.space.updated", Expired = "expired", External = "external",
-        Failed = "failed", File = "file", FilesystemChanged = "filesystem.changed",
-        FilesystemWatcherDegraded = "filesystem.watcher-degraded", FormCancelled = "form.cancelled",
-        FormCreated = "form.created", FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image",
-        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
-        InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
-        Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
-        LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
+        Active = "active", Add = "add", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated",
+        Answered = "answered", ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at",
+        Audio = "audio", Before = "before", Boolean = "boolean", Builtin = "builtin", Busy = "busy",
+        Cancelled = "cancelled", Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
+        CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
+        ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
+        CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",
+        Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
+        Env = "env", Error = "error", Event = "event", Every = "every",
+        ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
+        ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
+        ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
+        Expired = "expired", External = "external", Failed = "failed", File = "file",
+        FilesystemChanged = "filesystem.changed", FilesystemWatcherDegraded = "filesystem.watcher-degraded",
+        FormCancelled = "form.cancelled", FormCreated = "form.created", FormReplied = "form.replied", Git = "git",
+        Idle = "idle", Image = "image", Incompatible = "incompatible", Inline = "inline",
+        InstallationUpdateAvailable = "installation.update-available", InstallationUpdated = "installation.updated",
+        Integer = "integer", IntegrationUpdated = "integration.updated", Iroh = "iroh", Json = "json", Key = "key",
+        Local = "local", LocationShutdown = "location.shutdown", LocationSwitched = "location-switched",
+        LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", MessagingMessageCreated = "messaging.message.created",
         ModelSwitched = "model-switched", ModelUpdated = "model.updated", ModelsDevRefreshed = "models-dev.refreshed",
         Move = "move", Multiselect = "multiselect", Native = "native", NeedsAuth = "needs_auth", None = "none",
-        Number = "number", Oauth = "oauth", Offline = "offline", Online = "online", Package = "package",
+        Noul = "noul", Number = "number", Oauth = "oauth", Offline = "offline", Online = "online", Package = "package",
         Pending = "pending", PermissionAsked = "permission.asked", PermissionReplied = "permission.replied",
         PersistentPtyAdded = "persistent-pty.added", PersistentPtyRemoved = "persistent-pty.removed",
         PersistentPtyUpdated = "persistent-pty.updated", PluginUpdated = "plugin.updated", Predicate = "predicate",
         ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
         ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", PtyCreated = "pty.created",
         PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
-        ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
-        Score = "score", Sdk = "sdk", ServerConnected = "server.connected", ServerResync = "server.resync",
+        ReferenceUpdated = "reference.updated", Remote = "remote", Remove = "remove", Replace = "replace",
+        ReplaceEffort = "replace-effort", Retry = "retry", Running = "running", Score = "score", Sdk = "sdk",
+        ServerConnected = "server.connected", ServerResync = "server.resync",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
         SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
         SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",
@@ -17593,7 +18008,7 @@ pub mod tag {
         SessionToolInputEnded = "session.tool.input.ended", SessionToolInputStarted = "session.tool.input.started",
         SessionToolProgress = "session.tool.progress", SessionToolSuccess = "session.tool.success",
         SessionUnarchived = "session.unarchived", SessionUsageRecorded = "session.usage.recorded",
-        SessionUsageUpdated = "session.usage.updated", SessionViewed = "session.viewed", Shell = "shell",
+        SessionUsageUpdated = "session.usage.updated", SessionViewed = "session.viewed", Set = "set", Shell = "shell",
         ShellCreated = "shell.created", ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill",
         SkillUpdated = "skill.updated", Snapshot = "snapshot", Streaming = "streaming", String = "string",
         Subagent = "subagent", Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text",

@@ -127,7 +127,7 @@ function decodeRequestPath(url: string) {
   })
 }
 
-function serveFile(
+export function serveFile(
   request: HttpServerRequest.HttpServerRequest,
   file: FileSystem.File,
   content: ReturnType<typeof ContentHeaders.download>,

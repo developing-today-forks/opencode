@@ -50,13 +50,13 @@ const audioFormat = (request: Request) => {
   const format =
     request.format === undefined || !Object.hasOwn(FORMATS, request.format) ? undefined : FORMATS[request.format]
   return {
-    encoding: request.providerOptions?.encoding ?? format?.encoding,
-    container: request.providerOptions?.container ?? format?.container,
+    encoding: request.native?.encoding ?? format?.encoding,
+    container: request.native?.container ?? format?.container,
   }
 }
 
 const queryParameters = (request: Request) => {
-  const { encoding: _encoding, container: _container, sampleRate, bitRate, ...native } = request.providerOptions ?? {}
+  const { encoding: _encoding, container: _container, sampleRate, bitRate, ...native } = request.native ?? {}
   return MediaInput.query(route.id, {
     ...native,
     model: request.model.id,
@@ -74,11 +74,11 @@ const fromRequest = Effect.fn("DeepgramSpeech.fromRequest")(function* (request: 
   if (
     request.format !== undefined &&
     !Object.hasOwn(FORMATS, request.format) &&
-    request.providerOptions?.encoding === undefined
+    request.native?.encoding === undefined
   )
     return yield* route.unsupported(
       "media.format",
-      `${route.name} has no encoding for format "${request.format}"; pass providerOptions.encoding`,
+      `${route.name} has no encoding for format "${request.format}"; pass native.encoding`,
     )
   return MediaProtocol.json(
     mergeJsonRecords({ text: request.text }, request.http?.body) ?? {},
@@ -112,7 +112,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
     ...(container === "none" && headerless !== undefined
       ? SpeechStream.pcm(
           headerless.encoding,
-          SpeechStream.sampleRate(mediaType) ?? context.request.providerOptions?.sampleRate ?? headerless.sampleRate,
+          SpeechStream.sampleRate(mediaType) ?? context.request.native?.sampleRate ?? headerless.sampleRate,
           mediaType,
         )
       : // Deepgram's default encoding is MP3; WAV is a container around any encoding.

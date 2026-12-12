@@ -764,7 +764,7 @@ export const Plugin = {
           onNone: () => Effect.fail(new Tool.Error({ message: "The durable shell call has no shell ID." })),
           onSome: (data) => wait(data, context),
         }),
-      cancel: (data) =>
+      cancel: (data, _context) =>
         Option.match(decodeData(data), {
           onNone: () => Effect.void,
           onSome: cancel,
