@@ -12,6 +12,7 @@ import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
+import { readBoundedResponseText } from "../../tool/http-body.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -53,6 +54,7 @@ const Tokens = Schema.Struct({
   scope: Schema.optional(Schema.String),
 })
 const decodeTokens = Schema.decodeUnknownOption(Schema.fromJsonString(Tokens))
+export const googleAIPlanErrorMaxResponseBytes = 64 * 1024
 const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -177,7 +179,29 @@ export const GoogleAIPlanPlugin = define({
       Effect.fn(function* (event) {
         const status = event.response.status
         if (status !== 400 && status !== 402 && status !== 403 && status !== 429) return
-        const text = yield* Effect.promise(() => event.response.clone().text())
+        // Bounded inspection (#3113): never buffer an unbounded error body. An oversized body
+        // cannot be classified, so replace it with a status-only fallback (preserving
+        // Retry-After) instead of leaving the huge body for downstream buffering.
+        const text = yield* Effect.tryPromise({
+          try: () =>
+            readBoundedResponseText(
+              event.response.clone(),
+              googleAIPlanErrorMaxResponseBytes,
+              () => new Error(`Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`),
+            ),
+          catch: (error) => error,
+        }).pipe(Effect.orElseSucceed(() => undefined))
+        if (text === undefined) {
+          const headers = new Headers()
+          const retryAfterHeader = event.response.headers.get("retry-after")
+          if (retryAfterHeader) headers.set("retry-after", retryAfterHeader)
+          yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
+          event.response = Response.json(
+            { error: { message: `Google request failed (${status}).` } },
+            { status, headers },
+          )
+          return
+        }
         const error = Option.getOrUndefined(decodeError(text))?.error
         if (!error) return
         const message = typeof error === "string" ? error : (error.message ?? "")
