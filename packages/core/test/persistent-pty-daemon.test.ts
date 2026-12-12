@@ -230,7 +230,7 @@ it.effect("bounds a genuinely stalled one-shot daemon response", () =>
     expect(beforeDeadline).toBe("still-waiting")
     yield* TestClock.adjust(Duration.seconds(2))
     const error = yield* Fiber.join(listing).pipe(Effect.flip)
-    expect(error).toMatchObject({ kind: "response", message: "opencode-pty request timed out" })
+    expect(error).toMatchObject({ kind: "response", message: "opencode-pty list request timed out" })
   }),
 )
 

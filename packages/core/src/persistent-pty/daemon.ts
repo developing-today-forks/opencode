@@ -528,6 +528,7 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
     catch: (cause) => failure("protocol", cause),
   })
   let dispatched = false
+  const operation = "op" in request && typeof request.op === "string" ? ` ${request.op}` : ""
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise({
       try: (signal) =>
@@ -579,7 +580,7 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
         Effect.fail(
           new DaemonError({
             kind: dispatched ? "response" : "connect",
-            message: "opencode-pty request timed out",
+            message: `opencode-pty${operation} request timed out`,
           }),
         ),
     }),
