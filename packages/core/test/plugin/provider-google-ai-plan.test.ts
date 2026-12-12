@@ -412,8 +412,11 @@ it.effect("bounds error-body inspection with a status-only fallback on oversized
     const streamed = yield* respond(
       new Response(
         new ReadableStream({
-          pull(controller) {
-            if (sent > googleAIPlanErrorMaxResponseBytes) return controller.close()
+          pull(controller: ReadableStreamDefaultController<Uint8Array>) {
+            if (sent > googleAIPlanErrorMaxResponseBytes) {
+              controller.close()
+              return
+            }
             sent += chunk.byteLength
             controller.enqueue(chunk)
           },
