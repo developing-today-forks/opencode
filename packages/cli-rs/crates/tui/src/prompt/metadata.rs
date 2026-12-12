@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use opencode_api::generated::{
-    AgentInfo, CommandInfo, ConfigEntry, ConfigEntryDocumentInfoModel, ModelInfo, ModelRef, ProviderID, ProviderInfoWithModels,
+    AgentInfo, CommandInfo, ConfigEntry, ConfigEntryDocumentInfoModel, ModelInfo, ModelRef, ProviderID,
+    ProviderInfoWithModels,
 };
 use opencode_store::location::{Catalog as Read, Location};
 use opencode_store::{Data, Parts, State, Task};

@@ -14,8 +14,7 @@ fn config_updated_data_tolerates_missing_sections() {
 
 #[test]
 fn config_updated_data_still_reads_present_sections() {
-    let data: ConfigUpdatedData =
-        serde_json::from_value(serde_json::json!({ "sections": ["a", "b"] })).unwrap();
+    let data: ConfigUpdatedData = serde_json::from_value(serde_json::json!({ "sections": ["a", "b"] })).unwrap();
     assert_eq!(data.sections, ["a", "b"]);
 }
 
