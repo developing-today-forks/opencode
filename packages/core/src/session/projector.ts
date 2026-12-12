@@ -31,7 +31,6 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
-import type { MessageDecodeError } from "./error.js"
 import { ProjectTable } from "../project/sql.js"
 import { ModelRouteLog } from "../model-route-log.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -503,7 +502,7 @@ function run(db: DatabaseService, event: MessageEvent) {
 function assistantReads(
   db: DatabaseService,
   event: MessageEvent,
-  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined, MessageDecodeError>,
+  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined, Error>,
 ): Pick<Writes, "getCurrentAssistant" | "getLatestAssistant" | "getAssistant"> {
   const latest = Effect.gen(function* () {
     const row = yield* db
@@ -541,8 +540,8 @@ function assistantReads(
           .get()
           .pipe(Effect.orDie)
         if (!row) return
-        const message = yield* decode(row)
-        return message?.type === "assistant" ? message : undefined
+        const message = yield* decode(row).pipe(Effect.catch(() => Effect.succeed(null)))
+        return message === null ? null : message?.type === "assistant" ? message : undefined
       })
     },
   }
@@ -696,8 +695,30 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .get()
       .pipe(Effect.orDie)
     if (!full) return
-    // Part writes must not hide corrupt inline content; report the row's typed decode error before mutating parts.
-    const message = yield* SessionHistory.decodeMessageRow(full)
+    const decoded = yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    const inlineData =
+      !decoded &&
+      typeof full.data === "object" &&
+      full.data !== null &&
+      !Array.isArray(full.data) &&
+      "content" in full.data
+        ? { ...full.data, content: [] }
+        : undefined
+    const repaired = inlineData
+      ? yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
+          Effect.catch(() => Effect.succeed(undefined)),
+        )
+      : undefined
+    if (!decoded && !repaired) return
+    if (inlineData && repaired) {
+      yield* db
+        .update(SessionMessageTable)
+        .set({ data: inlineData })
+        .where(and(eq(SessionMessageTable.id, messageID), eq(SessionMessageTable.session_id, event.data.sessionID)))
+        .run()
+        .pipe(Effect.orDie)
+    }
+    const message = decoded ?? repaired!
     if (message.type === "assistant" && message.content.length > 0) {
       if (carry) {
         // An older build that wrote inline content while part rows existed leaves both shapes on one message.
@@ -1052,10 +1073,7 @@ const layer = Layer.effectDiscard(
   }),
 )
 
-function projectSession(
-  db: DatabaseService,
-  event: SessionEvent.DurableEvent,
-): Effect.Effect<void, MessageDecodeError> {
+function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): Effect.Effect<void> {
   switch (event.type) {
     case SessionEvent.Created.type:
       return Effect.gen(function* () {

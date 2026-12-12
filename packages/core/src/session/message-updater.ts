@@ -2,7 +2,6 @@ import { castDraft, produce, type WritableDraft } from "immer"
 import { DateTime, Effect, Match, pipe, Schema } from "effect"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
-import type { MessageDecodeError } from "./error.js"
 
 export interface Adapter {
   readonly getAgent: () => Effect.Effect<SessionMessage.AgentSelected["agent"] | undefined>
@@ -10,7 +9,7 @@ export interface Adapter {
   readonly getLocation: () => Effect.Effect<SessionMessage.LocationSwitched["previous"]>
   readonly getCurrentAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
   readonly getLatestAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
-  readonly getAssistant: (messageID: SessionMessage.ID) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
+  readonly getAssistant: (messageID: SessionMessage.ID) => Effect.Effect<SessionMessage.Assistant | undefined | null>
   readonly getShell: (shellID: SessionMessage.Shell["shellID"]) => Effect.Effect<SessionMessage.Shell | undefined>
   readonly getCompaction: () => Effect.Effect<SessionMessage.Compaction | undefined>
   readonly updateAssistant: (assistant: SessionMessage.Assistant) => Effect.Effect<void>
@@ -259,6 +258,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           // Falls back to the event's own (already degraded) time when `started` is unrepresentable.
           const started = representable(event.data.started) ?? created
           const existing = yield* adapter.getAssistant(event.data.assistantMessageID)
+          if (existing === null) return
           if (existing) {
             yield* adapter.updateAssistant(
               produce(existing, (draft) => {

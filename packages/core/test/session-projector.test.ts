@@ -550,7 +550,7 @@ describe("SessionProjector", () => {
     }),
   )
 
-  it.effect("returns a decode error instead of reinserting an undecodable assistant ID", () =>
+  it.effect("does not reinsert an existing undecodable assistant ID", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()
       const bus = yield* Bus.Service
@@ -565,11 +565,7 @@ describe("SessionProjector", () => {
       yield* bus.publish(SessionEvent.Step.Started, started)
       yield* db.run(sql`update session_message set data = '42' where id = ${assistantMessageID}`)
 
-      expect(yield* bus.publish(SessionEvent.Step.Started, started).pipe(Effect.flip)).toMatchObject({
-        _tag: "Session.MessageDecodeError",
-        sessionID,
-        messageID: assistantMessageID,
-      })
+      yield* bus.publish(SessionEvent.Step.Started, started)
       expect(
         yield* db
           .select({ id: SessionMessageTable.id })
@@ -585,6 +581,7 @@ describe("SessionProjector", () => {
     Effect.gen(function* () {
       const db = yield* seedSession()
       const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
       const assistantMessageID = SessionMessage.ID.make("msg_poison_inline_parts")
       yield* bus.publish(SessionEvent.Step.Started, {
         sessionID,
@@ -597,15 +594,15 @@ describe("SessionProjector", () => {
         sql`update session_message set data = json_set(data, '$.content', json('42')) where id = ${assistantMessageID}`,
       )
 
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
       expect(
-        yield* bus
-          .publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
-          .pipe(Effect.flip),
-      ).toMatchObject({
-        _tag: "Session.MessageDecodeError",
-        sessionID,
-        messageID: assistantMessageID,
-      })
+        yield* db
+          .select({ data: SessionMessageTable.data })
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.id, assistantMessageID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toMatchObject({ data: { content: [] } })
       expect(
         yield* db
           .select({ ordinal: SessionPartTable.ordinal })
@@ -613,7 +610,11 @@ describe("SessionProjector", () => {
           .where(eq(SessionPartTable.message_id, assistantMessageID))
           .all()
           .pipe(Effect.orDie),
-      ).toEqual([])
+      ).toHaveLength(1)
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "" }],
+      })
     }),
   )
 
