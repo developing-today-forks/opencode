@@ -182,7 +182,7 @@ describe("McpxTool", () => {
             expect(requests.find((request) => request.path === "/v1/call")?.body).toMatchObject({
               server: "neon",
               tool: "run_sql",
-              arguments: { query: "select 1" },
+              args: { query: "select 1" },
             })
 
             const retracted = yield* executeTool(registry, {
@@ -552,6 +552,12 @@ describe("McpxTool entry points, projections, and secrets", () => {
 
             const bodies = daemonCalls(daemon, "/v1/call").map((request) => request.body)
             expect(bodies).toHaveLength(2)
+            // Oracle: /v1/call decodes args, not MCP's arguments envelope.
+            // Equal native/scripted bodies alone allowed both to drop query.
+            for (const body of bodies) {
+              expect(body).toMatchObject({ server: "neon", tool: "run_sql", args: { query: "select 1" } })
+              expect(body).not.toHaveProperty("arguments")
+            }
             expect(bodies[1]).toEqual(bodies[0])
           }),
         ),
