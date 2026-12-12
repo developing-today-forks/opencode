@@ -762,12 +762,8 @@ describe("D1 keyed effort overlays", () => {
       )
     expect(expanded.leaves.map(key)).toEqual(["openai/dual", "openai/dual", "openai/solo"])
     expect(expanded.leaves.slice(0, 2).map((leaf) => leaf.ref.variant)).toEqual(["medium", "high"])
-    expect(
-      expanded.nodes
-        .flatMap((node) => node.children)
-        .filter((child) => child.leaf !== undefined)
-        .map((child) => child.effort),
-    ).toEqual([
+    // The nested route's pins are encoded on each leaf; the overlay table above preserves both seats.
+    expect(expanded.leaves.map((leaf) => leaf.effort)).toEqual([
       { low: "medium", medium: "medium", high: "medium" },
       { low: "high", medium: "high", high: "high" },
       { low: "low", medium: "medium", high: "xhigh" },
