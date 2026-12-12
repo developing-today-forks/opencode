@@ -4,7 +4,11 @@ import { decode64 } from "@/runtime/persistence/base64"
 import { machineFileURL } from "@opencode/util/path"
 
 export function authTokenFromCredentials(input: { password: string }) {
-  return btoa(`opencode:${input.password}`)
+  // Encode as UTF-8 before base64, matching the server's Base64.encode: btoa alone
+  // only accepts Latin-1 and throws on passwords with other characters.
+  const bytes = new TextEncoder().encode(`opencode:${input.password}`)
+  const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")
+  return btoa(binary)
 }
 
 export function authFromToken(token: string | null) {
