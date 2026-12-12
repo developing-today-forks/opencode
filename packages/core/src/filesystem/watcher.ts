@@ -254,11 +254,19 @@ export const nativeLayer = Layer.effect(
               )
               return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
             }),
-            // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
+            // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch,
+            // without a degraded signal (intentional: the target simply is not there yet). Any
+            // other setup failure is user-visible state like a directory watch failure (#3114):
+            // log it and report it through the degraded callback instead of ending silently.
             Effect.catch((error) =>
               isRecord(error) && error.code === "ENOENT"
                 ? Effect.undefined
-                : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
+                : Effect.logError("failed to watch directory", { path: directory, error }).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => input.degraded?.(classifySubscribeFailure(Cause.fail(error)))),
+                    ),
+                    Effect.as(undefined),
+                  ),
             ),
           )
         }
