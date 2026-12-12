@@ -176,8 +176,9 @@ pub async fn shell(client: &Client, session: &str, id: &str, command: &str) -> R
         session_id: SessionID(session.to_owned()),
         id: Some(SessionMessageID(id.to_owned())),
         command: command.to_owned(),
+        delivery: None,
     };
-    client.session_shell(&input).await.map_err(error)
+    client.session_shell(&input).await.map(|_| ()).map_err(error)
 }
 
 /// `session.compact`.

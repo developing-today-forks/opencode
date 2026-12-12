@@ -445,7 +445,8 @@ impl Turns {
                         delivery: Some(Some(SessionInboxDelivery::Steer)),
                         ..SessionCommandInput::default()
                     })
-                    .await,
+                    .await
+                    .map(|_| ()),
             );
         }
         check(
