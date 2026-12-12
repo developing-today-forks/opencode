@@ -46,6 +46,20 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 
+const importConflictBus = Layer.effect(
+  Bus.Service,
+  Effect.gen(function* () {
+    const bus = yield* Bus.Service
+    return Bus.Service.of({
+      ...bus,
+      publish: (definition, data, options) => {
+        if (definition === SessionEvent.Created && "title" in data && data.title === "Fleet rejected import")
+          return Effect.die(new SessionProjector.SessionAlreadyProjected())
+        return bus.publish(definition, data, options)
+      },
+    })
+  }),
+).pipe(Layer.provideMerge(Bus.configured({ persist: true })))
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -59,7 +73,7 @@ const it = testEffect(
       InstructionEntry.node,
     ]),
     [
-      Bus.node.replace(Bus.configured({ persist: true })),
+      Bus.node.replace(importConflictBus),
       Project.node.replace(globalProjectNode),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
@@ -1729,7 +1743,13 @@ describe("SessionTransfer", () => {
         data: { info: { ...parent, id: sessionID, parentID: parent.id }, messages: [] },
         location,
       })
+      const bus = yield* Bus.Service
+      const started = yield* bus.publish(SessionEvent.Execution.Started, {
+        sessionID,
+        fleetCtxID: SessionFleetContext.id(sessionID),
+      })
 
+      expect(started.data.fleetCtxID).toBe("task-2913")
       expect(SessionFleetContext.id(sessionID)).toBe("task-2913")
       expect(SessionFleetContext.stamp(sessionID)).toEqual({ fleetCtxID: "task-2913" })
       const event = yield* db
@@ -1739,6 +1759,30 @@ describe("SessionTransfer", () => {
         .get()
         .pipe(Effect.orDie)
       expect(event).toMatchObject({ data: { fleetCtxID: "task-2913" } })
+    }),
+  )
+
+  it.effect("retains no fleet context for an import rejected after context start", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Fleet conflict template" })
+      SessionFleetContext.start({ sessionID: template.id, environment: { FLEET_CTX_ID: "task-2913" } })
+      const sessionID = Session.ID.create()
+
+      const error = yield* transfer
+        .import({
+          data: {
+            info: { ...template, id: sessionID, parentID: template.id, title: "Fleet rejected import" },
+            messages: [],
+          },
+          location,
+        })
+        .pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(SessionTransfer.ImportConflictError)
+      expect(SessionFleetContext.id(sessionID)).toBeUndefined()
+      expect(SessionFleetContext.stamp(sessionID)).toEqual({})
     }),
   )
 
