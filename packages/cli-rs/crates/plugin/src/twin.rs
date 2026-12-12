@@ -46,7 +46,7 @@ struct Answers {
     messages: HashMap<String, Vec<abi::types::SessionMessageInfo>>,
     pending: HashMap<String, Vec<abi::types::SessionInboxInfo>>,
     models: Option<Vec<abi::types::ModelInfo>>,
-    providers: Option<Vec<abi::types::ProviderInfo>>,
+    providers: Option<Vec<abi::types::ProviderInfoWithModels>>,
     limits: Option<abi::types::UsageLimitsInfo>,
     model: Option<abi::types::ModelRef>,
     info: InfoSpec,
@@ -156,7 +156,7 @@ impl abi::Read for RecordingHost {
         self.answers.models.as_deref().map(Arc::from)
     }
 
-    fn providers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[abi::types::ProviderInfo]>> {
+    fn providers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[abi::types::ProviderInfoWithModels]>> {
         self.record(json!({ "read": "providers", "location": location }));
         self.answers.providers.as_deref().map(Arc::from)
     }
