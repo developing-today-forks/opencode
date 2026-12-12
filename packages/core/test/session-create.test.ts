@@ -46,23 +46,22 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 
-const importConflictBaseBus = LayerNode.compile(
-  LayerNode.group([Database.node, Bus.configured({ persist: true })]),
+const importConflictBus = Bus.configured({ persist: true }).mapLayer((layer) =>
+  Layer.effect(
+    Bus.Service,
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      return Bus.Service.of({
+        ...bus,
+        publish: (definition, data, options) => {
+          if (definition === SessionEvent.Created && "title" in data && data.title === "Fleet rejected import")
+            return Effect.die(new SessionProjector.SessionAlreadyProjected())
+          return bus.publish(definition, data, options)
+        },
+      })
+    }),
+  ).pipe(Layer.provide(layer)),
 )
-const importConflictBus = Layer.effect(
-  Bus.Service,
-  Effect.gen(function* () {
-    const bus = yield* Bus.Service
-    return Bus.Service.of({
-      ...bus,
-      publish: (definition, data, options) => {
-        if (definition === SessionEvent.Created && "title" in data && data.title === "Fleet rejected import")
-          return Effect.die(new SessionProjector.SessionAlreadyProjected())
-        return bus.publish(definition, data, options)
-      },
-    })
-  }),
-).pipe(Layer.provide(importConflictBaseBus))
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
