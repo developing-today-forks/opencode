@@ -1,12 +1,13 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientRequest } from "effect/http"
 import { App } from "../../app.js"
 import { Config } from "../../config.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { collectBoundedResponseBody } from "../../tool/http-body.js"
 import type { PluginInternal } from "../internal.js"
 import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
@@ -16,6 +17,8 @@ const integrationID = Integration.ID.make("openrouter")
 const openrouterPackage = "@opencode/ai/providers/openrouter"
 const defaultBaseURL = "https://openrouter.ai/api/v1"
 const referer = { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" }
+
+export const openRouterUserModelsMaxResponseBytes = 8 * 1024 * 1024
 
 const UserModelsResponse = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const decodeUserModel = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmptyString }))
@@ -102,7 +105,23 @@ function fetchUserModels(http: HttpClient.HttpClient, baseURL: string, apiKey: s
       ),
     )
     .pipe(
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(UserModelsResponse)),
+      // Bounded read (#3136): collect under the cap first (declared-length pre-check plus
+      // in-flight bound), then decode the bounded bytes instead of schemaBodyJson on the raw
+      // response, which buffers without limit. Oversized/invalid bodies fail here and the
+      // caller falls back to the unfiltered catalog.
+      Effect.flatMap((response) =>
+        Effect.scoped(
+          collectBoundedResponseBody(
+            response,
+            openRouterUserModelsMaxResponseBytes,
+            () => new Error(`OpenRouter user-models response exceeded ${openRouterUserModelsMaxResponseBytes} bytes`),
+          ),
+        ).pipe(
+          Effect.flatMap((raw) =>
+            Schema.decodeUnknownEffect(Schema.fromJsonString(UserModelsResponse))(raw.toString("utf8")),
+          ),
+        ),
+      ),
       // Decode each item tolerantly so one malformed entry cannot discard the whole list.
       Effect.map(
         (response): ReadonlySet<string> =>
