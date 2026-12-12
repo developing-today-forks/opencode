@@ -528,6 +528,7 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
     catch: (cause) => failure("protocol", cause),
   })
   let dispatched = false
+  const operation = "op" in request && typeof request.op === "string" ? ` ${request.op}` : ""
   return yield* Effect.acquireUseRelease(
     Effect.tryPromise({
       try: (signal) =>
@@ -572,12 +573,14 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
     (socket) => Effect.sync(() => socket.destroy()),
   ).pipe(
     Effect.timeoutOrElse({
-      duration: Duration.seconds(5),
+      // create_pipe synchronously opens its output file and spawns the child; on a busy host,
+      // the daemon can be healthy while those request handlers outlive a 5s IPC budget.
+      duration: Duration.seconds(15),
       orElse: () =>
         Effect.fail(
           new DaemonError({
             kind: dispatched ? "response" : "connect",
-            message: "opencode-pty request timed out",
+            message: `opencode-pty${operation} request timed out`,
           }),
         ),
     }),

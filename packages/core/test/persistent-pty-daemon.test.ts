@@ -3,7 +3,8 @@ import { spawn } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
-import { Effect, Fiber } from "effect"
+import { Duration, Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { frame, listen, pong, temporaryDirectory, terminal, writeRegistration } from "./fixture/persistent-pty-daemon"
 import { it } from "./lib/effect"
@@ -117,6 +118,119 @@ it.live("waits on its own connection until the process exits", () =>
       output_lines: 1,
       exited_at: 7,
     })
+  }),
+)
+
+it.effect("keeps command-start, metadata, and pipe-list requests alive through six seconds of daemon work", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const createReceived = deferred<void>()
+    const createReply = deferred<object>()
+    const metadataReceived = deferred<void>()
+    const metadataReply = deferred<object>()
+    const listReceived = deferred<void>()
+    const listReply = deferred<object>()
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op === "create_pipe") {
+        createReceived.resolve(undefined)
+        return createReply.promise
+      }
+      if (request.op === "set_metadata") {
+        metadataReceived.resolve(undefined)
+        return metadataReply.promise
+      }
+      if (request.op === "list") {
+        listReceived.resolve(undefined)
+        return listReply.promise
+      }
+      return { type: "ok" }
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    const starting = yield* daemon
+      .request(
+        {
+          op: "create_pipe",
+          program: "sleep",
+          args: ["60"],
+          cwd: "/tmp",
+          env: {},
+          group_id: "ses_test",
+          output_path: "/tmp/pty-timeout-test.out",
+          metadata: {},
+        },
+        true,
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => createReceived.promise)
+    // A healthy create may wait behind filesystem and process-spawn work;
+    // virtual time crosses the old 5s deadline without sleeping in the test.
+    yield* TestClock.adjust(Duration.seconds(6))
+    createReply.resolve({
+      type: "created",
+      process: {
+        id: 1,
+        mode: "pipe",
+        pid: 1001,
+        command: ["sleep", "60"],
+        cwd: "/tmp",
+        group_id: "ses_test",
+        lifecycle: { status: "running" },
+        output_head: 0,
+        output_tail: 0,
+        started_at: 1,
+        exited_at: null,
+        pipe: { output_path: "/tmp/pty-timeout-test.out", output_lines: 0, metadata: {} },
+      },
+    })
+    expect(yield* Fiber.join(starting)).toMatchObject({ type: "created", process: { mode: "pipe" } })
+
+    const updating = yield* daemon.request({ op: "set_metadata", id: 1, metadata: { phase: "running" } }).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* Effect.promise(() => metadataReceived.promise)
+    yield* TestClock.adjust(Duration.seconds(6))
+    metadataReply.resolve({ type: "ok" })
+    expect(yield* Fiber.join(updating)).toEqual({ type: "ok" })
+
+    const listing = yield* daemon.requestIfRunning({ op: "list", mode: "pipe" }).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* Effect.promise(() => listReceived.promise)
+    yield* TestClock.adjust(Duration.seconds(6))
+    listReply.resolve({ type: "processes", processes: [] })
+    expect(yield* Fiber.join(listing)).toEqual({ type: "processes", processes: [] })
+  }),
+)
+
+it.effect("bounds a genuinely stalled one-shot daemon response", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const listReceived = deferred<void>()
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op === "list") listReceived.resolve(undefined)
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+    const listing = yield* daemon.requestIfRunning({ op: "list", mode: "pipe" }).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* Effect.promise(() => listReceived.promise)
+
+    const beforeDeadline = yield* Effect.raceFirst(
+      Fiber.await(listing).pipe(Effect.as("finished")),
+      TestClock.adjust(Duration.seconds(14)).pipe(Effect.as("still-waiting")),
+    )
+    expect(beforeDeadline).toBe("still-waiting")
+    yield* TestClock.adjust(Duration.seconds(2))
+    const error = yield* Fiber.join(listing).pipe(Effect.flip)
+    expect(error).toMatchObject({ kind: "response", message: "opencode-pty list request timed out" })
   }),
 )
 
@@ -360,6 +474,19 @@ it.live("stops a discovered inherited daemon when adoption fails", () =>
     expect(shutdowns).toBe(1)
   }),
 )
+
+function deferred<A>() {
+  const resolvers: ((value: A) => void)[] = []
+  const promise = new Promise<A>((resolve) => resolvers.push(resolve))
+  return {
+    promise,
+    resolve(value: A) {
+      const resolve = resolvers.shift()
+      if (!resolve) throw new Error("deferred was already resolved")
+      resolve(value)
+    },
+  }
+}
 
 function poll(ready: () => boolean) {
   return Effect.gen(function* () {
