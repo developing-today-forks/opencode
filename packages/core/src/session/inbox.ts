@@ -448,9 +448,9 @@ export const projectDelivered = Effect.fn("SessionInbox.projectDelivered")(funct
     .get()
     .pipe(Effect.orDie)
   if (!deleted) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
-  // Died, like the missing-row conflict above: the projector's error channel is
-  // closed, and bus boundaries turn a LifecycleConflict defect into a typed failure.
-  return yield* delivered(deleted).pipe(Effect.orDie)
+  // The row is already consumed inside the projector transaction. Preserve the
+  // typed lifecycle failure so the transaction can abort without a fiber defect.
+  return yield* delivered(deleted)
 })
 
 /** A consumed row with its payload as stored, so user file refs reach the message without their blobs. */
@@ -632,10 +632,10 @@ export const nextPromotable = Effect.fn("SessionInbox.nextPromotable")(function*
   promotable: Promotable,
 ) {
   const steer = (yield* pendingSteers(db, sessionID))[0]
-  if (steer) return yield* promotion(steer).pipe(Effect.orDie)
+  if (steer) return yield* promotion(steer)
   if (promotable !== "input") return undefined
   const queued = yield* firstQueued(db, sessionID)
-  return queued ? yield* promotion(queued).pipe(Effect.orDie) : undefined
+  return queued ? yield* promotion(queued) : undefined
 })
 /** A pending prompt, promoted by id. */
 export type Prompt = {
@@ -691,9 +691,8 @@ const tryPromotion = (row: typeof SessionInboxTable.$inferSelect): Promotion | u
   return { id: row.id, type: row.type, delivery: row.delivery }
 }
 
-// A boundary decision reads one specific row, so a payload that no longer decodes
-// fails as a LifecycleConflict rather than an untyped SchemaError defect; the
-// exported boundary above dies with it, matching this module's conflict handling.
+// A point read cannot skip the selected row, so keep decode failures in the
+// LifecycleConflict error channel. List-shaped boundary reads skip and log instead.
 const promotion = (row: typeof SessionInboxTable.$inferSelect): Effect.Effect<Promotion, LifecycleConflict> => {
   const decoded = tryPromotion(row)
   return decoded ? Effect.succeed(decoded) : Effect.fail(new LifecycleConflict({ id: row.id }))
@@ -874,36 +873,20 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
 })
 
 const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>
-  db
-    .select({
-      id: SessionInboxTable.id,
-      type: SessionInboxTable.type,
-      delivery: SessionInboxTable.delivery,
-      payload: SessionInboxTable.payload,
+  Effect.gen(function* () {
+    const rows = yield* db
+      .select()
+      .from(SessionInboxTable)
+      .where(eq(SessionInboxTable.session_id, sessionID))
+      .orderBy(asc(SessionInboxTable.enqueued_seq))
+      .all()
+      .pipe(Effect.orDie)
+    const decoded = yield* Effect.forEach(rows, (row) => {
+      const item = tryPromotion(row)
+      return item === undefined ? skipCorruptRow(row) : Effect.succeed(item)
     })
-    .from(SessionInboxTable)
-    .where(eq(SessionInboxTable.session_id, sessionID))
-    .orderBy(asc(SessionInboxTable.enqueued_seq))
-    .all()
-    .pipe(Effect.orDie, Effect.map(Array.map(toPromotion)))
-
-const toPromotion = (
-  row: Pick<typeof SessionInboxTable.$inferSelect, "id" | "type" | "delivery" | "payload">,
-): Promotion => {
-  if (row.type === "move")
-    return { id: row.id, type: "move", delivery: row.delivery, payload: Option.getOrThrow(decodeMove(row.payload)) }
-  if (row.type === "shell")
-    return { id: row.id, type: "shell", delivery: row.delivery, payload: Option.getOrThrow(decodeShell(row.payload)) }
-  if (row.type === "command")
-    return {
-      id: row.id,
-      type: "command",
-      delivery: row.delivery,
-      payload: Option.getOrThrow(decodeCommand(row.payload)),
-    }
-  if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
-  return { id: row.id, type: row.type, delivery: row.delivery }
-}
+    return decoded.filter((item): item is Promotion => item !== undefined)
+  })
 
 const firstQueued = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
