@@ -184,14 +184,24 @@ export const responseRateLimit = (headers: Record<string, string>) =>
 const MAX_BODY_CHARS = 2000
 const MAX_ERROR_BODY_BYTES = 64 * 1024
 
+const requestTarget = (url: string) => {
+  const parsed = URL.parse(url)
+  return parsed ? `${parsed.origin}${parsed.pathname}` : url.split(/[?#]/)[0]
+}
+
 // Without a recognized message, show the raw body so the provider's explanation is never dropped.
-export const providerMessage = (status: number, body: string | void) => {
+export const providerMessage = (
+  status: number,
+  body: string | void,
+  request?: HttpClientRequest.HttpClientRequest,
+) => {
   const fallback = `Provider request failed with HTTP ${status}`
   const text = body?.trim() ?? ""
   const message = providerErrorMessage(text)
   if (message) return message
   // Gateway and proxy HTML error pages are markup, not an explanation.
-  if (!text || /^<(?:!doctype|html)/i.test(text)) return fallback
+  if (!text || /^<(?:!doctype|html)/i.test(text))
+    return request === undefined ? fallback : `${fallback} (${request.method} ${requestTarget(request.url)})`
   return `${fallback}: ${text.length > MAX_BODY_CHARS ? `${Text.truncate(text, MAX_BODY_CHARS)}…` : text}`
 }
 
@@ -216,6 +226,7 @@ const statusError = (response: HttpClientResponse.HttpClientResponse) =>
       message: providerMessage(
         response.status,
         result._tag === "Success" ? result.success : undefined,
+        response.request,
       ),
       url: response.request.url,
       status: response.status,
