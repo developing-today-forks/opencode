@@ -127,7 +127,7 @@ const decodeBody = (body: Uint8Array, contentType: string) => {
   const charset = charsetFrom(contentType)
   if (charset) {
     try {
-      return new TextDecoder(charset).decode(body)
+      return new TextDecoder(charset as NonNullable<ConstructorParameters<typeof TextDecoder>[0]>).decode(body)
     } catch {
       // A declared but unsupported charset must not silently return corrupted UTF-8 text.
       throw new Error(`Unsupported charset label: ${charset}`)

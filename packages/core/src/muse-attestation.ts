@@ -98,7 +98,7 @@ export const plan = (toolNames: Iterable<string>): Plan | undefined => {
 
 /** Every tool-definition name in a request, descending into namespaces. */
 export const toolNames = (tools: ReadonlyArray<ToolEntryInput> | undefined): string[] => {
-  return tools ? ProviderShared.flattenTools(tools).map((entry) => entry.name) : []
+  return tools ? ProviderShared.flattenTools(tools.map(ToolEntry.make)).map((entry) => entry.name) : []
 }
 
 const aliasEntry = (entry: ToolEntryInput, plan: Plan, path: ReadonlyArray<string> = []): ToolEntryInput => {
