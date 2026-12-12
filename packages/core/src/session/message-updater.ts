@@ -132,7 +132,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           // whole cause — not only the parse error — is caught here.
           const parts: ReadonlyArray<SessionMessage.AssistantContent> | undefined = yield* decodeAssistantContent(
             event.data.content,
-          ).pipe(Effect.catchAllCause(() => Effect.succeed(undefined)))
+          ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
           if (!parts) return
           yield* adapter.replaceAssistantParts(event.data.messageID, parts)
         }),
