@@ -150,7 +150,11 @@ export const read = Effect.fn("ReadTool.read")(function* (
   if (media && MEDIA_MIMES.has(media)) {
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
-    const whole = yield* readFile(files, input, resource)
+    // Bind the content read to the checked limit: a file that grows after the first chunk was
+    // measured must not slip past the cap, so read at most one byte beyond it and reject overflow.
+    const whole = yield* readFile(files, input, resource, { offset: 0, length: MAX_MEDIA_INGEST_BYTES + 1 })
+    if (whole.bytes.length > MAX_MEDIA_INGEST_BYTES)
+      return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     return {
       type: "media" as const,
       uri: virtual ? resource : pathToFileURL(input).href,

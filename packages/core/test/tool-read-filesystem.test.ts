@@ -860,6 +860,38 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
+
+  it.effect("rejects media that grows past the ingestion limit after the first read", () =>
+    Effect.gen(function* () {
+      const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      const small = 1024
+      const grown = ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES + 1
+      let reads = 0
+      const growing: Environment.Files = {
+        ...Environment.makeFiles(Environment.makeMemoryDriver()),
+        read: (_, range) =>
+          Effect.sync(() => {
+            reads++
+            if (reads === 1) {
+              const length = Math.min(range?.length ?? small, small)
+              const bytes = new Uint8Array(length)
+              bytes.set(header.subarray(0, Math.min(header.length, length)))
+              return { info: { type: "file" as const, size: small, mtimeMs: 0 }, bytes }
+            }
+            const length = range ? Math.min(range.length, grown) : grown
+            const bytes = new Uint8Array(length)
+            bytes.set(header)
+            return { info: { type: "file" as const, size: grown, mtimeMs: 0 }, bytes }
+          }),
+      }
+
+      const error = yield* ReadToolFileSystem.read(growing, absolute(path.resolve("grown.png")), "grown.png").pipe(
+        Effect.flip,
+      )
+
+      expect(error).toBeInstanceOf(ReadToolFileSystem.MediaIngestLimitError)
+    }),
+  )
   it.effect("reads PDFs as bounded media", () =>
     Effect.gen(function* () {
       const { environment, files, directory } = yield* fixture
