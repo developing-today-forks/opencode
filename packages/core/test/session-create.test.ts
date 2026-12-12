@@ -59,7 +59,7 @@ const importConflictBus = Layer.effect(
       },
     })
   }),
-).pipe(Layer.provideMerge(Bus.configured({ persist: true })))
+).pipe(Layer.provide(Bus.configured({ persist: true })))
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
