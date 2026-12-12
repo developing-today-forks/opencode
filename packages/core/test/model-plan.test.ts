@@ -172,6 +172,33 @@ describe("ModelPlan store", () => {
     expect(second.plan.createdAt).toBe(NOW)
   })
 
+  test("plan:null updates the default plan repeatedly without changing its identity", () => {
+    const first = ModelPlan.upsertPlan(
+      ModelPlan.emptyStore(),
+      { providerID: "openai", quotas: [{ name: "monthly", unit: "messages", limit: 100 }] },
+      NOW,
+    )
+    const second = ModelPlan.upsertPlan(
+      first.store,
+      { providerID: "openai", plan: null, status: "expired" },
+      "2026-10-15T00:00:00.000Z",
+    )
+    const third = ModelPlan.upsertPlan(
+      second.store,
+      { providerID: "openai", plan: null, status: "expired" },
+      "2026-10-16T00:00:00.000Z",
+    )
+
+    expect(first.plan.id).toBe("openai-plan")
+    expect(second.plan.id).toBe(first.plan.id)
+    expect(third.plan.id).toBe(first.plan.id)
+    expect(third.store.plans).toHaveLength(1)
+    expect(third.plan.plan).toBeUndefined()
+    expect(third.plan.status).toBe("expired")
+    expect(third.plan.quotas).toEqual(first.plan.quotas)
+    expect(third.plan.createdAt).toBe(first.plan.createdAt)
+  })
+
   test("a null clears a field and an omitted field is kept", () => {
     const { store } = ModelPlan.upsertPlan(
       ModelPlan.emptyStore(),

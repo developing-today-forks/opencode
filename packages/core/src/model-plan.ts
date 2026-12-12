@@ -357,7 +357,9 @@ const generatedID = (store: Store, providerID: string, patch: PlanPatch): string
   // A patch with no name at all addresses the default plan by its generated id alone,
   // as before: there is no distinct name that could be colliding.
   const matches = (plan: Plan) =>
-    patch.plan === undefined && patch.label === undefined ? true : planIdentity(plan) === identity
+    (patch.plan === undefined || patch.plan === null) && (patch.label === undefined || patch.label === null)
+      ? true
+      : planIdentity(plan) === identity
   const digest = crypto.createHash("sha256").update(identity).digest("hex").slice(0, 8)
   for (const candidate of [base, `${base}-${digest}`]) {
     const existing = store.plans.find((plan) => plan.id === candidate)
