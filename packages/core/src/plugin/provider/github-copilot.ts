@@ -484,8 +484,18 @@ export const GithubCopilotPlugin = define({
           const token =
             evt.request.headers.get("x-api-key") ?? evt.request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
           if (!token) return
-          const text = yield* Effect.promise(() => evt.request.clone().text())
-          const body = Option.getOrUndefined(decodeBody(text))
+          // Inspect a bounded copy only: the body can carry large image payloads, and the
+          // metadata classification must never buffer or parse an unbounded duplicate of it.
+          // Over the cap the classification is skipped (the defaults in applyHeaders apply)
+          // and the request itself is left untouched for delivery.
+          const text = yield* Effect.promise(() =>
+            readBoundedResponseText(
+              new Response(evt.request.clone().body),
+              requestMetadataMaxBodyBytes,
+              () => new Error(`Copilot request body exceeded ${requestMetadataMaxBodyBytes} bytes`),
+            ).catch(() => undefined),
+          )
+          const body = text === undefined ? undefined : Option.getOrUndefined(decodeBody(text))
           applyHeaders(evt.request.headers, token, ctx.app, requestMetadata(evt.request.url, body))
         }),
       { providerID: Provider.ID.githubCopilot },
@@ -582,6 +592,16 @@ const decodeUtilityCompletion = Schema.decodeUnknownEffect(Schema.fromJsonString
  * Without a cap, `response.text()` buffers the whole body — bounded only
  * by the 20 s timeout — so a misbehaving configured endpoint could OOM the
  * process on this automatic background call (#960). */
+/** Size cap for the request body copied for metadata inspection in the
+ * `http.request` hook. The parsed body only derives the `x-initiator` and
+ * `Copilot-Vision-Request` headers, so the inspection reads through the
+ * shared bounded reader and skips classification past this cap instead of
+ * buffering an unbounded duplicate of a body that can carry large image
+ * payloads (#3110). 5 MiB matches the webfetch response cap: ordinary
+ * text-only prompts classify exactly as before, and only oversized bodies
+ * fall back to the default headers, with delivery unchanged. */
+export const requestMetadataMaxBodyBytes = 5 * 1024 * 1024
+
 export const utilityTitleMaxResponseBytes = 64 * 1024
 
 // This issues its own /chat/completions call instead of steering core's title request.
