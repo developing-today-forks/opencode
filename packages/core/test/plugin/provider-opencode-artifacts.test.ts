@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -25,6 +26,7 @@ function fakeConsole() {
     configs: 0,
     blobs: new Map<string, Uint8Array>(),
     blobReads: new Array<string>(),
+    chunked: new Set<string>(),
     uploads: new Array<string>(),
     prepared: new Array<Record<string, unknown>>(),
     published: new Array<{ slug: string; body: Record<string, unknown> }>(),
@@ -73,7 +75,20 @@ function fakeConsole() {
       }
       if (url.pathname.includes("/blobs/")) {
         state.blobReads.push(`${slug}?${url.searchParams}`)
-        return new Response(state.blobs.get(slug))
+        const stored = state.blobs.get(slug)
+        if (stored && state.chunked.has(slug)) {
+          // Serves the blob as a stream of 1 MiB chunks, with no trustworthy length to pre-check.
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                for (let offset = 0; offset < stored.byteLength; offset += 1024 * 1024)
+                  controller.enqueue(stored.subarray(offset, offset + 1024 * 1024))
+                controller.close()
+              },
+            }),
+          )
+        }
+        return new Response(stored)
       }
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "PUT") {
         const body = (await request.json()) as Record<string, unknown>
@@ -238,6 +253,36 @@ describe("OpencodePlugin artifacts", () => {
         const slugs = console.state.published.map((item) => item.slug)
         expect(slugs[0]).toMatch(/^report-[a-z0-9]{6}$/)
         expect(new Set(slugs).size).toBe(2)
+      }),
+    ),
+  )
+
+  it.effect("reads a blob at the size limit", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const created = yield* artifacts.create({ title: "Report", files })
+        const sha = createHash("sha256").update(files["app.js"]).digest("hex")
+        console.state.blobs.set(sha, new Uint8Array(OpencodeArtifacts.maxBlobBytes).fill(0x61))
+        const content = yield* artifacts.get(created.id)
+        expect(content.files["app.js"]?.byteLength).toBe(OpencodeArtifacts.maxBlobBytes)
+      }),
+    ),
+  )
+
+  it.effect("fails a streamed blob over the size limit instead of materializing it", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const created = yield* artifacts.create({ title: "Report", files })
+        const sha = createHash("sha256").update(files["app.js"]).digest("hex")
+        console.state.blobs.set(sha, new Uint8Array(OpencodeArtifacts.maxBlobBytes + 1).fill(0x61))
+        console.state.chunked.add(sha)
+        const error = yield* Effect.flip(artifacts.get(created.id))
+        expect(String(error)).toContain("app.js")
+        expect(String(error)).toContain("larger than the")
       }),
     ),
   )

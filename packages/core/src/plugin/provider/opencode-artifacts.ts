@@ -3,7 +3,7 @@ export * as OpencodeArtifacts from "./opencode-artifacts.js"
 import { createHash } from "node:crypto"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Stream } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "../../console-access.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -12,6 +12,13 @@ import { OpencodeWatches } from "./opencode-watches.js"
 /** The `GET /api/v2/config` response header Console sends while the caller may share artifacts. */
 export const header = "x-opencode-artifacts"
 const providerID = "console"
+
+/**
+ * The largest Console blob `read` will materialize, in bytes. Console's API names no maximum, so this is a
+ * conservative cap for artifact files (static pages and their assets): a blob over it fails the read instead of
+ * allocating an unbounded buffer in the server. Enforced on the streamed bytes, never on `Content-Length`.
+ */
+export const maxBlobBytes = 16 * 1024 * 1024
 
 type Connection = NonNullable<Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>>
 
@@ -122,8 +129,8 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
               file.text !== undefined
                 ? Effect.succeed([file.path, new TextEncoder().encode(file.text)] as const)
                 : send("GET", `/api/artifacts/${slug}/blobs/${file.sha256}?revision=${listing.revision}`).pipe(
-                    Effect.flatMap((response) => response.arrayBuffer),
-                    Effect.map((bytes) => [file.path, new Uint8Array(bytes)] as const),
+                    Effect.flatMap((response) => blobBytes(response, file.path)),
+                    Effect.map((bytes) => [file.path, bytes] as const),
                   ),
             { concurrency: 4 },
           )
@@ -167,6 +174,36 @@ function slugify(name: string) {
       .replace(/-+$/, "") || undefined
   )
 }
+
+/**
+ * Reads one blob response as a stream, failing — and so cancelling the body — the moment the streamed bytes pass
+ * `maxBlobBytes`. The chunks are joined only once the whole body is known to fit.
+ */
+const blobBytes = (response: HttpClientResponse.HttpClientResponse, path: string) =>
+  response.stream.pipe(
+    Stream.runFoldEffect(
+      () => ({ total: 0, chunks: new Array<Uint8Array>() }),
+      (state, chunk) => {
+        const total = state.total + chunk.byteLength
+        return total > maxBlobBytes
+          ? Effect.fail(
+              new Error(
+                `OpenCode Console artifact file ${path} is larger than the ${maxBlobBytes}-byte limit for artifact files`,
+              ),
+            )
+          : Effect.succeed({ total, chunks: [...state.chunks, chunk] })
+      },
+    ),
+    Effect.map(({ total, chunks }) => {
+      const bytes = new Uint8Array(total)
+      let offset = 0
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      return bytes
+    }),
+  )
 
 /**
  * Sends Console requests as the connection's member; a refusal fails in plain words about the artifact `slug`. Deleting
