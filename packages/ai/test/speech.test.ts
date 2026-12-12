@@ -386,7 +386,7 @@ describe("Speech", () => {
   it.effect("does not manufacture ElevenLabs sample rates from malformed output formats", () =>
     Effect.gen(function* () {
       const generate = (outputFormat: string) =>
-        Speech.generate({ model: elevenlabs, text: "Hi", voice, providerOptions: { outputFormat } }).pipe(
+        Speech.generate({ model: elevenlabs, text: "Hi", voice, native: { outputFormat } }).pipe(
           Effect.provide(respond("\u0001\u0002", "application/octet-stream")),
         )
       for (const format of ["pcm_abc", "pcm_44.1k", "pcm_-44100", "pcm_0", "pcm_0x10", "pcm_1e5"]) {

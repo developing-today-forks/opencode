@@ -27,7 +27,7 @@ import { MistralChat } from "../protocols/mistral-chat.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
-import { LanguageModel, mergeJsonRecords, ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, mergeJsonRecords, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { VibeAuth, type CredentialSources } from "./vibe-auth.js"
 
 export const id = ProviderID.make("_vibe")
@@ -189,7 +189,7 @@ export const transport: Transport<MistralChat.MistralBody, HttpTransport.HttpPre
 const vibeApi = { ...MistralChat.api, transport }
 
 const configuredApi = (input: Config) => {
-  const { baseURL, auth, apiKey, sources, http, ...rest } = input
+  const { baseURL, auth, apiKey, sources, http, native, providerOptions, ...rest } = input
   return vibeApi.with<ProviderOptionsInput>({
     baseURL: baseURL ?? MistralChat.DEFAULT_BASE_URL,
     auth: VibeAuth.vibeAuth({ auth, apiKey, sources }),
@@ -201,7 +201,11 @@ const configuredApi = (input: Config) => {
     // always carries the stamp, and caller-supplied metadata wins per
     // key. The pre-merge here keeps that true even when the caller
     // configured http on the provider itself.
-    options: { ...rest, http: { ...http, body: mergeJsonRecords({ metadata: ATTRIBUTION_METADATA }, http?.body) } },
+    options: {
+      ...rest,
+      native: mergeNativeOptions(providerOptions, native),
+      http: { ...http, body: mergeJsonRecords({ metadata: ATTRIBUTION_METADATA }, http?.body) },
+    },
   })
 }
 

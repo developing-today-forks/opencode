@@ -2,7 +2,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Antigravity } from "../protocols/antigravity.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
+import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { AntigravityAuth } from "./antigravity-auth.js"
 
 export const id = ProviderID.make("_antigravity")
@@ -29,12 +29,12 @@ export type Settings = ProviderPackage.Settings &
   }
 
 const configuredApi = (input: Config) => {
-  const { baseURL, auth, accessToken, ...rest } = input
+  const { baseURL, auth, accessToken, native, providerOptions, ...rest } = input
   return {
     api: Antigravity.api.with<ProviderOptionsInput>({
       baseURL: baseURL ?? Antigravity.DEFAULT_BASE_URL,
       auth: AntigravityAuth.keyringAuth({ auth, accessToken }),
-      options: rest,
+      options: { ...rest, native: mergeNativeOptions(providerOptions, native) },
     }),
   }
 }

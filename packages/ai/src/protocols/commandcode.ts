@@ -325,7 +325,7 @@ export const buildServerConfig = (): typeof ServerConfig.Type => {
 const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLMRequest) {
   const flattened = ProviderShared.flattenToolRequest(request)
   const lowered = flattened.request
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
 
   // Fail closed on a forced tool choice: the wire has no tool_choice
   // field, so honoring one is impossible and downgrading it to auto

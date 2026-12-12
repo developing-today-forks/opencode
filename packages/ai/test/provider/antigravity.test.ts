@@ -60,7 +60,7 @@ it.effect("Antigravity envelope matches the door's buildV1Request shape", () =>
           }),
         ],
         toolChoice: { type: "tool", name: "get_weather" },
-        providerOptions: { reasoning_effort: "low" },
+        native: { reasoning_effort: "low" },
         maxTokens: 1024, temperature: 0.5,
       }),
     )
@@ -196,7 +196,7 @@ it.effect("Antigravity sends wire-complete model ids bare, effort as thinkingLev
   Effect.gen(function* () {
     const bareModel = Antigravity.configure({ accessToken: "fixture-token" }).model("gemini-2.5-flash")
     const compiled = yield* compileRequest(
-      ai.request({ model: bareModel, prompt: "hi", providerOptions: { reasoning_effort: "high" } }),
+      ai.request({ model: bareModel, prompt: "hi", native: { reasoning_effort: "high" } }),
     )
     const body = compiled.body as Record<string, never>
     expect(body.model).toBe("gemini-2.5-flash")

@@ -621,7 +621,7 @@ const sessionId = () => {
 const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLMRequest) {
   const flattened = ProviderShared.flattenToolRequest(request)
   const lowered = flattened.request
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const { base, fullName } = resolveModelAndEffort(
     String(request.model.id),
     options.reasoningEffort ?? options.reasoning_effort ?? options.thinkingConfig?.thinkingLevel,
