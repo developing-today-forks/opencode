@@ -50,8 +50,14 @@ const maxEpochMillis = 8_640_000_000_000_000
  * projection — and the publish carrying it (opencode#2926; session precedent in session/info.ts,
  * #2820/#2870).
  */
-const representable = (millis: number) =>
-  !Number.isInteger(millis) || Math.abs(millis) > maxEpochMillis ? undefined : DateTime.makeUnsafe(millis)
+const representable = (millis: number) => {
+  if (!Number.isFinite(millis)) return undefined
+  // The envelope accepts any finite number; the pre-#2936 Date conversion truncated a fractional
+  // value (1700000000000.5 -> 1700000000000), so truncate before the range check instead of
+  // rejecting every non-integer as unrepresentable (opencode#3123).
+  const truncated = Math.trunc(millis)
+  return Math.abs(truncated) > maxEpochMillis ? undefined : DateTime.makeUnsafe(truncated)
+}
 
 const settleAssistant = (draft: DraftAssistant, completed: DateTime.Utc, error?: SessionMessage.Idle["error"]) => {
   if (draft.time.completed !== undefined) return
