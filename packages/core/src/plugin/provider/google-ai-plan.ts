@@ -189,12 +189,11 @@ export const GoogleAIPlanPlugin = define({
               googleAIPlanErrorMaxResponseBytes,
               () => new Error(`Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`),
             ),
-          catch: (error) => error,
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
         }).pipe(Effect.orElseSucceed(() => undefined))
         if (text === undefined) {
-          const headers = new Headers()
           const retryAfterHeader = event.response.headers.get("retry-after")
-          if (retryAfterHeader) headers.set("retry-after", retryAfterHeader)
+          const headers: Record<string, string> = retryAfterHeader ? { "retry-after": retryAfterHeader } : {}
           yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
           event.response = Response.json(
             { error: { message: `Google request failed (${status}).` } },
