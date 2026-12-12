@@ -325,6 +325,45 @@ describe("Watcher degraded signal (#797)", () => {
       ),
     ),
   )
+  it.live("reports degraded when a file or entries watch cannot be established, but not for ENOENT", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const native = yield* Watcher.Native
+          // A path under a regular file fails immediately (ENOTDIR), like the directory case.
+          const file = path.join(tmp.path, "a-file")
+          yield* Effect.promise(() => fs.writeFile(file, "x"))
+          for (const input of [
+            { type: "file" as const, target: path.join(file, "child", "a.ts"), ignore: [] },
+            { type: "entries" as const, target: path.join(file, "child"), names: ["a.ts"], ignore: [] },
+          ]) {
+            const causes: Watcher.DegradedCause[] = []
+            const subscription = yield* native.subscribe({
+              ...input,
+              publish: () => {},
+              degraded: (cause) => causes.push(cause),
+            })
+            expect(subscription).toBeUndefined()
+            expect(causes).toEqual(["error"])
+          }
+          // ENOENT stays intentional: no subscription, no degraded signal, no hang.
+          for (const input of [
+            { type: "file" as const, target: path.join(tmp.path, "missing", "a.ts"), ignore: [] },
+            { type: "entries" as const, target: path.join(tmp.path, "missing"), names: ["a.ts"], ignore: [] },
+          ]) {
+            const causes: Watcher.DegradedCause[] = []
+            const subscription = yield* native.subscribe({
+              ...input,
+              publish: () => {},
+              degraded: (cause) => causes.push(cause),
+            })
+            expect(subscription).toBeUndefined()
+            expect(causes).toEqual([])
+          }
+        }).pipe(Effect.provide(Watcher.nativeLayer)),
+      ),
+    ),
+  )
 })
 
 describe("Watcher node fallback (#968)", () => {
