@@ -31,6 +31,7 @@ import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import type { MessageDecodeError } from "./error.js"
 import { ProjectTable } from "../project/sql.js"
 import { ModelRouteLog } from "../model-route-log.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -502,7 +503,7 @@ function run(db: DatabaseService, event: MessageEvent) {
 function assistantReads(
   db: DatabaseService,
   event: MessageEvent,
-  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined>,
+  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined, MessageDecodeError>,
 ): Pick<Writes, "getCurrentAssistant" | "getLatestAssistant" | "getAssistant"> {
   const latest = Effect.gen(function* () {
     const row = yield* db
@@ -514,7 +515,7 @@ function assistantReads(
       .get()
       .pipe(Effect.orDie)
     if (!row) return
-    const message = yield* decode(row)
+    const message = yield* decode(row).pipe(Effect.catch(() => Effect.succeed(undefined)))
     return message?.type === "assistant" ? message : undefined
   })
   return {
@@ -626,7 +627,7 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
   const reads = assistantReads(db, event, (row) =>
     SessionHistory.withParts(db, [row]).pipe(
       Effect.flatMap(([withParts = row]) =>
-        SessionHistory.decodeMessageRow(withParts).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        SessionHistory.decodeMessageRow(withParts),
       ),
     ),
   )
@@ -676,11 +677,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
    */
   const prepareAssistantParts = Effect.fnUntraced(function* (messageID: SessionMessage.ID, carry: boolean) {
     const row = yield* db
-      .select({
-        id: SessionMessageTable.id,
-        seq: SessionMessageTable.seq,
-        inlineCount: sql<number>`json_array_length(${SessionMessageTable.data}, '$.content')`,
-      })
+      .select({ seq: SessionMessageTable.seq })
       .from(SessionMessageTable)
       .where(
         and(
@@ -692,21 +689,16 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .get()
       .pipe(Effect.orDie)
     if (!row) return
-    const full =
-      row.inlineCount > 0
-        ? yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(eq(SessionMessageTable.id, messageID))
-            .get()
-            .pipe(Effect.orDie)
-        : undefined
-    // An undecodable legacy row fails typed as MessageDecodeError; there is nothing readable to
-    // carry into part rows, so the migration is skipped and the write below still proceeds.
-    const message: SessionMessage.Info | undefined = full
-      ? yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
-      : undefined
-    if (full && message?.type === "assistant") {
+    const full = yield* db
+      .select()
+      .from(SessionMessageTable)
+      .where(and(eq(SessionMessageTable.id, messageID), eq(SessionMessageTable.session_id, event.data.sessionID)))
+      .get()
+      .pipe(Effect.orDie)
+    if (!full) return
+    // Part writes must not hide corrupt inline content; report the row's typed decode error before mutating parts.
+    const message = yield* SessionHistory.decodeMessageRow(full)
+    if (message.type === "assistant" && message.content.length > 0) {
       if (carry) {
         // An older build that wrote inline content while part rows existed leaves both shapes on one message.
         // Keep the rows and append the inline parts after them, so a downgrade and re-upgrade loses nothing.
@@ -763,9 +755,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .run()
       .pipe(Effect.orDie)
   }
-  const reads = assistantReads(db, event, (row) =>
-    SessionHistory.decodeMessageRow(row).pipe(Effect.catch(() => Effect.succeed(undefined))),
-  )
+  const reads = assistantReads(db, event, (row) => SessionHistory.decodeMessageRow(row))
   return {
     ...reads,
     appendAssistantPart(messageID, part) {
@@ -1062,7 +1052,10 @@ const layer = Layer.effectDiscard(
   }),
 )
 
-function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): Effect.Effect<void> {
+function projectSession(
+  db: DatabaseService,
+  event: SessionEvent.DurableEvent,
+): Effect.Effect<void, MessageDecodeError> {
   switch (event.type) {
     case SessionEvent.Created.type:
       return Effect.gen(function* () {
