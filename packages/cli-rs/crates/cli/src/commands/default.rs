@@ -132,7 +132,7 @@ fn not_a_directory(directory: &str) -> error::Result<()> {
 /// A remote server may not see the client's working directory; fall back to the server's directory.
 async fn server_directory(client: &Client, directory: &str) -> error::Result<String> {
     let location = Some(LocationQueryInput { directory: Some(directory.to_owned()) });
-    if let Ok(listed) = client.file_list(&FileListInput { location, path: None }).await {
+    if let Ok(listed) = client.file_list(&FileListInput { location, path: None, ..FileListInput::default() }).await {
         return Ok(listed.location.directory.0);
     }
     let info =
