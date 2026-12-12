@@ -121,12 +121,14 @@ it.live("waits on its own connection until the process exits", () =>
   }),
 )
 
-it.effect("keeps command-start and pipe-list requests alive through six seconds of daemon work", () =>
+it.effect("keeps command-start, metadata, and pipe-list requests alive through six seconds of daemon work", () =>
   Effect.gen(function* () {
     const { root, directory } = yield* temporaryRuntime()
     const socketPath = path.join(directory, "daemon.sock")
     const createReceived = deferred<void>()
     const createReply = deferred<object>()
+    const metadataReceived = deferred<void>()
+    const metadataReply = deferred<object>()
     const listReceived = deferred<void>()
     const listReply = deferred<object>()
     yield* listen(socketPath, (_socket, request) => {
@@ -134,6 +136,10 @@ it.effect("keeps command-start and pipe-list requests alive through six seconds 
       if (request.op === "create_pipe") {
         createReceived.resolve(undefined)
         return createReply.promise
+      }
+      if (request.op === "set_metadata") {
+        metadataReceived.resolve(undefined)
+        return metadataReply.promise
       }
       if (request.op === "list") {
         listReceived.resolve(undefined)
@@ -181,6 +187,14 @@ it.effect("keeps command-start and pipe-list requests alive through six seconds 
       },
     })
     expect(yield* Fiber.join(starting)).toMatchObject({ type: "created", process: { mode: "pipe" } })
+
+    const updating = yield* daemon.request({ op: "set_metadata", id: 1, metadata: { phase: "running" } }).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    yield* Effect.promise(() => metadataReceived.promise)
+    yield* TestClock.adjust(Duration.seconds(6))
+    metadataReply.resolve({ type: "ok" })
+    expect(yield* Fiber.join(updating)).toEqual({ type: "ok" })
 
     const listing = yield* daemon.requestIfRunning({ op: "list", mode: "pipe" }).pipe(
       Effect.forkScoped({ startImmediately: true }),
