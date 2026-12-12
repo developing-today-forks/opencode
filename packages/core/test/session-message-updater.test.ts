@@ -122,6 +122,65 @@ describe("SessionMessageUpdater unrepresentable timestamps (#2926)", () => {
     expect(updated[0]?.retry && DateTime.toEpochMillis(updated[0].retry.at)).toBe(3000)
   })
 
+  test("a fractional event timestamp truncates like the pre-#2936 Date conversion (#3123)", async () => {
+    const { adapter, appended } = makeAdapter()
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_3123_fractional",
+          type: "session.agent.selected",
+          created: 1700000000000.5,
+          durable,
+          data: { sessionID, agent: Agent.ID.make("other") },
+        }),
+      ),
+    )
+    expect(appended).toHaveLength(1)
+    expect(appended[0]?.type).toBe("agent-switched")
+    expect(DateTime.toEpochMillis(appended[0]!.time.created)).toBe(1700000000000)
+  })
+
+  test("a content update with an out-of-range reasoning time.created skips the replace instead of defecting (#3123)", async () => {
+    const { adapter, replaced } = makeAdapter()
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_3123_bad_reasoning",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: {
+            sessionID,
+            messageID: assistantID,
+            content: [{ type: "reasoning", text: "thinking", time: { created: 1e30 } }],
+          },
+        }),
+      ),
+    )
+    expect(replaced).toHaveLength(0)
+
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_3123_good_reasoning",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: {
+            sessionID,
+            messageID: assistantID,
+            content: [{ type: "reasoning", text: "thinking", time: { created: 5000 } }],
+          },
+        }),
+      ),
+    )
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]?.[0]).toMatchObject({ type: "reasoning", text: "thinking" })
+  })
+
   test("a content update with stale-shape legacy content skips the replace instead of defecting", async () => {
     const { adapter, replaced } = makeAdapter()
     await Effect.runPromise(
