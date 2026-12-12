@@ -10,7 +10,7 @@ import { OauthDPoP } from "@opencode/core/oauth/dpop"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
-import { GoogleAIPlanPlugin } from "@opencode/core/plugin/provider/google-ai-plan"
+import { GoogleAIPlanPlugin, googleAIPlanErrorMaxResponseBytes } from "@opencode/core/plugin/provider/google-ai-plan"
 import { expect } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -371,6 +371,62 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
       ),
     )
     expect(disabled).toMatchObject({ status: 403 })
+  }),
+)
+
+it.effect("bounds error-body inspection with a status-only fallback on oversized bodies", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const respond = (response: Response) =>
+      hooks
+        .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
+        .pipe(
+          Effect.flatMap((event) =>
+            Effect.promise(async () => ({
+              status: event.response.status,
+              retryAfter: event.response.headers.get("retry-after"),
+              body: await event.response.text(),
+            })),
+          ),
+        )
+
+    // Oversized declared length: classification is skipped, status + Retry-After preserved.
+    const declared = yield* respond(
+      new Response(JSON.stringify({ error: { message: "Quota exceeded for requests per minute." } }), {
+        status: 429,
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(googleAIPlanErrorMaxResponseBytes + 1),
+          "Retry-After": "42",
+        },
+      }),
+    )
+    expect(declared).toMatchObject({ status: 429, retryAfter: "42" })
+    expect(declared.body).toContain("Google request failed (429).")
+    expect(declared.body).not.toContain("Quota exceeded")
+
+    // Oversized streamed body (no declared length): bounded in flight, same fallback.
+    const chunk = new TextEncoder().encode("x".repeat(16 * 1024))
+    let sent = 0
+    const streamed = yield* respond(
+      new Response(
+        new ReadableStream({
+          pull(controller: ReadableStreamDefaultController<Uint8Array>) {
+            if (sent > googleAIPlanErrorMaxResponseBytes) {
+              controller.close()
+              return
+            }
+            sent += chunk.byteLength
+            controller.enqueue(chunk)
+          },
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      ),
+    )
+    expect(streamed.status).toBe(403)
+    expect(streamed.body).toContain("Google request failed (403).")
+    expect(streamed.body.length).toBeLessThan(1024)
   }),
 )
 
