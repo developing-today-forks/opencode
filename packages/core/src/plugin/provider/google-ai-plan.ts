@@ -185,7 +185,8 @@ export const GoogleAIPlanPlugin = define({
         const text = yield* Effect.tryPromise({
           try: () =>
             readBoundedResponseText(
-              event.response.clone(),
+              // The hook event carries undici's Response; the bounded reader takes the DOM type.
+              event.response.clone() as unknown as Response,
               googleAIPlanErrorMaxResponseBytes,
               () => new Error(`Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`),
             ),
