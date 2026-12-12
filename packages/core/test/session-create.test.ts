@@ -54,7 +54,10 @@ const importConflictBus = Bus.configured({ persist: true }).mapLayer((layer) =>
       return Bus.Service.of({
         ...bus,
         publish: (definition, data, options) => {
-          if (definition === SessionEvent.Created && "title" in data && data.title === "Fleet rejected import")
+          if (
+            definition.type === SessionEvent.Created.type &&
+            (data as unknown as { title?: unknown }).title === "Fleet rejected import"
+          )
             return Effect.die(new SessionProjector.SessionAlreadyProjected())
           return bus.publish(definition, data, options)
         },
