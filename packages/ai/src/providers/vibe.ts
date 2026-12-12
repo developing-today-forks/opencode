@@ -32,7 +32,7 @@ import { VibeAuth, type CredentialSources } from "./vibe-auth.js"
 
 export const id = ProviderID.make("_vibe")
 
-export type ProviderOptionsInput = MistralChat.ProviderOptionsInput
+export type ProviderOptionsInput = MistralChat.NativeOptionsInput
 export type OptionsInput = ProviderOptionsInput
 
 export type Config = Omit<RequestOptions, "providerOptions"> & {

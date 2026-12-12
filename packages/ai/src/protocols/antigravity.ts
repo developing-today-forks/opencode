@@ -31,7 +31,7 @@ import {
   type FinishReason,
   type LLMRequest,
   type ProviderMetadata,
-  type ProviderOptions,
+  type NativeOptions,
   type MediaPart,
   type ToolDefinition,
 } from "../schema/index.js"
@@ -49,7 +49,7 @@ const PROJECT = "aicode-consumers"
 // original signature was lost; the fork's Gemini protocol uses the same fallback.
 const SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
 
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 export type ProviderOptionsInput = OptionsInput
 
 // =============================================================================

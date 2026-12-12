@@ -56,7 +56,7 @@ export const OAUTH_BETA_HEADER = "claude-code-20250219,oauth-2025-04-20"
 export const CLI_USER_AGENT = "claude-cli/2.1.325 (external, cli)"
 
 export type OptionsInput = AnthropicMessages.OptionsInput
-export type ProviderOptionsInput = AnthropicMessages.ProviderOptionsInput
+export type ProviderOptionsInput = AnthropicMessages.NativeOptionsInput
 
 /**
  * The harness env block's git-repo line (emitted by the core

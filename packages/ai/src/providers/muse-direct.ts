@@ -22,12 +22,12 @@ import { Api } from "../api.js"
 import type { RequestOptions } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
 import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
-import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
+import type { OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export const id = ProviderID.make("_muse")
 const baseURL = "https://api.meta.ai/v1"
 
-export type ProviderOptionsInput = OpenResponsesProviderOptionsInput
+export type ProviderOptionsInput = OpenResponsesNativeOptionsInput
 
 export type LanguageModelOptions = Omit<RequestOptions, "providerOptions"> & {
   readonly baseURL?: string
