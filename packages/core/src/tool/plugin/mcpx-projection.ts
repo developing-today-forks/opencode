@@ -254,7 +254,7 @@ export const projectTools = async (
             const body: any = {
               server: ns,
               tool: toolName,
-              arguments: args || {},
+              args: args ?? {},
             }
             if (sessionID) body.session = sessionID
 
