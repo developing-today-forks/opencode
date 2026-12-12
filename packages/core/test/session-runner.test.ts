@@ -6113,7 +6113,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.session.wait(sessionID)
   })
 
-  scenario("durably fails local tools left running by a prior process before continuing", function* (s) {
+  scenario("recovers a tool call interrupted after its side effect without repeating it", function* (s) {
     yield* s.admit("Recover interrupted tool")
     yield* SessionInbox.promote(s.db, s.bus, sessionID, "steer")
     const assistantMessageID = SessionMessage.ID.create()
@@ -6143,12 +6143,16 @@ describe("SessionRunnerLLM", () => {
       input: { text: "stale" },
       executed: false,
     })
+    // The prior process completed the external effect but died before recording Tool.Success.
+    // The persisted running call is the deterministic restart boundary for this regression.
+    s.executions.push("stale")
     s.requests.length = 0
     yield* s.llm.push([])
     yield* s.resume
 
     expect(s.requests).toHaveLength(1)
     expect(messageRoles(s.requests[0])).toEqual(["user", "assistant", "tool"])
+    expect(s.executions).toEqual(["stale"])
     expect(yield* s.context).toMatchObject([
       Expected.user("Recover interrupted tool"),
       Expected.assistant({}, [
