@@ -154,3 +154,64 @@ describe("SessionMessageUpdater unrepresentable timestamps (#2926)", () => {
     expect(replaced[0]?.[0]).toMatchObject({ type: "text", text: "hi" })
   })
 })
+
+describe("SessionMessageUpdater representable fractional timestamps (#3123)", () => {
+  test("an event with a fractional created projects the truncated time instead of the epoch", async () => {
+    const { adapter, appended } = makeAdapter()
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_6",
+          type: "session.agent.selected",
+          created: 1700000000000.5,
+          durable,
+          data: { sessionID, agent: Agent.ID.make("other") },
+        }),
+      ),
+    )
+    expect(appended).toHaveLength(1)
+    expect(appended[0]?.type).toBe("agent-switched")
+    expect(DateTime.toEpochMillis(appended[0]!.time.created)).toBe(1700000000000)
+  })
+
+  test("a content update with an out-of-range reasoning time skips the replace instead of defecting", async () => {
+    const { adapter, replaced } = makeAdapter()
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_7",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: {
+            sessionID,
+            messageID: assistantID,
+            content: [{ type: "reasoning", text: "thinking", time: { created: 1e30 } }],
+          },
+        }),
+      ),
+    )
+    expect(replaced).toHaveLength(0)
+
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_8",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: {
+            sessionID,
+            messageID: assistantID,
+            content: [{ type: "reasoning", text: "thinking", time: { created: 4000 } }],
+          },
+        }),
+      ),
+    )
+    expect(replaced).toHaveLength(1)
+    expect(replaced[0]?.[0]).toMatchObject({ type: "reasoning", text: "thinking" })
+  })
+})

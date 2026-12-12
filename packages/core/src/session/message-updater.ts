@@ -47,10 +47,15 @@ const maxEpochMillis = 8_640_000_000_000_000
  * step/retry payloads accept any finite (or merely non-negative) number, so a corrupt/legacy row or a
  * nanos-unit writer slip holds a value DateTime.makeUnsafe throws on, which would defect the whole live
  * projection — and the publish carrying it (opencode#2926; session precedent in session/info.ts,
- * #2820/#2870).
+ * #2820/#2870). Fractional values truncate toward zero, matching the previous `new Date(millis)`
+ * conversion, so a valid finite `1700000000000.5` still projects as `1700000000000` instead of the epoch.
  */
-const representable = (millis: number) =>
-  !Number.isInteger(millis) || Math.abs(millis) > maxEpochMillis ? undefined : DateTime.makeUnsafe(millis)
+const representable = (millis: number) => {
+  const truncated = Math.trunc(millis)
+  return !Number.isFinite(truncated) || Math.abs(truncated) > maxEpochMillis
+    ? undefined
+    : DateTime.makeUnsafe(truncated)
+}
 
 const settleAssistant = (draft: DraftAssistant, completed: DateTime.Utc, error?: SessionMessage.Idle["error"]) => {
   if (draft.time.completed !== undefined) return
@@ -120,10 +125,13 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.message.content.updated": (event) =>
         Effect.gen(function* () {
           // Content outside every known shape cannot be projected; skip the event instead of
-          // throwing a defect out of the projection.
+          // throwing a defect out of the projection. The decode can also die, not just fail:
+          // an out-of-range time inside a part passes Schema.Finite and then throws in
+          // DateTime.makeUnsafe, which Effect does not convert into a schema issue, so the
+          // whole cause — not only the parse error — is caught here.
           const parts: ReadonlyArray<SessionMessage.AssistantContent> | undefined = yield* decodeAssistantContent(
             event.data.content,
-          ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          ).pipe(Effect.catchAllCause(() => Effect.succeed(undefined)))
           if (!parts) return
           yield* adapter.replaceAssistantParts(event.data.messageID, parts)
         }),
