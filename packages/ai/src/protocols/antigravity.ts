@@ -548,6 +548,7 @@ const Event = Schema.Struct({
   response: optionalNull(InnerResponse),
   candidates: optionalNull(Schema.Array(Candidate)),
   usageMetadata: optionalNull(UsageMetadata),
+  promptFeedback: optionalNull(Schema.Unknown),
   error: Schema.optional(Schema.Unknown),
 })
 type Event = typeof Event.Type

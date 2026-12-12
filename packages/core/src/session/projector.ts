@@ -1163,7 +1163,15 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         const input = yield* SessionInbox.projectDelivered(db, {
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
-        })
+        }).pipe(
+          Effect.catchTag("SessionInbox.LifecycleConflict", (conflict) =>
+            Effect.logWarning("session inbox row skipped during delivery", {
+              inboxID: conflict.id,
+              sessionID: event.data.sessionID,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (!input) return
         const time = { created: tolerantRequiredTime(event.created) }
         if (input.type === "user")
           yield* insertMessage(db, event, {
