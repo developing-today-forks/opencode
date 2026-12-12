@@ -4,7 +4,7 @@ import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Exit } from "effect"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -20,6 +20,7 @@ import {
   GithubCopilotPlugin,
   slowDownWaitMs,
   utilityTitle,
+  utilityTitleMaxResponseBytes,
 } from "@opencode/core/plugin/provider/github-copilot"
 import { Message, SystemPart } from "@opencode/ai/effect"
 import { Provider } from "@opencode/core/provider"
@@ -291,6 +292,19 @@ describe("GithubCopilotPlugin", () => {
     }),
   )
 
+  it.effect("registers GitHub Copilot device OAuth", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const integrations = yield* Integration.Service
+      expect((yield* integrations.get(Integration.ID.make("github-copilot")))?.methods).toContainEqual({
+        id: Integration.MethodID.make("device"),
+        type: "oauth",
+        label: "Login with GitHub Copilot",
+        form: expect.any(Array),
+      })
+    }),
+  )
+
   it.effect("removes the generic key method and reads COPILOT_GITHUB_TOKEN instead of GITHUB_TOKEN", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
@@ -477,6 +491,150 @@ describe("GithubCopilotPlugin", () => {
     )
   })
 
+  it.live("names sessions with the utility model as a free background request", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ url?: string; init?: RequestInit }> = []
+      const title = yield* utilityTitle(
+        {
+          ...utilityInput(() => Response.json({ choices: [{ message: { content: "  Speed Up Python Script\n" } }] })),
+          fetch: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+            seen.push({ url: String(input), init })
+            return Response.json({ choices: [{ message: { content: "  Speed Up Python Script\n" } }] })
+          },
+        },
+        titleRequest,
+      )
+      expect(title).toBe("Speed Up Python Script")
+      expect(seen[0]?.url).toBe("https://api.githubcopilot.com/chat/completions")
+      const headers = new Headers(seen[0]?.init?.headers)
+      expect(headers.get("authorization")).toBe("Bearer test-token")
+      expect(headers.get("x-interaction-type")).toBe("agent-session-name-generation")
+      expect(headers.get("x-interaction-id")).toBe("ses_title")
+      expect(headers.get("x-initiator")).toBe("agent")
+      expect(headers.get("x-github-api-version")).toBe("2026-08-01")
+      expect(JSON.parse(String(seen[0]?.init?.body))).toEqual({
+        model: "gpt-4o-mini",
+        stream: false,
+        max_tokens: 32,
+        messages: [
+          { role: "system", content: "You are a title generator." },
+          { role: "user", content: "how do I make my python script faster" },
+        ],
+      })
+    }),
+  )
+
+  it.effect("sends the utility title request through the host's fetch", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const providers = yield* Provider.Service
+      const hooks = yield* PluginHooks.Service
+      const requests: string[] = []
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          requests.push(request.url)
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              data: [
+                {
+                  model_picker_enabled: true,
+                  id: "gpt-4o-mini",
+                  name: "GPT-4o mini",
+                  version: "gpt-4o-mini",
+                  capabilities: {
+                    family: "gpt-4o-mini",
+                    limits: { max_output_tokens: 1, max_prompt_tokens: 1 },
+                    supports: { tool_calls: true },
+                  },
+                },
+              ],
+            }),
+          )
+        }),
+      )
+      const sent: string[] = []
+      const outbound = Object.assign(
+        async (input: Parameters<typeof fetch>[0]) => {
+          sent.push(String(input))
+          return Response.json({ choices: [{ message: { content: "Faster Python" } }] })
+        },
+        { preconnect: fetch.preconnect },
+      )
+      yield* providers.transform((draft) => {
+        draft.update(Provider.ID.githubCopilot, () => {})
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("github-copilot"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("device"),
+          access: "token",
+          refresh: "token",
+          expires: 0,
+        }),
+      })
+      yield* addPlugin().pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provideService(FetchHttpClient.Fetch, outbound),
+      )
+      yield* advance(() => requests.some((url) => url.endsWith("/models")))
+      yield* drain
+
+      const event = yield* hooks.trigger("session", "title", {
+        ...titleRequest,
+        model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make("gpt-5") }),
+      })
+      expect(event.result).toBe("Faster Python")
+      expect(sent).toEqual(["https://api.githubcopilot.com/chat/completions"])
+    }),
+  )
+
+  it.live("fails the utility title on rate limits so the billable path can run", () =>
+    Effect.gen(function* () {
+      const error = yield* utilityTitle(
+        utilityInput(() => new Response("slow down", { status: 429 })),
+        titleRequest,
+      ).pipe(Effect.flip)
+      expect(String(error)).toContain("429")
+    }),
+  )
+
+  it.live("fails the utility title on a declared oversized response before reading it", () =>
+    Effect.gen(function* () {
+      const error = yield* utilityTitle(
+        utilityInput(
+          () =>
+            new Response("small body, lying header", {
+              headers: { "content-length": String(utilityTitleMaxResponseBytes + 1) },
+            }),
+        ),
+        titleRequest,
+      ).pipe(Effect.flip)
+      expect(String(error)).toContain("exceeded")
+    }),
+  )
+
+  it.live("fails the utility title on a streamed oversized response with no declared length", () =>
+    Effect.gen(function* () {
+      const error = yield* utilityTitle(
+        utilityInput(
+          () =>
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode("x".repeat(utilityTitleMaxResponseBytes + 1)))
+                  controller.close()
+                },
+              }),
+            ),
+        ),
+        titleRequest,
+      ).pipe(Effect.flip)
+      expect(String(error)).toContain("exceeded")
+    }),
+  )
+
   it.live("fails the utility title on an empty completion", () =>
     Effect.gen(function* () {
       const error = yield* utilityTitle(
@@ -549,6 +707,14 @@ describe("GithubCopilotPlugin", () => {
         }),
       )
       expect(event.request.headers.get("x-initiator")).toBe("agent")
+    }),
+  )
+
+  it.effect("classifies session generation requests as agent interactions", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const event = yield* modelRequest((yield* sessions()).parent, "generate")
+      expect(event.headers).toEqual({ "X-Interaction-Type": "conversation-agent", "X-Interaction-Id": event.sessionID })
     }),
   )
 
