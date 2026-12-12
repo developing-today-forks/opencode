@@ -3499,7 +3499,7 @@ describe("fetchAllQuota total run deadline (#2883)", () => {
       return new Response("{}", { status: 401, headers: { "content-type": "application/json" } })
     }
     const started = Date.now()
-    const groups = await fetchAllQuota(legCtx(fetchImpl), { deadlineMs: 5_000, totalDeadlineMs: 150 })
+    const groups = await fetchAllQuota(legCtx(fetchImpl), { deadlineMs: 5_000, totalDeadlineMs: 1_000 })
     const elapsed = Date.now() - started
     // Serial per-leg deadlines would take ~10s for two stalled legs.
     expect(elapsed).toBeLessThan(5_000)
