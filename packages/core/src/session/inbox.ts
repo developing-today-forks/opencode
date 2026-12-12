@@ -448,8 +448,8 @@ export const projectDelivered = Effect.fn("SessionInbox.projectDelivered")(funct
     .get()
     .pipe(Effect.orDie)
   if (!deleted) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
-  // The row is already consumed inside the projector transaction. Preserve the
-  // typed lifecycle failure so the transaction can abort without a fiber defect.
+  // Preserve the typed lifecycle failure so the projector can log and skip the
+  // consumed poison row without raising a fiber defect.
   return yield* delivered(deleted)
 })
 
