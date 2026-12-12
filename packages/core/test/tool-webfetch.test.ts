@@ -689,14 +689,43 @@ describe("WebFetchTool registration", () => {
           content: [{ type: "text", text: "caf\u00e9 \u20ac" }],
         })
       }
-      // An unknown charset label falls back to UTF-8 instead of failing the fetch.
       reset()
       respond = () =>
-        Effect.succeed(new Response("hello", { headers: { "content-type": "text/plain; charset=x-unknown-charset" } }))
+        Effect.succeed(
+          new Response(Uint8Array.from([0x63, 0x61, 0x66, 0xe9]), {
+            headers: { "content-type": "text/plain; charset=x-unknown-charset" },
+          }),
+        )
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
-        status: "completed",
-        content: [{ type: "text", text: "hello" }],
+        status: "error",
+        error: { message: "Unsupported charset label: x-unknown-charset" },
       })
+    }),
+  )
+
+  it.effect("decodes non-UTF-8 HTML before returning HTML, text, or Markdown", () =>
+    Effect.gen(function* () {
+      const registry = yield* Tool.Service
+      // "café & €" encoded as windows-1252 bytes inside HTML.
+      const bytes = Uint8Array.from([
+        0x3c, 0x70, 0x3e, 0x63, 0x61, 0x66, 0xe9, 0x20, 0x26, 0x61,
+        0x6d, 0x70, 0x3b, 0x20, 0x80, 0x3c, 0x2f, 0x70, 0x3e,
+      ])
+      for (const [format, expected] of [
+        ["html", "<p>café &amp; €</p>"],
+        ["text", "café & €"],
+        ["markdown", "café & €"],
+      ] as const) {
+        reset()
+        respond = () =>
+          Effect.succeed(
+            new Response(bytes, { headers: { "content-type": "text/html; charset=windows-1252" } }),
+          )
+        expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format }))).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: expected }],
+        })
+      }
     }),
   )
 

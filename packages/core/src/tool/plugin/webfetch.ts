@@ -129,7 +129,8 @@ const decodeBody = (body: Uint8Array, contentType: string) => {
     try {
       return new TextDecoder(charset).decode(body)
     } catch {
-      // Unknown or unsupported charset label: fall through to the UTF-8 default.
+      // A declared but unsupported charset must not silently return corrupted UTF-8 text.
+      throw new Error(`Unsupported charset label: ${charset}`)
     }
   }
   return new TextDecoder().decode(body)
@@ -206,7 +207,10 @@ export const Plugin = {
                   orElse: () => Effect.fail(new Error("Request timed out")),
                 }),
               )
-              const content = decodeBody(body, contentType)
+              const content = yield* Effect.try({
+                try: () => decodeBody(body, contentType),
+                catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+              })
               const output = yield* Effect.try({
                 try: () => convert(content, contentType, input.format),
                 catch: (error) => error,
