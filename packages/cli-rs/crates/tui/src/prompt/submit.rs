@@ -227,6 +227,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         (Mode::Normal, Some((name, arguments))) => {
             let input = SessionCommandInput {
                 session_id: target.clone(),
+                id: None,
                 name,
                 text: arguments,
                 files,
