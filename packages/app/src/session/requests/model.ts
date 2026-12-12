@@ -244,7 +244,9 @@ export function createSessionRequestModel() {
           .sync(id, { children: true })
           .then(() => {
             const rootID = owner()
+
             if (!rootID || rootID === id) return
+
             return data.session
               .sync(rootID, { children: true })
               .then(() => data.session.sync(rootID, { children: true }))
@@ -306,7 +308,7 @@ export function createSessionRequestModel() {
   const scripts = createMemo(() => (primary() ? running.scripts() : []))
 
   const cancelJob = (id: string) =>
-    serverSDK.api.experimental.job.cancel({ id }).catch((error: unknown) => {
+    serverSDK.api.experimental.job.cancel({ id }).catch((error) => {
       // The job is already gone (finished and consumed, or never existed): nothing to cancel.
       if (isJobNotFoundError(error)) return
       throw error
