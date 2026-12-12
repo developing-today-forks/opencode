@@ -46,6 +46,8 @@ impl InboxExt for SessionInboxInfo {
             Self::Synthetic(item) => item.delivery = delivery,
             Self::Compaction(item) => item.delivery = delivery,
             Self::Move(item) => item.delivery = delivery,
+            Self::Shell(item) => item.delivery = delivery,
+            Self::Command(item) => item.delivery = delivery,
             Self::Unknown(value) => {
                 if let Some(object) = value.as_object_mut() {
                     object.insert("delivery".into(), delivery.as_str().into());
