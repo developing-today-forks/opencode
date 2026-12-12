@@ -109,6 +109,7 @@ export const ComposerAnswer = {
       composerPreview={(finish) => (
         <SessionQuestionDockClassic
           request={composerAnswerRequest}
+          onSubmit={() => {}}
           composer
           respond={(action) =>
             finish(
