@@ -119,14 +119,19 @@ export const withParts = Effect.fnUntraced(function* (
   return rows.map((row) => {
     const parts = partsByMessage.get(row.id)
     if (!parts) return row
-    const inline = "content" in row.data ? row.data.content : undefined
+    const inline =
+      typeof row.data === "object" && row.data !== null && !Array.isArray(row.data) && "content" in row.data
+        ? row.data.content
+        : undefined
     return { ...row, data: { ...row.data, content: Array.isArray(inline) ? [...parts, ...inline] : parts } }
   })
 })
 
 // Every stored message row decodes through here, so rows written in older shapes are upgraded in one place.
 const rowInput = (row: typeof SessionMessageTable.$inferSelect) => ({
-  ...SessionLegacy.message(row.type, row.data),
+  ...(typeof row.data === "object" && row.data !== null && !Array.isArray(row.data)
+    ? SessionLegacy.message(row.type, row.data)
+    : {}),
   id: row.id,
   type: row.type,
 })

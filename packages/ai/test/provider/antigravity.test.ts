@@ -997,6 +997,17 @@ it.effect("Antigravity stream: prompt blocks without usage still finish as conte
   }),
 )
 
+it.effect("Antigravity stream: unwrapped prompt blocks finish as content-filter", () =>
+  Effect.gen(function* () {
+    const response = yield* generateResponse(ai.request({ model, prompt: "blocked prompt" })).pipe(
+      Effect.provide(
+        fixedResponse(sseEvents({ promptFeedback: { blockReason: "SAFETY" } })),
+      ),
+    )
+    expect(response.finish).toMatchObject({ reason: "content-filter", raw: "SAFETY" })
+  }),
+)
+
 it.effect("Antigravity upstream 429 with quota body classifies as a quota failure", () =>
   Effect.gen(function* () {
     const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(

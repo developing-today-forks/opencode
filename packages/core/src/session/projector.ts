@@ -502,7 +502,7 @@ function run(db: DatabaseService, event: MessageEvent) {
 function assistantReads(
   db: DatabaseService,
   event: MessageEvent,
-  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined>,
+  decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info | undefined, Error>,
 ): Pick<Writes, "getCurrentAssistant" | "getLatestAssistant" | "getAssistant"> {
   const latest = Effect.gen(function* () {
     const row = yield* db
@@ -514,7 +514,7 @@ function assistantReads(
       .get()
       .pipe(Effect.orDie)
     if (!row) return
-    const message = yield* decode(row)
+    const message = yield* decode(row).pipe(Effect.catch(() => Effect.succeed(undefined)))
     return message?.type === "assistant" ? message : undefined
   })
   return {
@@ -540,8 +540,8 @@ function assistantReads(
           .get()
           .pipe(Effect.orDie)
         if (!row) return
-        const message = yield* decode(row)
-        return message?.type === "assistant" ? message : undefined
+        const message = yield* decode(row).pipe(Effect.catch(() => Effect.succeed(null)))
+        return message === null ? null : message?.type === "assistant" ? message : undefined
       })
     },
   }
@@ -626,7 +626,7 @@ function messageWrites(db: DatabaseService, event: MessageEvent): Writes {
   const reads = assistantReads(db, event, (row) =>
     SessionHistory.withParts(db, [row]).pipe(
       Effect.flatMap(([withParts = row]) =>
-        SessionHistory.decodeMessageRow(withParts).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        SessionHistory.decodeMessageRow(withParts),
       ),
     ),
   )
@@ -676,11 +676,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
    */
   const prepareAssistantParts = Effect.fnUntraced(function* (messageID: SessionMessage.ID, carry: boolean) {
     const row = yield* db
-      .select({
-        id: SessionMessageTable.id,
-        seq: SessionMessageTable.seq,
-        inlineCount: sql<number>`json_array_length(${SessionMessageTable.data}, '$.content')`,
-      })
+      .select({ seq: SessionMessageTable.seq })
       .from(SessionMessageTable)
       .where(
         and(
@@ -692,21 +688,38 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .get()
       .pipe(Effect.orDie)
     if (!row) return
-    const full =
-      row.inlineCount > 0
-        ? yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(eq(SessionMessageTable.id, messageID))
-            .get()
-            .pipe(Effect.orDie)
+    const full = yield* db
+      .select()
+      .from(SessionMessageTable)
+      .where(and(eq(SessionMessageTable.id, messageID), eq(SessionMessageTable.session_id, event.data.sessionID)))
+      .get()
+      .pipe(Effect.orDie)
+    if (!full) return
+    const decoded = yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    const inlineData =
+      !decoded &&
+      typeof full.data === "object" &&
+      full.data !== null &&
+      !Array.isArray(full.data) &&
+      "content" in full.data
+        ? { ...full.data, content: [] }
         : undefined
-    // An undecodable legacy row fails typed as MessageDecodeError; there is nothing readable to
-    // carry into part rows, so the migration is skipped and the write below still proceeds.
-    const message: SessionMessage.Info | undefined = full
-      ? yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    const repaired = inlineData
+      ? yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
+          Effect.catch(() => Effect.succeed(undefined)),
+        )
       : undefined
-    if (full && message?.type === "assistant") {
+    if (!decoded && !repaired) return
+    if (inlineData && repaired) {
+      yield* db
+        .update(SessionMessageTable)
+        .set({ data: inlineData })
+        .where(and(eq(SessionMessageTable.id, messageID), eq(SessionMessageTable.session_id, event.data.sessionID)))
+        .run()
+        .pipe(Effect.orDie)
+    }
+    const message = decoded ?? repaired!
+    if (message.type === "assistant" && message.content.length > 0) {
       if (carry) {
         // An older build that wrote inline content while part rows existed leaves both shapes on one message.
         // Keep the rows and append the inline parts after them, so a downgrade and re-upgrade loses nothing.
@@ -763,9 +776,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .run()
       .pipe(Effect.orDie)
   }
-  const reads = assistantReads(db, event, (row) =>
-    SessionHistory.decodeMessageRow(row).pipe(Effect.catch(() => Effect.succeed(undefined))),
-  )
+  const reads = assistantReads(db, event, (row) => SessionHistory.decodeMessageRow(row))
   return {
     ...reads,
     appendAssistantPart(messageID, part) {
@@ -1163,7 +1174,15 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
         const input = yield* SessionInbox.projectDelivered(db, {
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
-        })
+        }).pipe(
+          Effect.catchTag("SessionInbox.LifecycleConflict", (conflict) =>
+            Effect.logWarning("session inbox row skipped during delivery", {
+              inboxID: conflict.id,
+              sessionID: event.data.sessionID,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (!input) return
         const time = { created: tolerantRequiredTime(event.created) }
         if (input.type === "user")
           yield* insertMessage(db, event, {

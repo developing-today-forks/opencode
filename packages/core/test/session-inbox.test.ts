@@ -15,7 +15,7 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(LayerNode.compile(LayerNode.group([Database.node, Bus.node, SessionInbox.node])))
 
 describe("SessionInbox", () => {
-  it.effect("skips corrupt stored rows instead of dying the whole read", () =>
+  it.effect("skips corrupt rows and keeps promotion failures typed", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const sessionID = Session.ID.make("ses_inbox_corrupt")
@@ -43,6 +43,7 @@ describe("SessionInbox", () => {
       const healthyShell = SessionMessage.ID.create()
       const corruptShell = SessionMessage.ID.create()
       const corruptTimestamp = SessionMessage.ID.create()
+      const corruptMove = SessionMessage.ID.create()
       yield* db
         .insert(SessionInboxTable)
         .values([
@@ -93,6 +94,16 @@ describe("SessionInbox", () => {
             // Beyond the representable DateTime range: makeUnsafe would throw.
             time_created: 9_007_199_254_740_991,
           },
+          {
+            id: corruptMove,
+            session_id: sessionID,
+            type: "move" as const,
+            // The selected steer cannot be promoted if its stored payload is malformed.
+            payload: { bogus: true } as never,
+            delivery: "steer" as const,
+            enqueued_seq: 6,
+            time_created: 1_700_000_000_000,
+          },
         ])
         .run()
         .pipe(Effect.orDie)
@@ -109,6 +120,19 @@ describe("SessionInbox", () => {
 
       const operations = yield* SessionInbox.pendingOperations(db, sessionID)
       expect(operations.map((item) => item.id)).toEqual([healthyShell])
+
+      const promotionError = yield* SessionInbox.nextPromotable(db, sessionID, "steer").pipe(Effect.flip)
+      expect(promotionError).toBeInstanceOf(SessionInbox.LifecycleConflict)
+      expect(promotionError.id).toBe(corruptMove)
+
+      const deliveryError = yield* SessionInbox.projectDelivered(db, { id: corruptUser, sessionID }).pipe(Effect.flip)
+      expect(deliveryError).toBeInstanceOf(SessionInbox.LifecycleConflict)
+      expect(deliveryError.id).toBe(corruptUser)
+
+      const boundary = yield* SessionInbox.boundary(db, sessionID, "input")
+      expect(boundary._tag).toBe("Promote")
+      if (boundary._tag === "Promote") expect(boundary.items.map((item) => item.id)).toEqual([healthyUser])
+      expect((yield* SessionInbox.list(db, sessionID)).map((item) => item.id)).toEqual([healthyUser, healthyShell])
     }),
   )
 })

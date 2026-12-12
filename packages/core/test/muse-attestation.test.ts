@@ -16,7 +16,7 @@
  * RE-RUN (laptop): cd packages/core && bun run test test/muse-attestation.test.ts
  */
 import { describe, expect, test } from "bun:test"
-import { AI, AIError, Message, StreamEvent, ToolCallPart, ToolResultPart, type TextResponse } from "@opencode/ai/effect"
+import { AI, AIError, Message, StreamEvent, ToolCallPart, ToolEntry, ToolResultPart, type TextResponse } from "@opencode/ai/effect"
 import { ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import { Meta } from "@opencode/ai/providers/meta"
 import { AISDK } from "@opencode/core/aisdk"
@@ -150,7 +150,9 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     }
 
     const aliased = MuseAttestation.aliasInput(namespacedInput, namespacedPlan)
-    expect(ProviderShared.flattenTools(aliased.tools ?? []).map((tool) => tool.name)).toEqual(["shell_tools_run_command"])
+    expect(ProviderShared.flattenTools((aliased.tools ?? []).map(ToolEntry.make)).map((tool) => tool.name)).toEqual([
+      "shell_tools_run_command",
+    ])
     expect(aliased.toolChoice).toMatchObject({ type: "tool", name: "shell_tools_run_command" })
     const history = aliased.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : []))
     expect(
@@ -188,7 +190,7 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     const names = MuseAttestation.toolNames(tools)
     expect(names).toEqual(["shell_tools_shell", "shell_tools_run_command"])
     expect(MuseAttestation.plan(names)).toBeUndefined()
-    expect(ProviderShared.flattenTools(tools)).toHaveLength(2)
+    expect(ProviderShared.flattenTools(tools.map(ToolEntry.make))).toHaveLength(2)
   })
 
   test("back-translation keys off the request's own plan (door deviation, recorded on #1443)", () => {

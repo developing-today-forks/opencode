@@ -550,6 +550,74 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("does not reinsert an existing undecodable assistant ID", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_existing_undecodable")
+      const started = {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      }
+      yield* bus.publish(SessionEvent.Step.Started, started)
+      yield* db.run(sql`update session_message set data = '42' where id = ${assistantMessageID}`)
+
+      yield* bus.publish(SessionEvent.Step.Started, started)
+      expect(
+        yield* db
+          .select({ id: SessionMessageTable.id })
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.id, assistantMessageID))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(1)
+    }),
+  )
+
+  it.effect("clears malformed inline content before part writes", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_poison_inline_parts")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      })
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('42')) where id = ${assistantMessageID}`,
+      )
+
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+      expect(
+        yield* db
+          .select({ data: SessionMessageTable.data })
+          .from(SessionMessageTable)
+          .where(eq(SessionMessageTable.id, assistantMessageID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toMatchObject({ data: { content: [] } })
+      expect(
+        yield* db
+          .select({ ordinal: SessionPartTable.ordinal })
+          .from(SessionPartTable)
+          .where(eq(SessionPartTable.message_id, assistantMessageID))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(1)
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "" }],
+      })
+    }),
+  )
+
   it.effect("checks session existence before resolving a missing message cursor", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
@@ -2945,6 +3013,23 @@ describe("SessionProjector", () => {
           messageID: corruptID,
         })
       }),
+  )
+
+  it.effect("returns a typed decode error when a malformed assistant envelope has part rows", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const store = yield* SessionStore.Service
+      const messageID = SessionMessage.ID.make("msg_malformed_envelope_with_parts")
+      yield* db.insert(SessionMessageTable).values(assistantRow(messageID, 0)).run().pipe(Effect.orDie)
+      yield* db.insert(SessionPartTable).values(textPart(messageID, 0, "part content")).run().pipe(Effect.orDie)
+      yield* db.run(sql`update session_message set data = '42' where id = ${messageID}`)
+
+      expect(yield* store.messages({ sessionID }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.MessageDecodeError",
+        sessionID,
+        messageID,
+      })
+    }),
   )
 
   it.effect("writes each assistant part as a session_part row when experimental.part_rows is unset", () =>
