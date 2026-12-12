@@ -46,6 +46,9 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 
+const importConflictBaseBus = LayerNode.compile(
+  LayerNode.group([Database.node, Bus.configured({ persist: true })]),
+)
 const importConflictBus = Layer.effect(
   Bus.Service,
   Effect.gen(function* () {
@@ -59,7 +62,7 @@ const importConflictBus = Layer.effect(
       },
     })
   }),
-).pipe(Layer.provide(Bus.configured({ persist: true })))
+).pipe(Layer.provide(importConflictBaseBus))
 const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
