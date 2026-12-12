@@ -48,6 +48,7 @@ export * as TranscriptionFacade from "./transcription-facade.js"
 import { Context, Duration, Effect, Layer, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
+  ai as effectAI,
   AI,
   AIError,
   AuthenticationError,
@@ -57,13 +58,15 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from "@opencode/ai/effect"
-import { Transcription, TranscriptionResponse } from "@opencode/ai/experimental"
-import type { TranscriptionEvent, TranscriptionModel } from "@opencode/ai/experimental"
+import { TranscriptionResponse } from "@opencode/ai"
+import type { TranscriptionEvent, TranscriptionModel } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers/openai"
 import type { RequestExecutor } from "@opencode/ai/internal"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ownValue } from "./util/record.js"
 import { requestExecutor } from "./effect/app-node-platform.js"
+
+const Transcription = effectAI.transcription
 
 // ------------------------------------------------------------ registry (§3)
 
