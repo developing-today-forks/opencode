@@ -1473,6 +1473,35 @@ declare module "opencode:plugin" {
         models?: Record<string, string>
         variants?: Record<string, string>
       }
+      decision?: {
+        default: string
+        default_answers?: Record<string, {
+          type: "noul"
+          noul: 0 | 1
+        } | {
+          type: "choice"
+          choice: string
+        } | {
+          type: "score"
+          score: number
+        }>
+        cloudflare?: {
+          enabled?: boolean
+          neurons_per_utc_day?: number
+          paid_neuron_cap?: number | null
+        }
+        lean?: {
+          delta?: number
+          step?: number
+        }
+        fallback_pools?: {
+          low?: string
+          medium?: string
+          high?: string
+        }
+        max_tries?: 1 | 2
+        max_repairs_per_answer?: 0 | 1
+      }
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
       all_flags?: boolean
@@ -1737,6 +1766,95 @@ declare module "opencode:plugin" {
     softLimit?: number
   }
 
+  /** Canonical pool effort tiers. Low/high are keyed overlays over the medium membership and native rung map; absent tiers inherit medium. */
+  export type ConfigModelRouteEffortOverlay = {
+    default: "medium"
+    tiers?: {
+      low?: ConfigModelRouteEffortTierOverlay
+      high?: ConfigModelRouteEffortTierOverlay
+    }
+  }
+
+  /** Stable-key operations that change one low/high tier over the behavior-preserving medium baseline. */
+  export type ConfigModelRouteEffortOverlayOperation = {
+    op: "set"
+    member: string
+    native: string | false | {
+      omitted: true
+    }
+    priority: number
+    source: string
+  } | {
+    op: "add"
+    member: string
+    model: ConfigModelSelectionEncoded
+    native: string | false | {
+      omitted: true
+    }
+    position: string
+    priority: number
+    source: string
+  } | {
+    op: "remove"
+    member: string
+    priority: number
+    source: string
+  } | {
+    op: "replace"
+    members: Array<{
+      member: string
+      model: ConfigModelSelectionEncoded
+      native: string | false | {
+        omitted: true
+      }
+    }>
+    priority: number
+    source: string
+  } | {
+    op: "replace-effort"
+    member: string
+    native: string | false | {
+      omitted: true
+    }
+    priority: number
+    source: string
+  }
+
+  /** Opt-in D1 rung map for this exact provider/model target. Each canonical tier names its exact native variant; false skips this member for that tier; { omitted: true } runs with the provider's default. This is separate from the legacy free-form variants map. */
+  export type ConfigModelRouteEffortRungs = {
+    low: string | false | {
+      omitted: true
+    }
+    medium: string | false | {
+      omitted: true
+    }
+    high: string | false | {
+      omitted: true
+    }
+  }
+
+  export type ConfigModelRouteEffortTierOverlay = {
+    operations?: ConfigModelRouteEffortOverlayOperation[]
+    references?: ConfigModelRouteEffortTierReference[]
+  }
+
+  export type ConfigModelRouteEffortTierReference = {
+    sourcePool: string
+    sourceTier: "low" | "medium" | "high"
+    position: string
+    priority: number
+    source: string
+    provenance: string
+    evidenceDate: string
+    supportedAxes: Array<"quality" | "cost" | "speed">
+    qualityBand: {
+      status: "proposed" | "measured"
+      value: string
+    }
+    sourceMeasurements?: Record<string, number>
+    sampleCount?: number
+  }
+
   export type ConfigModelRouteGlobalScheduleEncoded = {
     id?: string
     providers?: string[]
@@ -1783,6 +1901,7 @@ declare module "opencode:plugin" {
     contains?: string[]
     notContains?: string[]
     match?: string
+    effort?: ConfigModelRouteEffortOverlay
     levels?: string[]
     variantRules?: ConfigModelRouteVariantRuleEncoded[]
     cache_format?: ModelCacheFormat
@@ -1823,6 +1942,7 @@ declare module "opencode:plugin" {
     exclude?: string[]
     defaultVariant?: string
     variants?: Record<string, string | false>
+    effort?: ConfigModelRouteEffortRungs
     until?: number
     limit?: {
       context: number
@@ -2008,6 +2128,7 @@ declare module "opencode:plugin" {
     type: "session-cookie"
     cookie: string
     workspaceID: string
+    quotaOnly?: boolean
     metadata?: Record<string, unknown>
   }
 
@@ -5698,6 +5819,7 @@ declare module "opencode:plugin" {
         providerQuota: (input: {
           providerID: string
         }) => Promise<{
+          credentialId: CredentialID
           providerId: string
           providerName: string
           ok: boolean
@@ -6661,8 +6783,34 @@ declare module "opencode:plugin" {
           payload: Record<string, unknown>
         }) => Promise<unknown>
         systemone: (input: {
-          payload: Record<string, unknown>
-        }) => Promise<unknown>
+          payload: {
+            model: string
+            state: unknown
+            questions: Record<string, Record<string, unknown>>
+            "x-effort"?: "low" | "medium" | "high"
+            "x-lean-order"?: string[]
+            "x-tags"?: string[]
+            "x-clauses"?: unknown[]
+            "x-session"?: string
+            "x-decision-id"?: string
+            "x-max-tries"?: 1 | 2
+            "x-default"?: Record<string, {
+              type: "noul"
+              noul: 0 | 1
+            } | {
+              type: "choice"
+              choice: string
+            } | {
+              type: "score"
+              score: number
+            }>
+            "x-envelope"?: "full"
+          }
+        }) => Promise<{
+          model: string
+          answers: Record<string, unknown>
+          usage?: Record<string, unknown>
+        }>
         transcriptions: (input: {
           payload: Record<string, unknown>
         }) => Promise<unknown>
