@@ -36,7 +36,12 @@ export const statics =
   (schema: S): S & M =>
     withStatics(schema, methods(schema))
 
-export const DateTimeUtcFromMillis = Schema.Finite.pipe(
+// The range check keeps an out-of-range finite value (e.g. a replayed reasoning part with
+// time.created: 1e30) a schema issue instead of a defect: DateTime.makeUnsafe throws on it inside
+// the plain transform below, and that throw escaped decode error handling (opencode#3123).
+export const DateTimeUtcFromMillis = Schema.Finite.check(
+  Schema.isBetween({ minimum: -8640000000000000, maximum: 8640000000000000 }),
+).pipe(
   Schema.decodeTo(Schema.DateTimeUtc, {
     decode: SchemaGetter.transform((value) => DateTime.makeUnsafe(value)),
     encode: SchemaGetter.transform((value) => DateTime.toEpochMillis(value)),
