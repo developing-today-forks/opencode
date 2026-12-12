@@ -85,3 +85,12 @@ test("only message and inbox reads ask for media refs, so other cross-origin req
   expect(requests[1].headers.get("x-trace")).toBe("1")
   expect(requests[3].headers.get("x-trace")).toBe("1")
 })
+
+test.each([
+  ["secret", "b3BlbmNvZGU6c2VjcmV0"],
+  ["päss", "b3BlbmNvZGU6cMOkc3M="],
+  ["päss🔑", "b3BlbmNvZGU6cMOkc3Pwn5SR"],
+  ["密码", "b3BlbmNvZGU65a+G56CB"],
+])("authTokenFromCredentials encodes %p as UTF-8, like the server", (password, expected) => {
+  expect(authTokenFromCredentials({ password })).toBe(expected)
+})
