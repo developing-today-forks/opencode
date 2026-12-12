@@ -606,7 +606,7 @@ export const transcriptionStreamFrame = (
 ): string | undefined => {
   switch (event.type) {
     case "text-delta":
-      return JSON.stringify({ type: "transcript.text.delta", delta: event.delta })
+      return JSON.stringify({ type: "transcript.text.delta", delta: event.text })
     case "segment":
       return JSON.stringify({
         type: "transcript.text.segment",
