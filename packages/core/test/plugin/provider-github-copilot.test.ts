@@ -19,6 +19,7 @@ import {
   deviceIntervalMs,
   GithubCopilotPlugin,
   slowDownWaitMs,
+  requestMetadataMaxBodyBytes,
   utilityTitle,
   utilityTitleMaxResponseBytes,
 } from "@opencode/core/plugin/provider/github-copilot"
@@ -349,6 +350,33 @@ describe("GithubCopilotPlugin", () => {
       expect(event.request.headers.get("x-github-api-version")).toBe("2026-08-01")
       expect(event.request.headers.get("openai-intent")).toBe("conversation-edits")
       expect(event.request.headers.has("anthropic-beta")).toBe(false)
+    }),
+  )
+
+  it.effect("bounds request metadata inspection for oversized bodies without disturbing delivery", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const payload = JSON.stringify({
+        messages: [
+          { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png" } }] },
+          { role: "user", content: "x".repeat(requestMetadataMaxBodyBytes) },
+        ],
+      })
+      const event = yield* httpRequest(
+        new Request("https://api.githubcopilot.com/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", authorization: "Bearer <redacted>" },
+          body: payload,
+        }),
+      )
+      // Over the inspection cap the classification is skipped: default initiator, no vision flag —
+      // without the bound this body would classify as a vision request.
+      expect(event.request.headers.get("x-initiator")).toBe("user")
+      expect(event.request.headers.get("copilot-vision-request")).toBeNull()
+      expect(event.request.headers.get("authorization")).toBe("Bearer <redacted>")
+      // The original request body is untouched and still fully deliverable.
+      const delivered = yield* Effect.promise(() => event.request.text())
+      expect(delivered).toBe(payload)
     }),
   )
 
