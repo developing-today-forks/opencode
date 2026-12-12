@@ -9,10 +9,14 @@ import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { Automation } from "@opencode/core/automation"
 import { ArtifactTools } from "@opencode/core/tool/plugin/artifact"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
+import { CancelTool } from "@opencode/core/tool/plugin/cancel"
+import { CdTool } from "@opencode/core/tool/plugin/cd"
+import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
 import { EditTool } from "@opencode/core/tool/plugin/edit"
 import { GlobTool } from "@opencode/core/tool/plugin/glob"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
+import { MachineTools } from "@opencode/core/tool/plugin/machine"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
 import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
 import { McpxTool } from "@opencode/core/tool/plugin/mcpx"
@@ -26,6 +30,7 @@ import { ReadTool } from "@opencode/core/tool/plugin/read"
 import { RouteAdjustTool } from "@opencode/core/tool/plugin/route-adjust"
 import { RouteStatsTool } from "@opencode/core/tool/plugin/route-stats"
 import { RouteUsageTool } from "@opencode/core/tool/plugin/route-usage"
+import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
 import { SessionSearchTools } from "@opencode/core/tool/plugin/session-search"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { SkillTool } from "@opencode/core/tool/plugin/skill"
@@ -72,6 +77,14 @@ const builtinInputs: ReadonlyArray<{ name: string; input: Info["input"] }> = [
   { name: "automation_resume", input: AutomationTools.IDInput },
   { name: "automation_delete", input: AutomationTools.IDInput },
   { name: "machine_list", input: Schema.Struct({}) },
+  { name: "machine_copy", input: MachineTools.FileInput },
+  { name: "machine_move", input: MachineTools.FileInput },
+  { name: "machine_forward", input: MachineTools.ForwardInput },
+  { name: "machine_unforward", input: MachineTools.UnforwardInput },
+  { name: "cd", input: CdTool.Input },
+  { name: CancelTool.name, input: CancelTool.Input },
+  { name: "opencode_session_interrupt", input: SessionInterruptTool.Input },
+  { name: CodeModeAgentsPlugin.OUTPUT_TOOL, input: { type: "object" } },
   { name: ImageGenerateTool.name, input: ImageGenerateTool.Input },
   { name: VideoGenerateTool.name, input: VideoGenerateTool.Input },
   { name: TodoTool.name, input: TodoTool.Input },
@@ -108,53 +121,105 @@ const readSrc = (rel: string) => readFileSync(path.join(srcDir, rel), "utf8")
 const toSrcRel = (fromRel: string, spec: string) =>
   path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), spec)).replace(/\.js$/, ".ts")
 
+const discoveryError = (rel: string, detail: string): never => {
+  throw new Error(`tool-schema discovery: ${rel}: ${detail}`)
+}
+
 const exportedToolName = (source: string) => source.match(/export const name = "([^"]+)"/)?.[1]
 
-// Every `(editor|draft).add({ ... })` in a tool-plugin module registers one
-// tool. Its full name is the literal `name:` (or the module's exported `name`
-// for the shorthand form), prefixed by the add's `options.namespace` when one
-// is declared. Name and namespace both appear before `execute:` in every
-// registration, so the segment between `.add({` and `execute:` is enough.
-const namesFromModule = (rel: string): string[] => {
-  const source = readSrc(rel)
+const importSpecs = (source: string): Map<string, string> =>
+  new Map(
+    [...source.matchAll(/import \{ ([^}]+) \} from "([^"]+)"/g)].flatMap((m) =>
+      m[1]
+        .split(",")
+        .map((part) => part.trim().split(" as ").at(-1)!.trim())
+        .filter(Boolean)
+        .map((name) => [name, m[2]] as const),
+    ),
+  )
+
+// Resolve a `name: IDENT` registration name. IDENT must be a module-local const
+// holding a string literal, or a member of an imported namespace whose target
+// module exports it as a string literal. Anything else is unrecognized.
+const resolveIdentName = (rel: string, source: string, ident: string): string => {
+  const decl = source.match(
+    new RegExp(`(?:export\\s+)?const ${ident} = (?:"([^"]+)"|([A-Za-z_$][\\w$]*)\\.([A-Za-z_$][\\w$]*))`),
+  )
+  if (!decl) return discoveryError(rel, `registration name ${ident} is not a resolvable module-local const`)
+  if (decl[1]) return decl[1]
+  const spec = importSpecs(source).get(decl[2])
+  if (!spec || !spec.startsWith("."))
+    return discoveryError(rel, `registration name ${ident} resolves through ${decl[2]}, which has no relative import`)
+  const target = readSrc(toSrcRel(rel, spec))
+  const literal = target.match(new RegExp(`export const ${decl[3]} = "([^"]+)"`))?.[1]
+  if (!literal)
+    return discoveryError(rel, `registration name ${ident} -> ${decl[2]}.${decl[3]} is not a string-literal export of ${spec}`)
+  return literal
+}
+
+const registrationName = (rel: string, source: string, segment: string, own: string | undefined): string => {
+  const literal = segment.match(/name:\s*"([^"]+)"/)?.[1]
+  if (literal) return literal
+  if (/(^|\n)\s*name,\s*\n/.test(segment)) {
+    if (!own) return discoveryError(rel, "shorthand `name` registration in a module with no exported name")
+    return own
+  }
+  const ident = segment.match(/name:\s*([A-Za-z_$][\w$]*)\s*,/)?.[1]
+  if (ident) return resolveIdentName(rel, source, ident)
+  return discoveryError(rel, `unrecognized registration name shape: ${segment.slice(0, 80)}`)
+}
+
+// The editor an add belongs to is the nearest preceding ctx.tool / ctx.command
+// in the module: tool-editor adds must carry an input; command-editor adds are
+// known non-tool registrations.
+const editorKindBefore = (source: string, index: number): "tool" | "command" | undefined => {
+  const before = source.slice(0, index)
+  const tool = before.lastIndexOf("ctx.tool")
+  const command = before.lastIndexOf("ctx.command")
+  if (tool === -1 && command === -1) return undefined
+  return command > tool ? "command" : "tool"
+}
+
+const namesFromSource = (rel: string, source: string): string[] => {
   const own = exportedToolName(source)
   const names: string[] = []
   for (const match of source.matchAll(/(?:editor|draft)\.add\(\{/g)) {
     const rest = source.slice(match.index + match[0].length)
-    const end = rest.indexOf("execute:")
-    if (end === -1) continue
+    const end = rest.search(/\n\s*execute\s*[:(,]/)
+    if (end === -1) return discoveryError(rel, "registration candidate with no recognizable execute")
     const segment = rest.slice(0, end)
-    // A command registration (`ctx.command`) has no input; only tools do.
-    if (!/\binput\b/.test(segment)) continue
-    const literal = segment.match(/name:\s*"([^"]+)"/)?.[1]
-    const name = literal ?? (/(^|\n)\s*name,\s*\n/.test(segment) ? own : undefined)
-    if (!name) continue
+    if (!/\binput\s*:/.test(segment)) {
+      // A command registration (ctx.command) has no input; only tools do.
+      if (editorKindBefore(source, match.index) === "command") continue
+      return discoveryError(rel, "registration candidate with no input is not a known command registration")
+    }
+    const name = registrationName(rel, source, segment, own)
     const namespace = segment.match(/namespace:\s*"([^"]+)"/)?.[1]
-    // The native name joins a dotted namespace with underscores (opencode.session -> opencode_session_read).
     names.push(namespace ? `${namespace.replaceAll(".", "_")}_${name}` : name)
   }
   return names
 }
 
+const namesFromModule = (rel: string): string[] => namesFromSource(rel, readSrc(rel))
+
 const registeredBuiltinToolNames = (): Set<string> => {
   const names = new Set<string>()
   const internalRel = "plugin/internal.ts"
   const internal = readSrc(internalRel)
-  // Surface 1: tool-plugin modules PluginInternal imports.
   for (const match of internal.matchAll(/import \{ (\w+) \} from "([^"]*\/tool\/plugin\/[^"]+)"/g)) {
     namesFromModule(toSrcRel(internalRel, match[2])).forEach((name) => names.add(name))
   }
-  // Surface 2: tools registered by `.add(editor, ...)` call sites outside the
-  // tool-plugin modules themselves (PlanInfoTool via src/plugin/plan-info.ts,
-  // the route tools via src/config/plugin/model-routes.ts).
   for (const rel of ["plugin/plan-info.ts", "config/plugin/model-routes.ts"]) {
     const source = readSrc(rel)
     const imports = new Map([...source.matchAll(/import \{ (\w+) \} from "([^"]+)"/g)].map((m) => [m[1], m[2]]))
     for (const match of source.matchAll(/(\w+)\.add\(editor/g)) {
       const spec = imports.get(match[1])
-      if (!spec || !spec.includes("/tool/plugin/")) continue
+      if (!spec) return discoveryError(rel, `${match[1]}.add(editor, ...) has no import to resolve`)
+      if (!spec.includes("/tool/plugin/"))
+        return discoveryError(rel, `${match[1]}.add(editor, ...) resolves to non-tool-plugin module ${spec}`)
       const name = exportedToolName(readSrc(toSrcRel(rel, spec)))
-      if (name) names.add(name)
+      if (!name) return discoveryError(rel, `${match[1]}.add(editor, ...) target ${spec} exports no tool name`)
+      names.add(name)
     }
   }
   return names
@@ -165,6 +230,57 @@ test("built-in tool inventory is complete against the registration surfaces", ()
   const inventoried = new Set(builtinInputs.map((entry) => entry.name))
   expect([...registered].filter((name) => !inventoried.has(name)).sort()).toEqual([])
   expect([...inventoried].filter((name) => !registered.has(name)).sort()).toEqual([])
+})
+
+// Negative controls for the fail-closed discovery above (#3158): a registration
+// shape the classifier cannot classify must fail this suite, never skip silently.
+test("tool-schema discovery fails closed on unrecognized registration shapes", () => {
+  const toolAdd = (lines: string[]) =>
+    ["export const name = \"demo\"", "yield* ctx.tool.transform((editor) => {", "editor.add({", ...lines, "})", "})"].join("\n")
+  // A tool registration with no recognizable execute.
+  expect(() =>
+    namesFromSource("tool/plugin/x.ts", toolAdd(['name: "x",', 'description: "x",', "input: Input,"])),
+  ).toThrow("tool-schema discovery")
+  // A tool-editor registration with no input is not a known non-tool shape.
+  expect(() =>
+    namesFromSource(
+      "tool/plugin/x.ts",
+      toolAdd(['name: "x",', 'description: "x",', "execute: () => {},"]),
+    ),
+  ).toThrow("tool-schema discovery")
+  // A registration name that is neither a literal, the module shorthand, nor a
+  // resolvable module-local const.
+  expect(() =>
+    namesFromSource(
+      "tool/plugin/x.ts",
+      toolAdd(["name: SOMEWHERE_ELSE,", 'description: "x",', "input: Input,", "execute: () => {},"]),
+    ),
+  ).toThrow("tool-schema discovery")
+})
+
+test("tool-schema discovery classifies command registrations and shorthand execute", () => {
+  const command = [
+    "yield* ctx.command.transform((editor) => {",
+    "editor.add({",
+    'name: "demo",',
+    'description: "d",',
+    "execute: (input) => {},",
+    "})",
+    "})",
+  ].join("\n")
+  expect(namesFromSource("tool/plugin/x.ts", command)).toEqual([])
+  const shorthand = [
+    'export const name = "demo"',
+    "yield* ctx.tool.transform((editor) => {",
+    "editor.add({",
+    "name,",
+    'description: "d",',
+    "input: Input,",
+    "execute,",
+    "})",
+    "})",
+  ].join("\n")
+  expect(namesFromSource("tool/plugin/x.ts", shorthand)).toEqual(["demo"])
 })
 
 const context = {

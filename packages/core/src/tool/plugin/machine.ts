@@ -15,7 +15,7 @@ import { Permission } from "../../permission.js"
 const ListOutput = Schema.Struct({ machines: Schema.Array(Machines.Info) })
 const COPY_CHUNK_BYTES = 4 * 1024 * 1024
 
-const FileInput = Schema.Struct({
+export const FileInput = Schema.Struct({
   from: Schema.String.annotate({
     description:
       "The file to read: a machine path such as `gpu:~/data.bin`, or on this server such as `/tmp/data.bin`.",
@@ -31,12 +31,12 @@ const Port = Schema.Struct({
   machine: Machines.Name,
   port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 })
-const ForwardInput = Schema.Struct({
+export const ForwardInput = Schema.Struct({
   from: Port.annotate({ description: "The machine and loopback port to listen on" }),
   to: Port.annotate({ description: "The machine and loopback port each connection reaches" }),
 })
 const ForwardOutput = Schema.Struct({ id: Schema.String })
-const UnforwardInput = Schema.Struct({
+export const UnforwardInput = Schema.Struct({
   id: Schema.String.annotate({ description: "The id `machine.forward` returned" }),
 })
 const UnforwardOutput = Schema.Struct({ removed: Schema.Boolean })
