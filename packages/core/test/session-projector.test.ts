@@ -577,7 +577,7 @@ describe("SessionProjector", () => {
     }),
   )
 
-  it.effect("does not append part rows while malformed inline content remains", () =>
+  it.effect("clears malformed inline content before part writes", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()
       const bus = yield* Bus.Service

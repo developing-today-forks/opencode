@@ -9,6 +9,7 @@ export interface Adapter {
   readonly getLocation: () => Effect.Effect<SessionMessage.LocationSwitched["previous"]>
   readonly getCurrentAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
   readonly getLatestAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
+  /** Returns null when the row exists but cannot be decoded, so Step.Started won't insert a duplicate ID. */
   readonly getAssistant: (messageID: SessionMessage.ID) => Effect.Effect<SessionMessage.Assistant | undefined | null>
   readonly getShell: (shellID: SessionMessage.Shell["shellID"]) => Effect.Effect<SessionMessage.Shell | undefined>
   readonly getCompaction: () => Effect.Effect<SessionMessage.Compaction | undefined>
@@ -258,6 +259,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           // Falls back to the event's own (already degraded) time when `started` is unrepresentable.
           const started = representable(event.data.started) ?? created
           const existing = yield* adapter.getAssistant(event.data.assistantMessageID)
+          // An existing but undecodable row is not a missing assistant; don't append the same primary key again.
           if (existing === null) return
           if (existing) {
             yield* adapter.updateAssistant(
