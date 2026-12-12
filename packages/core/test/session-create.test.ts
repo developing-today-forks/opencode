@@ -1748,7 +1748,7 @@ describe("SessionTransfer", () => {
       const bus = yield* Bus.Service
       const started = yield* bus.publish(SessionEvent.Execution.Started, {
         sessionID,
-        fleetCtxID: SessionFleetContext.id(sessionID),
+        ...SessionFleetContext.stamp(sessionID),
       })
 
       expect(started.data.fleetCtxID).toBe("task-2913")
