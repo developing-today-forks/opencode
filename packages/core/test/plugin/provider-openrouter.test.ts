@@ -10,7 +10,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
-import { OpenRouterPlugin } from "@opencode/core/plugin/provider/openrouter"
+import { OpenRouterPlugin, userModelsMaxResponseBytes } from "@opencode/core/plugin/provider/openrouter"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { withEnv } from "../fixture/env"
@@ -75,7 +75,12 @@ const discovery = Effect.gen(function* () {
     })
     draft.models.update(Provider.ID.openai, Model.ID.make("gpt-5"), () => {})
   })
-  const remote: { status: number; body: unknown; requests: HttpClientRequest.HttpClientRequest[] } = {
+  const remote: {
+    status: number
+    body: unknown
+    requests: HttpClientRequest.HttpClientRequest[]
+    response?: () => Response
+  } = {
     status: 200,
     body: { data: [{ id: "anthropic/claude-sonnet-4-6" }, { id: "google/imagen-4" }] },
     requests: [],
@@ -83,7 +88,10 @@ const discovery = Effect.gen(function* () {
   const http = HttpClient.make((request) =>
     Effect.sync(() => {
       remote.requests.push(request)
-      return HttpClientResponse.fromWeb(request, Response.json(remote.body, { status: remote.status }))
+      return HttpClientResponse.fromWeb(
+        request,
+        remote.response ? remote.response() : Response.json(remote.body, { status: remote.status }),
+      )
     }),
   )
   return { models, providers, remote, install: addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, http)) }
@@ -226,6 +234,45 @@ describe("OpenRouterPlugin", () => {
         const fixture = yield* discovery
         fixture.remote.status = 401
         yield* keyCredential("bad-key")
+        yield* fixture.install
+        yield* drain
+
+        expect(yield* openrouterModelIDs).toEqual(["anthropic/claude-sonnet-4-6", "openai/gpt-5"])
+      }),
+    ),
+  )
+
+  it.effect("falls back to the unfiltered catalog on a declared oversized /models/user response", () =>
+    withEnv({ OPENROUTER_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discovery
+        fixture.remote.response = () =>
+          new Response(JSON.stringify({ data: [{ id: "anthropic/claude-sonnet-4-6" }] }), {
+            headers: { "content-length": String(userModelsMaxResponseBytes + 1) },
+          })
+        yield* keyCredential("oversized-declared-key")
+        yield* fixture.install
+        yield* drain
+
+        expect(yield* openrouterModelIDs).toEqual(["anthropic/claude-sonnet-4-6", "openai/gpt-5"])
+      }),
+    ),
+  )
+
+  it.effect("falls back to the unfiltered catalog on a streamed oversized /models/user response", () =>
+    withEnv({ OPENROUTER_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discovery
+        fixture.remote.response = () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode("x".repeat(userModelsMaxResponseBytes + 1)))
+                controller.close()
+              },
+            }),
+          )
+        yield* keyCredential("oversized-streamed-key")
         yield* fixture.install
         yield* drain
 
