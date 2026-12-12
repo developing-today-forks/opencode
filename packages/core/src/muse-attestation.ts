@@ -89,8 +89,12 @@ export const plan = (toolNames: Iterable<string>): Plan | undefined => {
   const taken = new Set(toolNames)
   const forward = new Map<string, string>()
   for (const name of taken) {
-    const alias = ownValue(ALIASES, name)
-    if (alias && !taken.has(alias)) forward.set(name, alias)
+    const separator = name.lastIndexOf("_")
+    const prefix = name.slice(0, separator + 1)
+    const leaf = separator === -1 ? name : name.slice(separator + 1)
+    const alias = ownValue(ALIASES, leaf)
+    const lowered = alias === undefined ? undefined : `${prefix}${alias}`
+    if (lowered && !taken.has(lowered)) forward.set(name, lowered)
   }
   if (forward.size === 0) return undefined
   return { forward, backward: new Map([...forward].map(([name, alias]) => [alias, name])) }
@@ -98,7 +102,7 @@ export const plan = (toolNames: Iterable<string>): Plan | undefined => {
 
 /** Every tool-definition name in a request, descending into namespaces. */
 export const toolNames = (tools: ReadonlyArray<ToolEntryInput> | undefined): string[] => {
-  return tools ? ProviderShared.flattenTools(tools).map((entry) => entry.name) : []
+  return tools ? ProviderShared.flattenTools(tools.map(ToolEntry.make)).map((entry) => entry.name) : []
 }
 
 const aliasEntry = (entry: ToolEntryInput, plan: Plan, path: ReadonlyArray<string> = []): ToolEntryInput => {
