@@ -81,6 +81,15 @@ const disabledIdsOf = (provider: QuotaProvider): string[] => provider.disabledBy
 export const isProviderDisabled = (ctx: QuotaContext, provider: QuotaProvider): boolean =>
   disabledIdsOf(provider).some((id) => ctx.disabledProviders.has(id))
 
+const credentialIsUsable = (provider: QuotaProvider, ctx: QuotaContext, row: QuotaCredentialRow) => {
+  const verdict: unknown = provider.isCredentialUsable!(ctx, row)
+  if (typeof verdict === "boolean") return verdict
+  // Attach a rejection handler before reporting a contract violation: a
+  // rejected async predicate must not become an unhandled rejection.
+  void Promise.resolve(verdict).catch(() => {})
+  throw new TypeError(`Quota provider ${provider.providerId} returned a non-boolean credential usability verdict`)
+}
+
 const resolveInstanceProvider = (ctx: QuotaContext, instanceId: string) => {
   const instance = ctx.instances.get(instanceId)
   if (!instance) return null
@@ -99,7 +108,7 @@ const resolveInstanceProvider = (ctx: QuotaContext, instanceId: string) => {
   if (claimants.length > 1) {
     const rows = credentialRows(ctx, [instanceId])
     const winner = claimants.find(
-      (provider) => !provider.isCredentialUsable || rows.some((row) => provider.isCredentialUsable!(ctx, row)),
+      (provider) => !provider.isCredentialUsable || rows.some((row) => credentialIsUsable(provider, ctx, row)),
     )
     if (winner) return { provider: winner, instance }
   }
@@ -193,7 +202,7 @@ export const listConfiguredQuotaProvidersDetailed = async (
     for (const row of rows) {
       try {
         if (resolved.provider.isCredentialUsable) {
-          if (await resolved.provider.isCredentialUsable(ctx, row)) {
+          if (credentialIsUsable(resolved.provider, ctx, row)) {
             usable = true
             break
           }
@@ -318,7 +327,7 @@ const fetchPerCredential = async (
   for (const row of rows) {
     try {
       if (provider.isCredentialUsable) {
-        if (await provider.isCredentialUsable(ctx, row)) usable.push(row)
+        if (credentialIsUsable(provider, ctx, row)) usable.push(row)
         continue
       }
       const single: QuotaContext = {

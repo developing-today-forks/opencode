@@ -43,6 +43,7 @@ import {
   fetchQuotaForProviderInstances,
   listConfiguredQuotaProviders,
   listConfiguredQuotaProvidersDetailed,
+  listQuotaProviderCatalogue,
   QUOTA_TOTAL_DEADLINE_MS,
   quotaProbeFailureResult,
   withQuotaLegDeadline,
@@ -3261,6 +3262,36 @@ describe("google quota leg — per-project no-quota-surface probe (R33)", () => 
     expect(results[0]?.providerId).toBe("google.drew")
     expect(results[0]?.credentialId).toBe("row-drew")
     expect(results[0]?.errorKind).toBe("no-quota-surface")
+  })
+
+  test("rejects async credential-usability predicates instead of treating promises as positive", async () => {
+    const original = antigravityProvider.isCredentialUsable
+    const row = {
+      id: "row-key",
+      integrationID: "google.muse",
+      active: true,
+      value: { type: "key", key: "fixture-key" },
+    }
+    const ctx = {
+      credentials: [row],
+      disabledProviders: new Set<string>(),
+      instances: new Map([[
+        "google.muse",
+        { base: "google", name: "Google AI Studio (Gemini Free - Muse project)" },
+      ]]),
+      providerConfig: {},
+    }
+
+    try {
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.resolve(false))
+      expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
+
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.reject(new Error("async failure")))
+      expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
+      await Promise.resolve()
+    } finally {
+      Reflect.set(antigravityProvider, "isCredentialUsable", original)
+    }
   })
 
   test("an OAuth refresh-token row on a google instance still belongs to antigravity", async () => {
