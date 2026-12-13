@@ -416,7 +416,8 @@ export interface QuotaProvider {
    * Row-scoped usability, when `isConfigured` against a single-row
    * context cannot judge the row (providers whose candidates also
    * resolve from machine-level sources). The dispatch prefers this
-   * hook over the single-row `isConfigured` verdict.
+   * hook over the single-row `isConfigured` verdict. It must be
+   * synchronous because provider catalogue resolution is synchronous.
    */
-  isCredentialUsable?: (ctx: QuotaContext, row: QuotaCredentialRow) => boolean | Promise<boolean>
+  isCredentialUsable?: (ctx: QuotaContext, row: QuotaCredentialRow) => boolean
 }
