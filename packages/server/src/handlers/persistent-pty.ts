@@ -27,7 +27,7 @@ import { makeMachine, makeMachineLink } from "./machine"
 import { makeMediaGet } from "./media"
 import { makeRouteAttribution } from "./route-attribution"
 import { makePush } from "./push"
-import { makePtyOutbox, runPtySocket, withPtySocketTracked, type Outbound } from "./pty-socket"
+import { makePtyOutbox, runPtySocket, withPtySocketTracked } from "./pty-socket"
 import { makeSpace } from "./space"
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>

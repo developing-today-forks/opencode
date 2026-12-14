@@ -114,9 +114,11 @@ live(
             expect((await client.pty.get({ location, ptyID: terminal.data.id })).data.status).toBe("exited")
             const exited = await open()
             await waitFor(() => exited.state.closed)
-            expect(exited.state.code).toBe(4404)
-            expect(exited.state.reason).toBe("session exited")
-            expect(exited.state.frames).toEqual([])
+            // Current PTYs retain exited sessions until removal (protocol groups/pty.ts): reconnect is read-only
+            // replay, and completes normally after its cursor rather than rejecting with the old 4404.
+            expect(exited.state.code).toBe(1000)
+            expect(exited.state.output).toContain("reply:reconnected")
+            expect(exited.state.frames.at(-1)).toBe("cursor")
           } finally {
             second.socket.close()
           }

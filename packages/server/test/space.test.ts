@@ -35,7 +35,7 @@ const subscribe = async (
         if (!chunk || chunk.done) throw new Error("event stream closed")
         const parts = (buffer + chunk.value).split("\n\n")
         buffer = parts.pop() ?? ""
-        frames.push(...parts.filter((part) => part.startsWith("data: ")))
+        frames.push(...parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("data: "))))
       }
       const event = JSON.parse(frames.shift()?.slice("data: ".length) ?? "")
       return { type: event.type, data: event.data }

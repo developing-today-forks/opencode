@@ -8,11 +8,11 @@ import { tmpdir } from "../test/fixture/tmpdir"
 // ambient TMPDIR under HOME (the OpenCode agent harness sets
 // TMPDIR=~/.local/share/opencode/tmp) the home would be created there, and
 // config discovery walking up from the child's temp projects would reach
-// the real home config (#2681). Drop TMPDIR for the home's own creation so
-// it lands in the platform default temp root; the child environment below
-// still sets TMPDIR to <home>/tmp.
+// the real home config (#2681). Choose a POSIX system temp root explicitly:
+// Bun may retain os.tmpdir() after deleting TMPDIR. This is ephemeral test
+// data, never a worktree; the child still sets TMPDIR to <home>/tmp.
 const realHome = os.homedir()
-if (realHome && inside(os.tmpdir(), realHome)) delete process.env.TMPDIR
+const temporaryRoot = process.platform !== "win32" && realHome && inside(os.tmpdir(), realHome) ? "/tmp" : os.tmpdir()
 
 function inside(candidate: string, home: string) {
   const resolved = realpath(candidate)
@@ -28,7 +28,7 @@ function realpath(candidate: string) {
   }
 }
 
-await using directory = await tmpdir("oc-")
+await using directory = await tmpdir("oc-", temporaryRoot)
 const home = directory.path
 const temporary = path.join(home, "tmp")
 await fs.mkdir(temporary)
