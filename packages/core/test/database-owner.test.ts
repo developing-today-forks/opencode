@@ -36,6 +36,17 @@ for (const fixture of [
     }).pipe(Effect.scoped),
   )
 
+// Oracle: canonicalization must succeed for a fresh database before SQLite opens
+// it on every platform; skipping POSIX chmod on Windows must not skip creation.
+it.live("prepares a missing Windows database file before canonicalizing it", () =>
+  Effect.gen(function* () {
+    const directory = (yield* tmpdirScoped("database-owner-windows-")).path
+    const file = path.join(directory, "fresh.db")
+    yield* Effect.promise(() => Database.restrictToOwner(file, "win32"))
+    expect(yield* Effect.promise(() => realpath(file))).toBe(file)
+  }).pipe(Effect.scoped),
+)
+
 // Oracle: process death, not elapsed time or a missed heartbeat, permits takeover.
 it.live("holds ownership across processes and recovers after the owner dies", () =>
   Effect.gen(function* () {

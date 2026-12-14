@@ -126,11 +126,12 @@ export function layer(
 
 // SQLite creates new sidecars with the database's mode, but does not tighten existing sidecars.
 // Windows relies on the user profile directory's inherited ACLs instead of POSIX modes.
-async function restrictToOwner(filename: string) {
-  if (process.platform === "win32") return
+export async function restrictToOwner(filename: string, platform: NodeJS.Platform = process.platform) {
   // Opening and closing an existing database can release another connection's POSIX locks.
-  // Create missing files synchronously so another fiber cannot open one before it is restricted.
+  // Create missing files synchronously before canonicalization, including on Windows;
+  // only POSIX mode tightening is platform-specific.
   if (!existsSync(filename)) closeSync(openSync(filename, "a", 0o600))
+  if (platform === "win32") return
   await chmod(filename, 0o600)
   await Promise.all(
     [`${filename}-wal`, `${filename}-shm`].map((file) =>
