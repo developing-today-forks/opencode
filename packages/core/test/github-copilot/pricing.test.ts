@@ -1,0 +1,69 @@
+import { expect, test } from "bun:test"
+import { Usage } from "@opencode/ai/effect"
+import { CopilotModels } from "@opencode/core/github-copilot/models"
+import { CopilotPricing } from "@opencode/core/github-copilot/pricing"
+import { SessionUsage } from "@opencode/core/session/usage"
+import { Model } from "@opencode/core/model"
+import { Effect } from "effect"
+import { FetchHttpClient, HttpClient } from "effect/http"
+
+const tokens = (input: number) => ({ input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } })
+const cost = (model: string) => {
+  const prices = CopilotPricing.get(model)
+  if (!prices?.length) throw new Error("Missing positive pricing fixture")
+  return prices
+}
+
+// Independent oracle: official Copilot table, USD/1M, checked 2026-12-14.
+// A threshold applies to the whole request and includes cached prompt tokens.
+test("published whole-request tier boundaries use literal official costs", () => {
+  for (const [model, prompt, expected] of [
+    ["claude-haiku-5.5", 100_000, 0.01],
+    ["claude-haiku-5.5", 100_001, 0.0500005],
+    ["gpt-6-luna", 272_000, 0.0272],
+    ["gpt-6-luna", 272_001, 0.0544002],
+    ["gpt-6.1-terra", 272_000, 0.272],
+    ["gpt-6.1-terra", 272_001, 0.544002],
+    ["gpt-6.1-sol", 272_000, 0.544],
+    ["gpt-6.1-sol", 272_001, 1.088004],
+  ] as const) expect(SessionUsage.calculateCost(cost(model), tokens(prompt))).toBeCloseTo(expected, 12)
+  expect(SessionUsage.calculateCost(cost("gpt-6.1-sol"), {
+    ...tokens(2), cache: { read: 271_998, write: 0 },
+  })).toBeCloseTo(0.0272038, 12)
+  expect(SessionUsage.calculateCost(cost("gpt-6.1-sol"), {
+    ...tokens(2), cache: { read: 272_000, write: 0 },
+  })).toBeCloseTo(0.054408, 12)
+})
+
+test("cache writes and disjoint visible/reasoning output reproduce the independent Opus golden receipt", () => {
+  expect(SessionUsage.calculateCost(cost("claude-opus-5.5"), {
+    input: 2, output: 273, reasoning: 7233, cache: { read: 164455, write: 3930 },
+  })).toBeCloseTo(0.202669, 12)
+  // TTL alone is not Copilot billing proof. Preserve reported finite cost,
+  // including zero, rather than inventing a Copilot 1h surcharge.
+  const usage = new Usage({ nonCachedInputTokens: 4, cacheWriteInputTokens: 31318, outputTokens: 4, cost: 0.25064 })
+  expect(SessionUsage.record(usage, cost("claude-opus-5.5")).cost).toBe(0.25064)
+  expect(SessionUsage.record(new Usage({ ...usage, cost: 0 }), cost("claude-opus-5.5")).cost).toBe(0)
+  expect(CopilotPricing.get("unlisted-model")).toBeUndefined()
+})
+
+test("Copilot discovery fills omitted writes/tiers and preserves explicit advertised write prices", async () => {
+  const item = (id: string, billing?: object) => ({
+    model_picker_enabled: true, id, name: id, version: id + "-2026-12-14", billing,
+    capabilities: { family: "test", limits: { max_output_tokens: 1000, max_prompt_tokens: 1_000_000 }, supports: { tool_calls: true } },
+  })
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({ data: [
+    item("claude-haiku-5.5"), item("gpt-6.1-sol"),
+    item("claude-opus-5.5", { token_prices: { batch_size: 1_000_000,
+      default: { input_price: 400, output_price: 2000, cache_read_price: 20, cache_write_price: 0 } } }),
+  ] }) })
+  try {
+    const models = await Effect.runPromise(HttpClient.HttpClient.pipe(
+      Effect.flatMap(http => CopilotModels.get(http, server.url.origin, {}, [])), Effect.provide(FetchHttpClient.layer),
+    ))
+    expect(models.size).toBe(3)
+    expect(models.get(Model.ID.make("claude-haiku-5.5"))?.cost).toEqual(cost("claude-haiku-5.5"))
+    expect(models.get(Model.ID.make("gpt-6.1-sol"))?.cost).toEqual(cost("gpt-6.1-sol"))
+    expect(models.get(Model.ID.make("claude-opus-5.5"))?.cost[0]?.cache.write).toBe(0)
+  } finally { await server.stop(true) }
+})
