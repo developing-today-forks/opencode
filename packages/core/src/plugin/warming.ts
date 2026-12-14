@@ -90,6 +90,16 @@ export const Plugin = define({
     const running = new Map<Session.ID, Deferred.Deferred<void>>()
     // Sessions already told their cache outlives the window; the check runs on every request.
     const outlived = new Set<Session.ID>()
+    const stopWarming = (sessionID: Session.ID) =>
+      Effect.gen(function* () {
+        const request = running.get(sessionID)
+        running.delete(sessionID)
+        outlived.delete(sessionID)
+        // Interrupt first: completing a pending request must not release an
+        // overdue ping while the session is being archived or deleted.
+        yield* FiberMap.remove(loops, sessionID)
+        if (request) yield* Deferred.succeed(request, undefined)
+      })
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
     const warm = Effect.fnUntraced(function* (
@@ -146,6 +156,7 @@ export const Plugin = define({
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
         if (session.parentID) return
+        if (session.time.archived !== undefined) return yield* stopWarming(event.sessionID)
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {
@@ -208,18 +219,18 @@ export const Plugin = define({
           "session.execution.failed",
           "session.execution.interrupted",
           "session.deleted",
+          "session.archived",
         ],
       })
       .pipe(
         Stream.runForEach((event) =>
           Effect.gen(function* () {
             const sessionID = event.data.sessionID
+            if (event.type === "session.deleted" || event.type === "session.archived")
+              return yield* stopWarming(sessionID)
             const request = running.get(sessionID)
             running.delete(sessionID)
             if (request) yield* Deferred.succeed(request, undefined)
-            if (event.type !== "session.deleted") return
-            outlived.delete(sessionID)
-            yield* FiberMap.remove(loops, sessionID)
           }),
         ),
         Effect.forkScoped({ startImmediately: true }),
