@@ -33,7 +33,9 @@ const program = async (code: string) => {
   )
   const result = await Effect.runPromise(
     codeMode.execute(
-      { code: `try { return JSON.stringify(await (async () => { ${code} })()) } catch (e) { return JSON.stringify("error: " + e.message) }` },
+      {
+        code: `try { return JSON.stringify(await (async () => { ${code} })()) } catch (e) { return JSON.stringify("error: " + e.message) }`,
+      },
       context,
     ),
   )
@@ -105,9 +107,7 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
         return new Response("secret")
       },
     })
-    expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/")).text()`)).toContain(
-      "denied",
-    )
+    expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/")).text()`)).toContain("denied")
     expect(hits).toBe(0)
   })
 
@@ -159,6 +159,56 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
     } finally {
       globalThis.fetch = original
     }
+  })
+
+  describe("with the loopback-only host opt-in", () => {
+    beforeEach(() => {
+      process.env[CodeModeNetwork.ALLOW_LOOPBACK_ENV] = "1"
+    })
+    afterEach(() => {
+      delete process.env[CodeModeNetwork.ALLOW_LOOPBACK_ENV]
+    })
+
+    // Oracle: RFC 1122's 127/8 and RFC 4291's ::1 are local; all other
+    // special/private ranges remain blocked, including IPv4-mapped aliases.
+    test("permits strict loopback and localhost without admitting private or metadata addresses", async () => {
+      for (const url of ["http://127.0.0.1/", "http://127.255.255.255/", "http://[::1]/", "http://localhost/"]) {
+        await expect(CodeModeNetwork.assertPublicDestination(new URL(url))).resolves.toBeUndefined()
+      }
+      for (const url of [
+        "http://10.0.0.1/",
+        "http://172.16.0.1/",
+        "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.1.1/",
+        "http://[fc00::1]/",
+        "http://[fe80::1]/",
+        "http://[::ffff:127.0.0.1]/",
+      ]) {
+        await expect(CodeModeNetwork.assertPublicDestination(new URL(url))).rejects.toThrow("denied")
+      }
+    })
+
+    test("fetches a local server but rejects its redirect to a private network", async () => {
+      let hits = 0
+      await using server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          hits++
+          if (new URL(request.url).pathname === "/redirect")
+            return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/secret" } })
+          return new Response("local server")
+        },
+      })
+      expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/")).text()`)).toBe(
+        "local server",
+      )
+      expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/redirect")).text()`)).toContain(
+        "denied",
+      )
+      expect(hits).toBe(2)
+    })
   })
 
   describe("with the host-operator opt-in", () => {
