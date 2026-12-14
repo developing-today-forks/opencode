@@ -27,6 +27,7 @@ import {
 import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import {
   Action,
   ActionInput,
@@ -273,6 +274,7 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const db = database.db
     const fs = yield* FSUtil.Service
+    const global = yield* Global.Service
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
     const locations = yield* LocationServiceMap.Service
@@ -1174,7 +1176,7 @@ const layer = Layer.effect(
         }
         case "shell": {
           if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
-          yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
+          yield* AutomationShell.authorize(owner, input.name, trigger, action, global.home, invocation).pipe(
             instances.provide(owner),
             Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
           )
@@ -1397,6 +1399,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   deps: [
     Database.node,
     FSUtil.node,
+    Global.node,
     Session.node,
     SessionExecution.node,
     Project.node,

@@ -191,7 +191,9 @@ export const chooserDirective = (input: {
   readonly toolNames: Iterable<string>
   readonly routeBare: boolean
   readonly dataDir?: string
+  readonly unattended?: boolean
 }): string | undefined => {
+  if (input.unattended) return undefined
   if (
     !SessionRunnerRenderCard.tierChooserTrigger({
       hasRenderTool: SessionRunnerRenderCard.hasRenderTool(input.toolNames),

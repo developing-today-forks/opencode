@@ -6,6 +6,7 @@ import { Cause, Duration, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { FileAccess } from "../../file-access.js"
+import { Permission } from "../../permission.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -340,6 +341,10 @@ const layer = Layer.effect(
             sessionID,
             toolNames: first.tools.definitions.map((tool) => tool.name),
             routeBare: first.model.routing === undefined,
+            unattended: Permission.Policy.isActionDenied(
+              Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
+              "question",
+            ),
           })
         } catch {
           return undefined
@@ -551,6 +556,17 @@ const layer = Layer.effect(
             initial = { ...loaded, model: outcome.model }
           }),
           QuotaWall: Effect.fnUntraced(function* (outcome) {
+            if (Permission.Policy.isActionDenied(
+              Permission.Policy.fromRules(Permission.effectiveRules(loaded.agent.info.permissions, loaded.session)),
+              "question",
+            )) {
+              SessionRunnerRenderWiring.clearWall(sessionID)
+              yield* bus.publish(SessionEvent.Synthetic, {
+                sessionID,
+                text: `Quota fallback is unavailable in this unattended session: ${outcome.wall.providerID}/${outcome.wall.modelID}. No interactive card was offered; the step failed with its original quota error.`,
+              })
+              return yield* new StepFailedError({ error: outcome.error })
+            }
             // Quota fallback (#2384 slice 3): direct the next step to
             // render the quota fallback card, and continue the turn into
             // it. When the plan store cannot supply the card's actions,
