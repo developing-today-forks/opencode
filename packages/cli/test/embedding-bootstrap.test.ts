@@ -1,21 +1,34 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, writeFile, rm, symlink } from "node:fs/promises"
+import { mkdtemp, writeFile, rm, symlink, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { parse, type ParseError } from "jsonc-parser"
 
 test("private embedding mode branches before importing the normal CLI", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "embedding-bootstrap-"))
   const source = fileURLToPath(new URL("../src/bootstrap.ts", import.meta.url))
-  const modules = fileURLToPath(new URL("../../../node_modules", import.meta.url))
+  const modules = fileURLToPath(new URL("../node_modules", import.meta.url))
+  const manifest = await Bun.file(new URL("../package.json", import.meta.url)).json()
   let child: ReturnType<typeof Bun.spawn> | undefined
   try {
     await writeFile(path.join(directory, "bootstrap.ts"), await Bun.file(source).text())
-    await symlink(modules, path.join(directory, "node_modules"), "dir")
+    // Materialize only the CLI's declared workspace dependency, never a root
+    // node_modules link that could hide a missing runtime declaration.
+    await writeFile(path.join(directory, "package.json"), JSON.stringify(manifest))
+    if (manifest.dependencies?.["@opencode/core"] === "workspace:*") {
+      await mkdir(path.join(directory, "node_modules", "@opencode"), { recursive: true })
+      await symlink(
+        path.join(modules, "@opencode", "core"),
+        path.join(directory, "node_modules", "@opencode", "core"),
+        "dir",
+      )
+    }
     // A normal-CLI import fails loudly, without starting any service or touching user storage.
     await writeFile(path.join(directory, "index.ts"), 'throw new Error("normal CLI was imported")')
     child = Bun.spawn([process.execPath, path.join(directory, "bootstrap.ts")], {
-      env: { PATH: process.env.PATH, HOME: directory, NODE_PATH: modules, OPENCODE_EMBEDDING_WORKER: "1" },
+      cwd: directory,
+      env: { PATH: process.env.PATH, HOME: directory, NODE_PATH: "", OPENCODE_EMBEDDING_WORKER: "1" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -50,3 +63,15 @@ test("private embedding mode branches before importing the normal CLI", async ()
     await rm(directory, { recursive: true, force: true })
   }
 }, 15000)
+
+test("CLI manifest and lock declare the local worker dependency", async () => {
+  const manifest = await Bun.file(new URL("../package.json", import.meta.url)).json()
+  const errors: ParseError[] = []
+  const lock = parse(await Bun.file(new URL("../../../bun.lock", import.meta.url)).text(), errors, {
+    allowTrailingComma: true,
+  })
+  expect(errors).toEqual([])
+  expect(manifest.dependencies["@opencode/core"]).toBe("workspace:*")
+  expect(lock.workspaces["packages/cli"].dependencies["@opencode/core"]).toBe("workspace:*")
+  expect(lock.packages["@opencode/core"][0]).toBe("@opencode/core@workspace:packages/core")
+})
