@@ -90,9 +90,15 @@ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Rec
 }
 
 /** Whether any token bucket was reported, including an explicit measured zero. */
-export const hasTokens = (usage: Usage | undefined): usage is Usage => usage !== undefined &&
-  [usage.nonCachedInputTokens, usage.cacheReadInputTokens, usage.cacheWriteInputTokens,
-    usage.outputTokens, usage.reasoningTokens].some(value => value !== undefined)
+export const hasTokens = (usage: Usage | undefined): usage is Usage =>
+  usage !== undefined &&
+  [
+    usage.nonCachedInputTokens,
+    usage.cacheReadInputTokens,
+    usage.cacheWriteInputTokens,
+    usage.outputTokens,
+    usage.reasoningTokens,
+  ].some((value) => value !== undefined)
 
 /** Cost for an attempt ledger. Missing usage/pricing is unknown, not free. */
 export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]): Money.USD | undefined => {
