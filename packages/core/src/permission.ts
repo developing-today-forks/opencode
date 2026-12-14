@@ -28,6 +28,14 @@ export { PermissionEffect as Effect }
 export { Rule, Ruleset } from "@opencode/schema/permission"
 const missingAgentPermissions: Permission.Ruleset = [{ action: "*", resource: "*", effect: "deny" }]
 
+/** A stateless automation can supply configuration-backed rules without waiting for plugin activation. */
+export const ConfiguredRules = Context.Reference<Permission.Ruleset | undefined>(
+  "@opencode/Permission/ConfiguredRules",
+  {
+    defaultValue: () => undefined,
+  },
+)
+
 export const ID = Permission.ID
 export type ID = typeof ID.Type
 
@@ -282,9 +290,13 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
+      const configured = yield* ConfiguredRules
       return {
-        policy: PermissionPolicy.fromRules(effectiveRules(agent?.permissions ?? missingAgentPermissions, session)),
+        policy: PermissionPolicy.fromRules(
+          effectiveRules(configured ?? agent?.permissions ?? missingAgentPermissions, session),
+        ),
         detached: session.detached === true,
+        unavailable: configured === undefined && agent === undefined,
       }
     })
 
@@ -302,12 +314,16 @@ const layer = Layer.effect(
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
-      const { policy: base, detached } = yield* configured(input.sessionID, input.agent)
+      const { policy: base, detached, unavailable } = yield* configured(input.sessionID, input.agent)
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
         return {
           effect: "deny" as const,
           policy: base,
-          message: detached && input.action === "question" ? DETACHED_QUESTION_MESSAGE : undefined,
+          message: unavailable
+            ? `Agent ${input.agent ?? "(session default)"} is not currently available; wait for the agent registry before retrying`
+            : detached && input.action === "question"
+              ? DETACHED_QUESTION_MESSAGE
+              : undefined,
         }
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }

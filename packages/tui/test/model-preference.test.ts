@@ -44,12 +44,13 @@ test("starts from the default with no warning when model.json is missing", async
   await using tmp = await tmpdir()
   const file = path.join(tmp.path, "model.json")
   const repository = createModelPreferenceRepository(file)
-  expect(await repository.load()).toEqual({ recent: [], favorite: [], variant: {} })
+  expect(await repository.load()).toEqual({ recent: [], favorite: [], variant: {}, speed: {} })
   await repository.addRecent({ providerID: "anthropic", modelID: "claude" })
   expect(await Bun.file(file).json()).toEqual({
     recent: [{ providerID: "anthropic", modelID: "claude" }],
     favorite: [],
     variant: {},
+    speed: {},
   })
 })
 

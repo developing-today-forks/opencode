@@ -5,7 +5,7 @@ import { Usage } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { TranscriptionFacade } from "@opencode/core/transcription-facade"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
-import { TranscriptionResponse, type TranscriptionEvent } from "@opencode/ai/experimental"
+import { TranscriptionResponse, type TranscriptionEvent } from "@opencode/ai/effect"
 
 const mp3 = { bytes: new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3]), mediaType: "audio/mpeg", filename: "note.mp3" }
 
@@ -241,7 +241,7 @@ describe("TranscriptionFacade stream frames (§7 phase 2)", () => {
 
   test("delta and segment events serialize to the OpenAI frame names", () => {
     expect(
-      JSON.parse(TranscriptionFacade.transcriptionStreamFrame({ type: "text-delta", delta: "hel" }, google, "json")!),
+      JSON.parse(TranscriptionFacade.transcriptionStreamFrame({ type: "text-delta", text: "hel" }, google, "json")!),
     ).toEqual({ type: "transcript.text.delta", delta: "hel" })
     expect(
       JSON.parse(

@@ -54,7 +54,7 @@ const take = (live: Stream.Stream<string, EventFeed.Error>, count: number) =>
     Stream.runCollect,
     Effect.map((frames) =>
       Array.from(frames, (frame) => {
-        const event = JSON.parse(frame.slice("data: ".length))
+        const event = JSON.parse(frame.split("\n").find((line) => line.startsWith("data: "))!.slice("data: ".length))
         return { type: event.type, data: event.data }
       }),
     ),

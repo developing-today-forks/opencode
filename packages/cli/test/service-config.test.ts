@@ -1,5 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
+import { FSUtil } from "@opencode/util/fs-util"
 import { expect, test } from "bun:test"
 import { Effect, FileSystem } from "effect"
 import fs from "node:fs/promises"
@@ -23,7 +24,7 @@ it.live("missing service.json returns an empty config and initializes cleanly on
       yield* ServiceConfig.set("port", "4321")
       expect(yield* ServiceConfig.read()).toEqual({ password: created, port: 4321 })
     }).pipe(Effect.provideService(Global.Service, Global.make({ config, state })))
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(FSUtil.layer), Effect.provide(NodeServices.layer)),
 )
 
 it.live("corrupt or unreadable service.json fails cleanly and is never overwritten", () =>
@@ -76,7 +77,7 @@ it.live("corrupt or unreadable service.json fails cleanly and is never overwritt
       expect(yield* ServiceConfig.set("port", "4097").pipe(Effect.flip)).toMatchObject({ _tag: "PlatformError" })
       expect((yield* fs.stat(file)).type).toBe("Directory")
     }).pipe(Effect.provideService(Global.Service, Global.make({ config, state })))
-  }).pipe(Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.provide(FSUtil.layer), Effect.provide(NodeServices.layer)),
 )
 
 test("CLI refuses to overwrite an invalid service.json on serve --service while status and stop still work", async () => {

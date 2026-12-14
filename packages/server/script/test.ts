@@ -1,10 +1,29 @@
 import fs from "fs/promises"
+import { realpathSync } from "fs"
 import os from "os"
 import path from "path"
 
+// Match core's runner: an agent's TMPDIR may be inside the operator's HOME.
+// XDG isolation alone is insufficient because config discovery walks ancestors
+// of test projects and would still load the operator's .opencode directory.
+const realHome = realpath(os.homedir())
+const temporaryRoot = realpath(os.tmpdir())
+const isolatedTemporaryRoot =
+  process.platform !== "win32" && (temporaryRoot === realHome || temporaryRoot.startsWith(realHome + path.sep))
+    ? "/tmp"
+    : os.tmpdir()
+
+function realpath(candidate: string) {
+  try {
+    return realpathSync(candidate)
+  } catch {
+    return path.resolve(candidate)
+  }
+}
+
 // Run the suite against a throwaway home so no test can read or write the developer's real
 // ~/.config/opencode, ~/.local/share/opencode, plugin caches, or git/gcloud config.
-const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-server-test-")))
+const root = await fs.realpath(await fs.mkdtemp(path.join(isolatedTemporaryRoot, "opencode-server-test-")))
 const home = path.join(root, "home")
 const temporary = path.join(root, "tmp")
 // Default project directory (process.cwd() for requests without a location). Under the temp root, config discovery

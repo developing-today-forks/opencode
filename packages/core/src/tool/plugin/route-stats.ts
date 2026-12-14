@@ -255,7 +255,7 @@ const describe = (report: Effect.Success<ReturnType<typeof collect>>, applied: n
 export const add = (editor: ToolEditor, permission: Permission.Interface, source: () => Source = () => NO_SOURCE) =>
   editor.add({
     name,
-    options: { codemode: false },
+    options: { codemode: { pinned: false } },
     description,
     input: Input,
     output: Output,

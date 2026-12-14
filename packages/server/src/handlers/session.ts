@@ -27,6 +27,7 @@ import {
   ServiceUnavailableError,
   SessionBusyError,
   SkillNotFoundError,
+  UnknownError,
 } from "@opencode/protocol/errors"
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
@@ -708,6 +709,17 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 "Session.TurnRangeError",
                 (error) => new InvalidRequestError({ message: error.message, field: error.field }),
               ),
+              // Corrupt persisted location data is server state, not a repairable client request.
+              Effect.catchTag("Session.MalformedLocationError", (error) => {
+                const ref = `err_${crypto.randomUUID().slice(0, 8)}`
+                return Effect.logError("failed to decode session diff location", { cause: error, ref }).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new UnknownError({ message: "Unexpected server error. Check server logs for details.", ref }),
+                    ),
+                  ),
+                )
+              }),
               Effect.catchTag("Snapshot.Error", failedSnapshot("diff session turn", ctx.params.sessionID)),
               locationErrors,
             ),

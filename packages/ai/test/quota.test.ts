@@ -3283,13 +3283,16 @@ describe("google quota leg — per-project no-quota-surface probe (R33)", () => 
     }
 
     try {
+      // oxlint-disable-next-line no-restricted-globals -- Deliberately violate the synchronous provider contract to test runtime rejection.
       Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.resolve(false))
       expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
 
+      // oxlint-disable-next-line no-restricted-globals -- Genuine reflection installs a deliberately invalid asynchronous hook.
       Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.reject(new Error("async failure")))
       expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
       await Promise.resolve()
     } finally {
+      // oxlint-disable-next-line no-restricted-globals -- Restore the original hook using the same reflective boundary.
       Reflect.set(antigravityProvider, "isCredentialUsable", original)
     }
   })

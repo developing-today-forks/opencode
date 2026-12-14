@@ -12,7 +12,7 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
       Effect.gen(function* () {
         const output = Stream.unwrap(
           feed
-            .subscribe(ctx.query.types)
+            .subscribe(ctx.query.types, ctx.headers["last-event-id"])
             .pipe(
               Effect.map((subscription) =>
                 Stream.make(
