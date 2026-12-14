@@ -9,6 +9,9 @@ import { closeSync, existsSync, openSync } from "node:fs"
 import { chmod } from "node:fs/promises"
 import { isAbsolute, join } from "path"
 import { DatabaseMigration } from "./migration.js"
+import { DatabaseOwner } from "./owner.js"
+import { realpath } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
 const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
@@ -42,6 +45,7 @@ const databaseLayer = (
   legacyCredentials = false,
   // Every bundled backend (bun, node, turso) supports both; workerd is detected as a Durable Object below.
   capabilities: BackendCapabilities = { supportsTuningPragmas: true, supportsForeignKeyToggle: true },
+  owner?: { readonly filename: string; readonly token: string; readonly url?: () => string | undefined },
 ) =>
   Layer.effect(
     Service,
@@ -59,6 +63,8 @@ const databaseLayer = (
       }
       // Durable Object SQLite always enforces foreign keys and rejects the pragma.
       if (capabilities.supportsForeignKeyToggle && !durableObject) yield* db.run("PRAGMA foreign_keys = ON")
+      if (owner && !durableObject)
+        yield* DatabaseOwner.acquire(db, owner.filename, owner.token, owner.url?.()).pipe(Effect.orDie)
       const semaphore = yield* lock
       yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
 
@@ -78,7 +84,10 @@ function lockFor(filename: string) {
   return lock
 }
 
-export function layer(options: Options = { path: ":memory:" }) {
+export function layer(
+  options: Options = { path: ":memory:" },
+  runtime?: { readonly token: string; readonly url?: () => string | undefined },
+) {
   return Layer.unwrap(
     Effect.gen(function* () {
       // Issue #2492 spike: OPENCODE_DB_ENGINE=turso swaps the database backend to
@@ -99,6 +108,7 @@ export function layer(options: Options = { path: ":memory:" }) {
                 supportsForeignKeyToggle: turso.supportsForeignKeyToggle,
               }
             : undefined,
+          runtime && filename !== ":memory:" ? { ...runtime, filename } : undefined,
         ).pipe(Layer.provide((turso?.sqliteLayer ?? sqliteLayer)({ filename })))
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
@@ -108,7 +118,8 @@ export function layer(options: Options = { path: ":memory:" }) {
       // above, with the process umask instead of the database's mode (#2505).
       // Re-tighten after the connection is built so sidecars created at open
       // time are owner-only too; a no-op on backends that inherit the mode.
-      return provide(file).pipe(Layer.tap(() => Effect.promise(() => restrictToOwner(file))))
+      const canonical = yield* Effect.promise(() => realpath(file))
+      return provide(canonical).pipe(Layer.tap(() => Effect.promise(() => restrictToOwner(canonical))))
     }),
   )
 }
@@ -139,8 +150,18 @@ export const layerFromClient: Layer.Layer<Service, never, SqlClient.SqlClient | 
   Semaphore.make(1),
 )
 
-export function configured(options?: Options) {
-  return makeGlobalNode({ service: Service, layer: layer(options), deps: [Global.node] })
+export function configured(options?: Options, runtime?: { readonly url?: () => string | undefined }) {
+  // Location graphs share their runtime's build memo. A fresh build of the
+  // same route-layer plan must get a different owner, not reuse its old token.
+  const tokens = new WeakMap<object, string>()
+  const owned = runtime
+    ? Layer.fromBuildMemo((memo, scope) => {
+        const token = tokens.get(memo) ?? randomUUID()
+        tokens.set(memo, token)
+        return Layer.buildWithMemoMap(layer(options, { ...runtime, token }), memo, scope)
+      })
+    : layer(options)
+  return makeGlobalNode({ service: Service, layer: owned, deps: [Global.node] })
 }
 
 /** `configured`, but over an injected SqlClient layer instead of a filesystem path. */

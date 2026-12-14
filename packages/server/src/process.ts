@@ -8,6 +8,7 @@ import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Config } from "@opencode/core/config"
 import { Automation } from "@opencode/core/automation"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
+import { DatabaseOwner } from "@opencode/core/database/owner"
 import { InstallationEvent } from "@opencode/schema/installation-event"
 import { hasPtyConnectTicketURL } from "@opencode/protocol/groups/pty"
 import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
@@ -254,7 +255,8 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   }).pipe(
     withoutParentSpan,
     Effect.catchCause((cause) => {
-      if (!lifecycle || Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
+      if (!lifecycle || Cause.hasInterruptsOnly(cause) || Cause.squash(cause) instanceof DatabaseOwner.InUseError)
+        return Effect.failCause(cause)
       return status.fail.pipe(
         Effect.andThen(
           Scope.close(applicationScope, Exit.failCause(cause)).pipe(

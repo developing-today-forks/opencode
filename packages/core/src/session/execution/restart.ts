@@ -140,13 +140,12 @@ export interface Interface {
  * Recovery is at-least-once: local coordination prevents concurrent drains,
  * not repeated external side effects after a crash.
  *
- * The sweep assumes every orphaned claim's owner is dead. The managed-server
- * protocol guarantees this: a successor is only spawned after the previous
- * process is confirmed dead (client service `kill`/`evict` poll the PID), the
- * registration lock admits one managed server at a time, and unregistered
- * servers sharing the database never sweep. The service is inert until called
- * — the managed server invokes it at boot; embedders may call it from their
- * own start-up.
+ * File-backed local server runtimes acquire DatabaseOwner before building routes
+ * or invoking recovery. A second runtime is refused while the same-host owner
+ * PID is alive, including when paused; takeover requires proven process death or
+ * fully scoped shutdown. Registration files alone do not fence embedded servers.
+ * In-memory and workerd-injected databases remain independently scoped. This is
+ * local ownership, not a network-filesystem or cross-host clustering protocol.
  */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRestart") {}
 

@@ -3,6 +3,7 @@ import type { DiscoverOptions, Endpoint, Info, EnsureOptions, StopOptions } from
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
+import { databaseOwner } from "../database-owner.js"
 import { PtyHandoff } from "../pty-handoff.js"
 import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
 
@@ -52,6 +53,8 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
       if (Date.now() >= deadline)
         throw pool.failure() ?? new Error("Timed out waiting for the background service to start")
       const registration = await registered(options.file, timing.requestTimeout)
+      const owner = await databaseOwner(options, registration.info)
+      if (owner) return owner
       if (registration.timedOut && registration.info !== undefined) {
         timeouts = {
           info: registration.info,
