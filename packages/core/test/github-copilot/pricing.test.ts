@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Usage } from "@opencode/ai/effect"
+import { Money } from "@opencode/schema/money"
 import { CopilotModels } from "@opencode/core/github-copilot/models"
 import { CopilotPricing } from "@opencode/core/github-copilot/pricing"
 import { SessionUsage } from "@opencode/core/session/usage"
@@ -54,8 +55,8 @@ test("cache writes and disjoint visible/reasoning output reproduce the independe
   // TTL alone is not Copilot billing proof. Preserve reported finite cost,
   // including zero, rather than inventing a Copilot 1h surcharge.
   const usage = new Usage({ nonCachedInputTokens: 4, cacheWriteInputTokens: 31318, outputTokens: 4, cost: 0.25064 })
-  expect(SessionUsage.record(usage, cost("claude-opus-5.5")).cost).toBe(0.25064)
-  expect(SessionUsage.record(new Usage({ ...usage, cost: 0 }), cost("claude-opus-5.5")).cost).toBe(0)
+  expect(SessionUsage.record(usage, cost("claude-opus-5.5")).cost).toBe(Money.USD.make(0.25064))
+  expect(SessionUsage.record(new Usage({ ...usage, cost: 0 }), cost("claude-opus-5.5")).cost).toBe(Money.USD.zero)
   expect(CopilotPricing.get("unlisted-model")).toBeUndefined()
 })
 
@@ -98,7 +99,7 @@ test("Copilot discovery fills omitted writes/tiers and preserves explicit advert
     expect(models.size).toBe(3)
     expect(models.get(Model.ID.make("claude-haiku-5.5"))?.cost).toEqual(cost("claude-haiku-5.5"))
     expect(models.get(Model.ID.make("gpt-6.1-sol"))?.cost).toEqual(cost("gpt-6.1-sol"))
-    expect(models.get(Model.ID.make("claude-opus-5.5"))?.cost[0]?.cache.write).toBe(0)
+    expect(models.get(Model.ID.make("claude-opus-5.5"))?.cost[0]?.cache.write).toBe(Money.USDPerMillionTokens.zero)
   } finally {
     await server.stop(true)
   }
