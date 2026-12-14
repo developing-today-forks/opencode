@@ -1,5 +1,6 @@
 import { expect, setDefaultTimeout } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Database } from "bun:sqlite"
 import { Bus } from "@opencode/core/bus"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -56,7 +57,7 @@ it.live("serves turn diffs by user message with range validation", () =>
       {
         app: { version: "test-version" },
         config: { directory: tmp.path, project: false },
-        database: { path: ":memory:" },
+        database: { path: `${tmp.path}/session-diff.db` },
         fs: { filewatcher: false },
         models: { fetch: false },
       },
@@ -96,5 +97,27 @@ it.live("serves turn diffs by user message with range validation", () =>
       body: { _tag: "MessageNotFoundError" },
     })
     expect((yield* request(`/api/session/${Session.ID.create()}/diff`)).status).toBe(404)
+
+    // Oracle: corrupt persisted location history is a server-state error (500 with a log ref),
+    // never a 400 blaming the caller, leaked internal error, or a successful diff across the wrong location.
+    const database = yield* Effect.acquireRelease(
+      Effect.sync(() => new Database(`${tmp.path}/session-diff.db`)),
+      (database) => Effect.sync(() => database.close()),
+    )
+    const changed = database.run(
+      "UPDATE session_message SET data = json_set(data, '$.snapshot.start', 'test-start', '$.snapshot.end', 'test-end') WHERE id = ?",
+      [ids.assistant],
+    )
+    expect(changed.changes).toBe(1)
+    database.run(
+      "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, 'location-switched', -1, 0, 0, ?)",
+      [SessionMessage.ID.create(), sessionID, JSON.stringify({ location: { directory: "relative" } })],
+    )
+    const corrupted = yield* diff(`?from=${ids.user}`)
+    expect(corrupted).toMatchObject({
+      status: 500,
+      body: { _tag: "UnknownError", ref: expect.stringMatching(/^err_/) },
+    })
+    expect(JSON.stringify(corrupted.body)).not.toContain("relative")
   }),
 )

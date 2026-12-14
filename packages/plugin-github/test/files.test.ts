@@ -19,6 +19,7 @@ const context: Tool.Context = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_files"),
   id: Tool.CallID.make("call_files"),
+  tool: { call: () => Effect.fail(new Tool.Error({ message: "Unexpected nested tool call" })) },
   progress: () => Effect.void,
 }
 
@@ -27,7 +28,8 @@ const context: Tool.Context = {
 // on POSIX hosts. `resource` values are forward-slash normalized by the
 // source and keep their literal form in the expectations below.
 const root = path.resolve("/work/repo")
-const outside = path.join(path.parse(root).root, "tmp", "out")
+// Resolve the existing temporary ancestor: on macOS /tmp is a symlink to /private/tmp.
+const outside = path.join(fs.realpathSync(os.tmpdir()), "out")
 
 const make = () => {
   const asserted: Array<{ action: string; resources: ReadonlyArray<string> }> = []

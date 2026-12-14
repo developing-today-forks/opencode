@@ -2,12 +2,64 @@ import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
+import { FileSystem } from "@opencode/core/filesystem"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { ServerFetch } from "../src/fetch"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
+
+// Oracle: the filesystem protocol declares unavailable execution planes as HTTP 503, not missing files.
+it.live("returns the declared 503 when the location cannot write files", () =>
+  Effect.gen(function* () {
+    const unavailable = () => Effect.fail(new FileSystem.UnavailableError({ message: "No execution plane" }))
+    const handler = yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { project: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      {
+        overrides: [
+          FileSystem.node.replace(
+            makeLocationNode({
+              service: FileSystem.Service,
+              deps: [],
+              layer: Layer.succeed(
+                FileSystem.Service,
+                FileSystem.Service.of({
+                  read: unavailable,
+                  list: unavailable,
+                  find: unavailable,
+                  write: unavailable,
+                }),
+              ),
+            }),
+          ),
+        ],
+      },
+    )
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/fs/write?path=file.txt", {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: "contents",
+        }),
+      ),
+    )
+    expect(response.status).toBe(503)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      _tag: "ServiceUnavailableError",
+      service: "filesystem",
+      message: "No execution plane",
+    })
+  }),
+)
 
 it.live("confines fs.write to the location or advertised temp root before creating parents", () =>
   Effect.gen(function* () {
@@ -29,12 +81,18 @@ it.live("confines fs.write to the location or advertised temp root before creati
           body: Buffer.from(contents),
         })
       })
-    const exists = (target: string) => fs.access(target).then(() => true, () => false)
+    const exists = (target: string) =>
+      fs.access(target).then(
+        () => true,
+        () => false,
+      )
 
     const relativeTarget = path.join("nested", "relative.txt")
     const relative = yield* write(relativeTarget, "location relative")
     expect(relative.status).toBe(200)
-    expect(yield* Effect.promise(() => fs.readFile(path.join(location, relativeTarget), "utf8"))).toBe("location relative")
+    expect(yield* Effect.promise(() => fs.readFile(path.join(location, relativeTarget), "utf8"))).toBe(
+      "location relative",
+    )
 
     const absoluteTarget = path.join(location, "absolute", "target.txt")
     const absolute = yield* write(absoluteTarget, "location absolute")

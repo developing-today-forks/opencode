@@ -3,6 +3,7 @@ export * as EffectSdk from "./effect"
 import { OpenCode } from "@opencode/client/effect"
 import { Session } from "@opencode/core/session"
 import type { Workspace } from "@opencode/core/workspace"
+import { SessionNotFoundError } from "@opencode/protocol/errors"
 import { Effect } from "effect"
 import type { Config, Scope } from "effect"
 import { FetchHttpClient, HttpClient } from "effect/http"
@@ -43,7 +44,19 @@ export const createWithHost: <R = never, H extends EmbeddedHost.RequestHandler =
     sessions: {
       ...client.session,
       create: host.sessions.create,
-      get: (input: { readonly sessionID: Session.ID }) => host.sessions.get(input.sessionID),
+      get: (input: { readonly sessionID: Session.ID }) =>
+        host.sessions
+          .get(input.sessionID)
+          .pipe(
+            Effect.catchTag("Session.NotFoundError", (error) =>
+              Effect.fail(
+                new SessionNotFoundError({
+                  sessionID: error.sessionID,
+                  message: `Session not found: ${error.sessionID}`,
+                }),
+              ),
+            ),
+          ),
       move: host.sessions.move,
     },
     events: client.event,

@@ -13,6 +13,7 @@ import { bytesToBase64 } from "@opencode/util/base64"
 import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object-storage"
 import { AbsolutePath, Identity, Location } from "../src/effect"
 import { EffectSdk } from "../src/internal/effect"
+import { SessionNotFoundError } from "@opencode/protocol/errors"
 import { OpenCodeWorkerd } from "../src/effect/workerd"
 import { Deferred, Effect, Fiber, Latch, Layer, Option, Schedule, Stream } from "effect"
 import { testEffect } from "../../core/test/lib/effect"
@@ -48,6 +49,24 @@ const loaded = <A, E, R>(name: string, read: Effect.Effect<A, E, R>, ready: (val
     Effect.timeoutOrElse({ duration: "3 seconds", orElse: () => Effect.die(new Error(`${name} never loaded`)) }),
     Effect.andThen(read),
   )
+
+// Oracle: embedded sessions.get preserves the Effect client's declared not-found error contract.
+it.live("sessions.get reports the public SessionNotFoundError for a missing session", () =>
+  withEmbedded("opencode-embedded-missing-", (fixture) =>
+    Effect.gen(function* () {
+      const opencode = yield* EffectSdk.create({
+        database: { path: ":memory:" },
+        config: { directory: fixture.directory, project: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      })
+      const id = sessionID(fixture)
+      const error = yield* opencode.sessions.get({ sessionID: id }).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(SessionNotFoundError)
+      expect(error.sessionID).toBe(id)
+    }),
+  ),
+)
 
 for (const selection of ["explicit", "default"] as const) {
   it.live(`generate.text uses configured providers with ${selection} model selection`, () =>

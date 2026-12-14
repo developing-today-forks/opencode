@@ -28,6 +28,7 @@ export interface Interface {
   /** Opens a stream of encoded events, with the random ID that addresses it, e.g. to subscribe it to more events. */
   readonly subscribe: (
     types?: ReadonlyArray<string>,
+    lastEventID?: string,
   ) => Effect.Effect<{ readonly id: string; readonly events: Stream.Stream<string, Error> }, never, Scope.Scope>
 }
 
@@ -58,7 +59,9 @@ export const make = Effect.fn("EventFeed.make")(function* (
   observe: (subscriber: Bus.Subscriber) => Effect.Effect<Bus.Unsubscribe>,
   options?: {
     readonly capacity?: number
-    readonly encode?: (event: OpenCodeEvent) => string
+    readonly encode?: (event: OpenCodeEvent, id?: string) => string
+    readonly replayFrames?: number
+    readonly replayBytes?: number
     readonly extensions?: ReadonlyArray<Extension>
   },
 ) {
@@ -118,6 +121,14 @@ export const make = Effect.fn("EventFeed.make")(function* (
       for (const subscriber of current) Queue.failCauseUnsafe(subscriber, Cause.fail(error))
     })
 
+  // An encoding failure consumes its sequence and clears replay so a reconnect cannot hide the lost event.
+  const invalidate = (lost: number) =>
+    Effect.sync(() => {
+      sequence = lost
+      retained.splice(0)
+      retainedBytes = 0
+    })
+
   const offer = (subscriber: Queue.Queue<string, Error>, encoded: string) => {
     if (Queue.offerUnsafe(subscriber, encoded)) return
     subscribers.delete(subscriber)
@@ -154,12 +165,19 @@ export const make = Effect.fn("EventFeed.make")(function* (
   yield* Effect.addFinalizer(() => unsubscribe)
 
   return Service.of({
-    subscribe: (types) =>
+    subscribe: (types, lastEventID) =>
       Effect.gen(function* () {
+        const filter = types?.length ? new Set(types) : undefined
         const queue = yield* Effect.acquireRelease(
-          Queue.dropping<string, Error>(capacity).pipe(
+          // Replay and registration are synchronous: each publish is either replayed or live, never both.
+          // Reconnecting consumers need room for a full replay in addition to their live lag capacity.
+          Queue.dropping<string, Error>(lastEventID ? capacity + replayFrames + 1 : capacity).pipe(
             Effect.tap((queue) =>
-              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
+              Effect.sync(() => {
+                const replay = lastEventID ? (replayAfter(lastEventID, filter) ?? [resync()]) : []
+                for (const item of replay) Queue.offerUnsafe(queue, item)
+                subscribers.set(queue, filter)
+              }),
             ),
           ),
           (queue) =>

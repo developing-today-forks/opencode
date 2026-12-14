@@ -352,7 +352,7 @@ it.effect("forwards the request prompt cache key to Copilot provider options onl
         model: copilot,
         prompt: "Hello",
         affinity: "session-123",
-        providerOptions: { promptCacheKey: "explicit-key" },
+        native: { promptCacheKey: "explicit-key" },
       }),
     )
     expect(explicit.body.providerOptions).toEqual({

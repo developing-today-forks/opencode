@@ -50,6 +50,14 @@ test.each([
                 session: {
                   command: async (input) => {
                     commands.push({ sessionID: input.sessionID, name: input.name, text: input.text ?? "" })
+                    return {
+                      id: "msg_goal",
+                      sessionID: input.sessionID,
+                      time: { created: 0 },
+                      type: "command",
+                      payload: { command: input.name, text: input.text ?? "" },
+                      delivery: "steer",
+                    }
                   },
                 },
               },
