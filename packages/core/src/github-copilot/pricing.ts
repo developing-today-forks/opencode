@@ -13,10 +13,22 @@ type Rate = readonly [input: number, read: number, write: number, output: number
 const listed: Readonly<Record<string, ReadonlyArray<Rate>>> = {
   "claude-opus-5.5": [[4, 0.2, 5, 20]],
   "claude-sonnet-5.5": [[2, 0.1, 2.5, 10]],
-  "claude-haiku-5.5": [[0.1, 0.01, 0.125, 0.5], [0.5, 0.05, 0.625, 2.5, 100_000]],
-  "gpt-6-luna": [[0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75, 272_000]],
-  "gpt-6.1-terra": [[1, 0.05, 1.25, 5], [2, 0.1, 2.5, 7.5, 272_000]],
-  "gpt-6.1-sol": [[2, 0.1, 2.5, 10], [4, 0.2, 5, 15, 272_000]],
+  "claude-haiku-5.5": [
+    [0.1, 0.01, 0.125, 0.5],
+    [0.5, 0.05, 0.625, 2.5, 100_000],
+  ],
+  "gpt-6-luna": [
+    [0.1, 0.01, 0.125, 0.5],
+    [0.2, 0.02, 0.25, 0.75, 272_000],
+  ],
+  "gpt-6.1-terra": [
+    [1, 0.05, 1.25, 5],
+    [2, 0.1, 2.5, 7.5, 272_000],
+  ],
+  "gpt-6.1-sol": [
+    [2, 0.1, 2.5, 10],
+    [4, 0.2, 5, 15, 272_000],
+  ],
 }
 
 export const get = (model: string): Model.Info["cost"] | undefined => {
