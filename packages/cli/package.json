@@ -39,6 +39,7 @@
     "@effect/platform-node": "catalog:",
     "@opencode/ai": "workspace:*",
     "@opencode/client": "workspace:*",
+    "@opencode/core": "workspace:*",
     "@opencode/plugin": "workspace:*",
     "@opencode/pty": "0.6.0",
     "@opencode/schema": "workspace:*",
