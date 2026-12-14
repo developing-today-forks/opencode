@@ -77,7 +77,7 @@ describe("GitHubFiles", () => {
     Effect.gen(function* () {
       const { files, asserted } = make()
       const shot = path.join(outside, "shot.png")
-      const downloads = path.join(path.parse(root).root, "tmp", "downloads")
+      const downloads = path.join(fs.realpathSync(os.tmpdir()), "downloads")
       const file = yield* files.authorizeRead(shot, context)
       expect(file).toEqual({ absolute: shot, resource: shot.replaceAll("\\", "/"), external: outside })
       const directory = yield* files.resolve({ path: downloads, kind: "directory" })
