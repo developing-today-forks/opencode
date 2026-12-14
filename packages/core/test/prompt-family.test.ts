@@ -5,6 +5,7 @@ import { DELEGATION_GUIDANCE, OptimizePlugin } from "../src/plugin/optimize.js"
 import { SessionSystemPrompt } from "../src/session/system-prompt.js"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
+import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
 import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
@@ -50,8 +51,12 @@ describe("family prompt delegation stance (#1888)", () => {
   test("every rendered prompt states self-switch capability once without the false prohibition", () => {
     const guidance =
       "You can switch your own model via `opencode.session_switch_model`; effective next turn, prompt cache does not carry over."
-    const prompts = [...Object.entries(families), ["fallback", DELEGATION_GUIDANCE] as const]
-    expect(prompts).toHaveLength(7)
+    const prompts = [
+      ...Object.entries(families),
+      ["gpt-6.2", PROMPT_GPT_6_2] as const,
+      ["fallback", DELEGATION_GUIDANCE] as const,
+    ]
+    expect(prompts).toHaveLength(8)
     for (const [family, prompt] of prompts) {
       const rendered = SessionSystemPrompt.render(prompt, [])
       expect(rendered, family).not.toContain("This session cannot switch models in place")
