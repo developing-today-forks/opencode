@@ -89,7 +89,7 @@ export const Plugin = define({
   }),
 })
 
-function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
+export function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:
   // rewriting `$HOME/private/**` would miss `$HOME/private/key`, and safe expansion needs shell-aware parsing.
   return rules.map((rule) =>
@@ -111,4 +111,3 @@ function expandHome(resource: string, home: string) {
   if (relative !== undefined) return (path.posix.isAbsolute(home) ? path.posix : path.win32).join(home, relative)
   return resource
 }
-
