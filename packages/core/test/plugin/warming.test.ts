@@ -60,7 +60,7 @@ const run = Effect.fnUntraced(function* (
     SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
-  yield* WarmingPlugin.Plugin.effect(
+  const config = yield* WarmingPlugin.Plugin.effect(
     host({
       model: {
         list: () => Effect.succeed({ location: { directory }, data: [{ ...model, settings: { cache } }] }),
@@ -87,6 +87,7 @@ const run = Effect.fnUntraced(function* (
       },
     }),
   ).pipe(
+    Effect.andThen(Config.Test),
     Effect.provide(
       Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
     ),
@@ -127,10 +128,37 @@ const run = Effect.fnUntraced(function* (
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  const setWarming = (warming: unknown) =>
+    config.setEntries([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })])
+  return { warms, send, end, compact, compactionFailed, remove, turn, at, setWarming }
 })
 
 describe("WarmingPlugin interval", () => {
+  // Oracle: disabling current config stops an existing idle loop, even without
+  // a new request hook. Its previously captured settings are not authority.
+  it.effect("stops an idle loop before its next ping when global warming turns off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+      yield* warming.setWarming(false)
+      yield* warming.at(8)
+      yield* warming.at(12)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("preserves an explicit model warming opt-in when global warming turns off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { warming: true }, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.setWarming(false)
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([4, 8])
+    }),
+  )
   it.effect("warms at 90% of the model's cache.ttl by default", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })

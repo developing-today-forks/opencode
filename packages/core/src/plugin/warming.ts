@@ -92,7 +92,12 @@ export const Plugin = define({
     const outlived = new Set<Session.ID>()
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
-    const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
+    const warm = Effect.fnUntraced(function* (
+      event: Pick<SessionHooks["context"], "sessionID" | "agent" | "model">,
+      settings: Settings,
+      sent: number,
+    ) {
+      const sessionID = event.sessionID
       const expires = sent + Duration.toMillis(settings.duration)
       while (true) {
         const due = Math.min(sent + Duration.toMillis(settings.interval), expires)
@@ -109,6 +114,12 @@ export const Plugin = define({
           if (Option.isNone(ended)) return
         }
 
+        // Config may change while an idle loop sleeps, without another context
+        // hook to stop it. Recheck before spending a request, including after a
+        // running request ended. Explicit model/provider opt-ins still win.
+        // A fresh lightweight context avoids retaining a whole transcript and
+        // bypasses resolveModel's per-context snapshot cache for this recheck.
+        if ((yield* decide({ ...event, system: [], messages: [], tools: {}, options: {} }))._tag !== "Warm") return
         sent = yield* Clock.currentTimeMillis
         yield* Effect.logInfo("warming session", { sessionID })
         const result = yield* ctx.session
@@ -152,7 +163,13 @@ export const Plugin = define({
               yield* FiberMap.run(
                 loops,
                 event.sessionID,
-                withoutParentSpan(warm(event.sessionID, settings, yield* Clock.currentTimeMillis)),
+                withoutParentSpan(
+                  warm(
+                    { sessionID: event.sessionID, agent: event.agent, model: event.model },
+                    settings,
+                    yield* Clock.currentTimeMillis,
+                  ),
+                ),
               )
             }),
           Off: () => stop,
