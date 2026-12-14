@@ -61,6 +61,7 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
             const fs = yield* FileSystem.Service
             return yield* fs.write({ path: ctx.query.path, data: ctx.payload }).pipe(
               Effect.mapError((error) => {
+                if (error._tag === "FileSystem.UnavailableError") return serviceUnavailable(error)
                 if (error._tag === "FileSystem.WriteTooLargeError")
                   return new FileTooLargeError({
                     path: error.path,

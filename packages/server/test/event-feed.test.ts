@@ -44,7 +44,8 @@ function ids() {
   const sent: string[] = []
   return {
     sent,
-    encode: (_event: OpenCodeEvent, id: string) => {
+    encode: (_event: OpenCodeEvent, id?: string) => {
+      if (id === undefined) throw new Error("native event has no replay id")
       sent.push(id)
       return id
     },
@@ -200,13 +201,13 @@ describe("EventFeed", () => {
     }),
   )
 
-
   it.effect("resyncs a reconnect from a pre-failure cursor after an encoding failure with no live subscribers", () =>
     Effect.gen(function* () {
       const source = makeSource()
       const sent: string[] = []
       const feed = yield* EventFeed.make(source.observe, {
         encode: (event, id) => {
+          if (id === undefined) throw new Error("native event has no replay id")
           sent.push(id)
           if (event.id === Event.ID.make("evt_bad")) throw new Error("invalid event")
           return EventFeed.frame(event, id)
@@ -218,7 +219,7 @@ describe("EventFeed", () => {
       yield* source.publish(event("bad"))
       yield* source.publish(event("two"))
 
-      const stream = yield* feed.subscribe(sent[0])
+      const stream = (yield* feed.subscribe(undefined, sent[0])).events
       const received = yield* stream.pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped)
       yield* source.publish(event("three"))
       const frames = Array.from(yield* Fiber.join(received)).map(parse)
@@ -230,12 +231,14 @@ describe("EventFeed", () => {
       // (no second resync) and yields only later frames.
       const resyncID = frames[0].id
       if (resyncID === undefined) throw new Error("resync frame has no id")
-      const again = yield* feed.subscribe(resyncID)
+      const again = (yield* feed.subscribe(undefined, resyncID)).events
       const replayed = yield* again.pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
       yield* source.publish(event("four"))
-      expect(Array.from(yield* Fiber.join(replayed)).map(parse).map((f) => f.type)).toEqual([
-        Agent.Event.Updated.type,
-      ])
+      expect(
+        Array.from(yield* Fiber.join(replayed))
+          .map(parse)
+          .map((f) => f.type),
+      ).toEqual([Agent.Event.Updated.type])
     }),
   )
 
@@ -245,12 +248,13 @@ describe("EventFeed", () => {
       const sent: string[] = []
       const feed = yield* EventFeed.make(source.observe, {
         encode: (event, id) => {
+          if (id === undefined) throw new Error("native event has no replay id")
           sent.push(id)
           if (event.id === Event.ID.make("evt_bad")) throw new Error("invalid event")
           return EventFeed.frame(event, id)
         },
       })
-      const current = yield* feed.subscribe()
+      const current = (yield* feed.subscribe()).events
       const failed = yield* current.pipe(Stream.runCollect, Effect.exit, Effect.forkScoped)
       yield* source.publish(event("one"))
       yield* source.publish(event("bad"))
@@ -258,7 +262,7 @@ describe("EventFeed", () => {
       expect(Exit.isFailure(exit)).toBeTrue()
 
       yield* source.publish(event("two"))
-      const stream = yield* feed.subscribe(sent[0])
+      const stream = (yield* feed.subscribe(undefined, sent[0])).events
       const first = Array.from(yield* stream.pipe(Stream.take(1), Stream.runCollect))
       expect(first.map(parse).map((f) => f.type)).toEqual(["server.resync"])
     }),
@@ -300,10 +304,37 @@ describe("EventFeed", () => {
       yield* source.publish(event("two"))
       yield* source.publish(event("three"))
 
-      const stream = yield* feed.subscribe(sent[0])
+      const stream = (yield* feed.subscribe(undefined, sent[0])).events
       yield* source.publish(event("four"))
 
       expect(Array.from(yield* stream.pipe(Stream.take(3), Stream.runCollect))).toEqual([sent[1], sent[2], sent[3]])
+    }),
+  )
+
+  // Oracle: type-filtered replay and live delivery use the same public event filter, while resync bypasses it.
+  it.effect("filters replay and live frames without hiding an invalid cursor resync", () =>
+    Effect.gen(function* () {
+      const source = makeSource()
+      const feed = yield* EventFeed.make(source.observe)
+      const first = (yield* feed.subscribe()).events
+      yield* source.publish(event("one"))
+      const cursor = parse((yield* first.pipe(Stream.take(1), Stream.runCollect))[0]!).id
+      if (cursor === undefined) throw new Error("Missing native replay cursor")
+      yield* source.publish({
+        id: Event.ID.create(),
+        created: 0,
+        type: Credential.Event.Switched.type,
+        data: { credentialID: Credential.ID.make("cred_test"), integrationID: IntegrationID.make("openai") },
+      })
+      yield* source.publish(event("two"))
+      const replay = (yield* feed.subscribe([Agent.Event.Updated.type], cursor)).events
+      yield* source.publish(event("three"))
+      expect((yield* replay.pipe(Stream.take(2), Stream.runCollect)).map(parse).map((item) => item.type)).toEqual([
+        Agent.Event.Updated.type,
+        Agent.Event.Updated.type,
+      ])
+      const invalid = (yield* feed.subscribe([Agent.Event.Updated.type], "foreign:1")).events
+      expect(parse((yield* invalid.pipe(Stream.take(1), Stream.runCollect))[0]!).type).toBe("server.resync")
     }),
   )
 
@@ -314,7 +345,7 @@ describe("EventFeed", () => {
       const feed = yield* EventFeed.make(source.observe, { encode })
       yield* source.publish(event("one"))
 
-      const stream = yield* feed.subscribe(sent[0])
+      const stream = (yield* feed.subscribe(undefined, sent[0])).events
       yield* source.publish(event("two"))
 
       expect(Array.from(yield* stream.pipe(Stream.take(1), Stream.runCollect))).toEqual([sent[1]])
@@ -329,7 +360,7 @@ describe("EventFeed", () => {
       for (const name of ["one", "two", "three", "four"]) yield* source.publish(event(name))
 
       // The window is [three, four]; `two` is just before it.
-      const stream = yield* feed.subscribe(sent[1])
+      const stream = (yield* feed.subscribe(undefined, sent[1])).events
       expect(Array.from(yield* stream.pipe(Stream.take(2), Stream.runCollect))).toEqual([sent[2], sent[3]])
     }),
   )
@@ -341,7 +372,7 @@ describe("EventFeed", () => {
       const feed = yield* EventFeed.make(source.observe, { encode, replayFrames: 2 })
       for (const name of ["one", "two", "three", "four"]) yield* source.publish(event(name))
 
-      const stream = yield* feed.subscribe(sent[0])
+      const stream = (yield* feed.subscribe(undefined, sent[0])).events
       yield* source.publish(event("five"))
       const [resync, live] = Array.from(yield* stream.pipe(Stream.take(2), Stream.runCollect))
 
@@ -359,7 +390,7 @@ describe("EventFeed", () => {
       const future = sent[0]!.replace(/:\d+$/, ":999")
 
       for (const cursor of ["not-a-cursor", future, `${sent[0]}x`]) {
-        const stream = yield* feed.subscribe(cursor)
+        const stream = (yield* feed.subscribe(undefined, cursor)).events
         expect(parse(Array.from(yield* stream.pipe(Stream.take(1), Stream.runCollect))[0]!).type).toBe("server.resync")
       }
     }),
@@ -376,7 +407,7 @@ describe("EventFeed", () => {
       const restarted = makeSource()
       const current = ids()
       const feed = yield* EventFeed.make(restarted.observe, { encode: current.encode })
-      const stream = yield* feed.subscribe(previous.sent[0])
+      const stream = (yield* feed.subscribe(undefined, previous.sent[0])).events
       const [resync] = Array.from(yield* stream.pipe(Stream.take(1), Stream.runCollect))
 
       const parsed = parse(resync!)
@@ -395,11 +426,11 @@ describe("EventFeed", () => {
       yield* source.publish(event("one"))
       yield* source.publish(event("two"))
 
-      const head = yield* feed.subscribe(sent[1])
+      const head = (yield* feed.subscribe(undefined, sent[1])).events
       yield* source.publish(event("three"))
       expect(Array.from(yield* head.pipe(Stream.take(1), Stream.runCollect))).toEqual([sent[2]])
 
-      const behind = yield* feed.subscribe(sent[0])
+      const behind = (yield* feed.subscribe(undefined, sent[0])).events
       expect(parse(Array.from(yield* behind.pipe(Stream.take(1), Stream.runCollect))[0]!).type).toBe("server.resync")
     }),
   )
@@ -418,11 +449,11 @@ describe("EventFeed", () => {
       yield* source.publish(event("three"))
 
       // Replaying from `one` would skip `big`, so the window must not offer it.
-      const behind = yield* feed.subscribe(sent[0])
+      const behind = (yield* feed.subscribe(undefined, sent[0])).events
       expect(parse(Array.from(yield* behind.pipe(Stream.take(1), Stream.runCollect))[0]!).type).toBe("server.resync")
 
       // The frame before `three` is the oversized one, which is just outside the window, so it still replays.
-      const after = yield* feed.subscribe(sent[1])
+      const after = (yield* feed.subscribe(undefined, sent[1])).events
       expect(Array.from(yield* after.pipe(Stream.take(1), Stream.runCollect))).toEqual([sent[2]])
     }),
   )
@@ -453,6 +484,6 @@ it.live("each stream gets its own ID, and a failing extension never fails it", (
       Stream.runCollect,
       Effect.map((frames) => Array.from(frames)),
     )
-    expect(frame && JSON.parse(frame.slice("data: ".length)).id).toBe("evt_ok")
+    expect(frame && JSON.parse(frame.split("data: ")[1]!).id).toBe("evt_ok")
   }),
 )

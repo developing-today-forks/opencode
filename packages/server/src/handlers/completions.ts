@@ -451,7 +451,7 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
               },
             )
           }
-          if (nativeRefs.includes(modelRef)) {
+          if (nativeRefs.some((ref) => ref === modelRef)) {
             const questions = SystemOne.parseDecisionQuestions(request.questions ?? {})
             if (!questions.ok)
               return HttpServerResponse.jsonUnsafe(SystemOne.errorBody(questions.error), { status: 400 })

@@ -14,7 +14,7 @@ const noHostOverrides = [
   EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
 ]
 
-it.live("a shell command that cannot start answers 503, a declared status, instead of 500", () =>
+it.live("session.shell admits durable work before execution even without an execution plane", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     const { handler } = yield* ServerFetch.makeWithContext(
@@ -39,11 +39,12 @@ it.live("a shell command that cannot start answers 503, a declared status, inste
     const created = yield* request("/api/session", { location: { directory: tmp.path } })
     const id = Schema.decodeUnknownSync(SessionResponse)(yield* Effect.promise(() => created.json())).data.id
 
-    const failed = yield* request(`/api/session/${id}/shell`, { command: "echo hi" })
-    expect(failed.status).toBe(503)
-    expect(yield* Effect.promise(() => failed.json())).toMatchObject({
-      _tag: "ServiceUnavailableError",
-      service: "shell",
+    // Protocol session.shell returns on durable admission, not on execution. The standalone
+    // /api/shell route below still reports unavailable execution synchronously with HTTP 503.
+    const admitted = yield* request(`/api/session/${id}/shell`, { command: "echo hi" })
+    expect(admitted.status).toBe(200)
+    expect(yield* Effect.promise(() => admitted.json())).toMatchObject({
+      data: { sessionID: id, type: "shell", payload: { command: "echo hi" } },
     })
   }).pipe(Effect.scoped),
 )

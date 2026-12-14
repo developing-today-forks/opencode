@@ -266,7 +266,7 @@ describe("OpencodePlugin artifacts", () => {
         const sha = createHash("sha256").update(files["app.js"]).digest("hex")
         console.state.blobs.set(sha, new Uint8Array(OpencodeArtifacts.maxBlobBytes).fill(0x61))
         const content = yield* artifacts.get(created.id)
-        expect(content.files["app.js"]?.byteLength).toBe(OpencodeArtifacts.maxBlobBytes)
+        expect(new TextEncoder().encode(content.files["app.js"]).byteLength).toBe(OpencodeArtifacts.maxBlobBytes)
       }),
     ),
   )
