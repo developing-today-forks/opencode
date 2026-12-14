@@ -58,7 +58,7 @@ const run = Effect.fnUntraced(function* (
 ) {
   const warms: number[] = []
   let lookups = 0
-  const stored = archived
+  let stored = archived
     ? Session.Info.make({ ...session, time: { ...session.time, archived: DateTime.makeUnsafe(0) } })
     : session
   const events = yield* Queue.unbounded<
@@ -151,7 +151,10 @@ const run = Effect.fnUntraced(function* (
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
   const setWarming = (warming: unknown) =>
     config.setEntries([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })])
-  return { warms, send, end, compact, compactionFailed, remove, archive, turn, at, setWarming, lookups: () => lookups }
+  const setArchived = Effect.sync(() => {
+    stored = Session.Info.make({ ...stored, time: { ...stored.time, archived: DateTime.makeUnsafe(0) } })
+  })
+  return { warms, send, end, compact, compactionFailed, remove, archive, turn, at, setWarming, setArchived, lookups: () => lookups }
 })
 
 describe("WarmingPlugin interval", () => {
@@ -175,6 +178,18 @@ describe("WarmingPlugin interval", () => {
       expect(warming.lookups()).toBeGreaterThan(0)
       yield* warming.at(2)
       yield* warming.archive
+      yield* warming.at(4)
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("does not generate when the current session snapshot becomes archived", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(2)
+      yield* warming.setArchived
       yield* warming.at(4)
       yield* warming.at(8)
       expect(warming.warms).toEqual([])
