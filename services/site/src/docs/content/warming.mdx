@@ -22,6 +22,22 @@ its prompt cache expires: at 90% of the model's
 has none. It continues until 30 minutes have passed since the latest
 non-warming request.
 
+Forks, subagents, scheduled runs, and known one-off tool sessions are not warmed
+by default. Accepted OpenChamber Done state and user cancellation stop the warming
+window. An ordinary successful turn in a primary session does not disable warming.
+
+A resumable worker can opt in through session metadata while its provider/model
+warming policy remains enabled. The override names its session so copied parent
+metadata cannot opt in a child or fork. Set `enabled` to `false` to opt that
+session out. Archiving or deleting a session always stops warming.
+
+```ts
+await client.session.update({
+  sessionID,
+  metadata: { cacheWarming: { enabled: true, sessionID } },
+})
+```
+
 ## Options
 
 Use the object form to change the warming prompt, idle interval, or active
@@ -38,11 +54,11 @@ window:
 }
 ```
 
-| Field | Default | Purpose |
-| --- | --- | --- |
-| `prompt` | Keep-alive instruction | Appended as a transient user message for each warming request. The default asks the model to do no work, use no tools, and reply with `OK`. |
-| `interval` | `"auto"` | Idle time before the next warming request. `"auto"` uses 90% of the model's `cache.ttl`, or four minutes without one. |
-| `duration` | `"30 minutes"` | Warming window measured from the latest non-warming model request. |
+| Field      | Default                | Purpose                                                                                                                                     |
+| ---------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt`   | Keep-alive instruction | Appended as a transient user message for each warming request. The default asks the model to do no work, use no tools, and reply with `OK`. |
+| `interval` | `"auto"`               | Idle time before the next warming request. `"auto"` uses 90% of the model's `cache.ttl`, or four minutes without one.                       |
+| `duration` | `"30 minutes"`         | Warming window measured from the latest non-warming model request.                                                                          |
 
 Omitted object fields keep their defaults. For example, this changes only the
 interval:
@@ -117,8 +133,8 @@ otherwise OpenCode skips warming and logs a warning.
 
 ## Timing
 
-Warming starts after a non-warming model request in a top-level session.
-Subagent sessions are not warmed. Each interval counts from when the latest
+Warming starts after a non-warming model request in an eligible primary session
+or an explicitly opted-in worker. Each interval counts from when the latest
 request or warming request was sent, not from when its response finished,
 because a provider's cache lifetime starts when the request reaches it. A
 warming request does not extend the active window.

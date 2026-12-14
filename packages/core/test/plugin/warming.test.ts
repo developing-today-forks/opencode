@@ -13,6 +13,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Clock, DateTime, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "../lib/effect"
@@ -55,14 +56,22 @@ const run = Effect.fnUntraced(function* (
   usage: ReadonlyArray<typeof hit> = [],
   ping = Duration.zero,
   archived = false,
+  scope: Partial<Session.Info> = {},
 ) {
   const warms: number[] = []
   let lookups = 0
-  let stored = archived
-    ? Session.Info.make({ ...session, time: { ...session.time, archived: DateTime.makeUnsafe(0) } })
-    : session
+  let stored = Session.Info.make({
+    ...session,
+    ...scope,
+    ...(archived ? { time: { ...session.time, archived: DateTime.makeUnsafe(0) } } : {}),
+  })
   const events = yield* Queue.unbounded<
-    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted | SessionEvent.Archived
+    | SessionEvent.Execution.Succeeded
+    | SessionEvent.Execution.Interrupted
+    | SessionEvent.MetadataUpdated
+    | SessionEvent.Compaction.Failed
+    | SessionEvent.Deleted
+    | SessionEvent.Archived
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
   const config = yield* WarmingPlugin.Plugin.effect(
@@ -146,6 +155,31 @@ const run = Effect.fnUntraced(function* (
       data: { sessionID },
     }),
   )
+  const cancel = emit(
+    Queue.offer(events, {
+      id: Event.ID.create(),
+      created: 0,
+      durable,
+      type: "session.execution.interrupted",
+      data: { sessionID, reason: "user" },
+    }),
+  )
+  const setMetadata = (metadata: Session.Info["metadata"]) =>
+    Effect.sync(() => {
+      stored = Session.Info.make({ ...stored, metadata })
+    }).pipe(
+      Effect.andThen(
+        emit(
+          Queue.offer(events, {
+            id: Event.ID.create(),
+            created: 0,
+            durable,
+            type: "session.metadata.updated",
+            data: { sessionID, metadata: metadata ?? {} },
+          }),
+        ),
+      ),
+    )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
@@ -166,8 +200,100 @@ const run = Effect.fnUntraced(function* (
     at,
     setWarming,
     setArchived,
+    cancel,
+    setMetadata,
     lookups: () => lookups,
   }
+})
+
+describe("WarmingPlugin session scope", () => {
+  // Oracle: explicit creation intent/accepted completion excludes one-off work,
+  // while a normal primary turn remains warm under the same model settings.
+  for (const [name, scope] of Object.entries({
+    fork: { fork: { sessionID, boundary: { type: "through", messageID: SessionMessage.ID.make("msg_boundary") } } },
+    tool: { metadata: { openchamber: { kind: "operator-child", parentID: "ses_parent" } } },
+    scheduled: { metadata: { openchamber: { kind: "scheduled" } } },
+    automationChild: { parentID: Session.ID.make("ses_automation_parent") },
+    inheritedOptIn: {
+      parentID: Session.ID.make("ses_parent"),
+      metadata: { cacheWarming: { enabled: true, sessionID: "ses_parent" } },
+    },
+    workflow: { metadata: { openchamber: { kind: "workflow-agent" } } },
+    completed: { metadata: { openchamber: { work: { state: "done" } } } },
+    cancelled: { outcome: "interrupted" },
+  } satisfies Record<string, Partial<Session.Info>>)) {
+    it.effect(`does not warm ${name} sessions after their result`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run(true, undefined, [hit], Duration.zero, false, scope)
+        yield* warming.turn
+        yield* warming.at(4)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+  it.effect("leaves configured primary sessions warm after ordinary success", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("stops the current warming window on user cancellation", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.turn
+      yield* warming.at(2)
+      yield* warming.cancel
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("stops when the user accepts session completion, not a suggestion", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      yield* warming.setMetadata({ openchamber: { work: { state: "open", suggestDoneAt: 1 } } })
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+      yield* warming.setMetadata({ openchamber: { work: { state: "done", doneAt: 5 } } })
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("stops a primary window on explicit opt-out", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.turn
+      yield* warming.setMetadata({ cacheWarming: { enabled: false, sessionID } })
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("keeps an explicitly opted-in cancelled window", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, {
+        metadata: { cacheWarming: { enabled: true, sessionID } },
+      })
+      yield* warming.turn
+      yield* warming.cancel
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("allows an explicitly opted-in worker but still respects model off", () =>
+    Effect.gen(function* () {
+      const scope = { parentID: sessionID, metadata: { cacheWarming: { enabled: true, sessionID } } }
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, scope)
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+      const off = yield* run(false, undefined, [hit], Duration.zero, false, scope)
+      yield* off.turn
+      yield* off.at(8)
+      expect(off.warms).toEqual([])
+    }),
+  )
 })
 
 describe("WarmingPlugin interval", () => {

@@ -37,6 +37,45 @@ const Decision = Data.taggedEnum<Decision>()
 const fallbackInterval = Duration.minutes(4)
 const fallbackTTL = Duration.minutes(5)
 
+const SessionMetadata = Schema.Struct({
+  cacheWarming: Schema.optionalKey(Schema.Struct({ enabled: Schema.Boolean, sessionID: Schema.String })),
+  openchamber: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.optionalKey(Schema.String),
+      work: Schema.optionalKey(Schema.Struct({ state: Schema.optionalKey(Schema.String) })),
+    }),
+  ),
+})
+const readSessionMetadata = Schema.decodeUnknownOption(SessionMetadata)
+
+/** A session opt-in permits resumable workers, but never overrides model/config
+ * policy or the hard archive/delete stop. Ordinary primary turn success is not
+ * accepted session completion: OpenChamber records that as work.state=done. */
+export const sessionScope = (session: Session.Info) => {
+  const metadata = Option.getOrElse(readSessionMetadata(session.metadata ?? {}), () => ({
+    cacheWarming: { enabled: false, sessionID: session.id },
+    openchamber: undefined,
+  }))
+  // Creation/fork copies metadata. Bind an override to the exact session so a
+  // parent's opt-in never silently enables warming in its one-off descendants.
+  const override = metadata.cacheWarming?.sessionID === session.id ? metadata.cacheWarming.enabled : undefined
+  const optedIn = override === true
+  const kind = metadata.openchamber?.kind
+  const oneShot =
+    session.parentID !== undefined ||
+    session.fork !== undefined ||
+    kind === "operator-child" ||
+    kind === "workflow-agent" ||
+    kind === "scheduled" ||
+    kind === "review" ||
+    kind === "btw"
+  const terminal = session.outcome === "interrupted" || metadata.openchamber?.work?.state === "done"
+  return {
+    optedIn,
+    allowed: session.time.archived === undefined && (optedIn || (override !== false && !oneShot && !terminal)),
+  }
+}
+
 export const Plugin = define({
   id: "opencode.warming",
   effect: Effect.fn(function* (ctx) {
@@ -132,7 +171,7 @@ export const Plugin = define({
           ),
           Effect.option,
         )
-        if (Option.isNone(current) || current.value.time.archived !== undefined) return
+        if (Option.isNone(current) || !sessionScope(current.value).allowed) return
         // Config may change while an idle loop sleeps, without another context
         // hook to stop it. Recheck before spending a request, including after a
         // running request ended. Explicit model/provider opt-ins still win.
@@ -164,8 +203,7 @@ export const Plugin = define({
     const hook = (tracked: boolean) => (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
-        if (session.parentID) return
-        if (session.time.archived !== undefined) return yield* stopWarming(event.sessionID)
+        if (!sessionScope(session).allowed) return yield* stopWarming(event.sessionID)
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {
@@ -229,6 +267,7 @@ export const Plugin = define({
           "session.execution.interrupted",
           "session.deleted",
           "session.archived",
+          "session.metadata.updated",
         ],
       })
       .pipe(
@@ -237,6 +276,14 @@ export const Plugin = define({
             const sessionID = event.data.sessionID
             if (event.type === "session.deleted" || event.type === "session.archived")
               return yield* stopWarming(sessionID)
+            if (event.type === "session.metadata.updated" || event.type === "session.execution.interrupted") {
+              const session = yield* ctx.session.get({ sessionID }).pipe(Effect.option)
+              if (Option.isNone(session)) return yield* stopWarming(sessionID)
+              const scope = sessionScope(session.value)
+              if (!scope.allowed || (event.type === "session.execution.interrupted" && !scope.optedIn))
+                return yield* stopWarming(sessionID)
+              if (event.type === "session.metadata.updated") return
+            }
             const request = running.get(sessionID)
             running.delete(sessionID)
             if (request) yield* Deferred.succeed(request, undefined)
