@@ -120,6 +120,19 @@ describe("wall directive latch (#2468)", () => {
 })
 
 describe("chooser directive", () => {
+  // Oracle: no interactive chooser is offered where nobody can answer; skipping
+  // must not latch it, so a later interactive turn can still ask exactly once.
+  test("does not offer or latch an interactive tier chooser for unattended work", () => {
+    const dataDir = tempDataDir()
+    seedStore(dataDir)
+    const sessionID = "ses_render_wiring_unattended"
+    Wiring.clearSession(sessionID)
+    const input = { sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir }
+    expect(Wiring.chooserDirective({ ...input, unattended: true })).toBeUndefined()
+    expect(Wiring.chooserDirective({ ...input, unattended: false })).toContain("Select Execution Tier")
+    Wiring.clearSession(sessionID)
+  })
+
   test("fires once for a bare route with the render tool, then latches", () => {
     const dataDir = tempDataDir()
     seedStore(dataDir)

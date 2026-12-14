@@ -6,6 +6,7 @@ import { Cause, Duration, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { FileAccess } from "../../file-access.js"
+import { Permission } from "../../permission.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
@@ -340,6 +341,10 @@ const layer = Layer.effect(
             sessionID,
             toolNames: first.tools.definitions.map((tool) => tool.name),
             routeBare: first.model.routing === undefined,
+            unattended: Permission.Policy.isActionDenied(
+              Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
+              "question",
+            ),
           })
         } catch {
           return undefined
