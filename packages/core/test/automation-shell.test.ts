@@ -11,6 +11,7 @@ import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Plugin } from "@opencode/core/plugin/service"
+import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -68,6 +69,50 @@ it.live("preserves a loaded agent's scoped deny for native shell authorization",
       .create({
         sessionID: session.id,
         name: "loaded deny",
+        trigger,
+        action: { type: "shell", command: "echo blocked" },
+      })
+      .pipe(Effect.result)
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "Permission.BlockedError", permission: "shell" } })
+    expect(yield* automations.list()).toEqual([])
+  }),
+)
+
+// Oracle: builtin registration is not config readiness. Its default allow must
+// not admit a native command while configuration still explicitly denies it.
+it.live("checks config when builtins are registered before the config agent transform", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+        }),
+      ),
+    )
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ location: { directory }, agent: Agent.defaultID })
+    const instances = yield* Instance.Service
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      // Reproduce the actual intermediate registry using the actual builtin transform.
+      yield* agents.transform((editor) => {
+        editor.remove(Agent.defaultID)
+        AgentPlugin.initialize(editor)
+      })
+      const partial = yield* agents.get(Agent.defaultID)
+      expect(partial).toBeDefined()
+      expect(
+        Permission.Policy.evaluateAll(Permission.Policy.fromRules(partial!.permissions), "shell", ["echo blocked"]),
+      ).toBe("allow")
+    }).pipe(instances.provide(session))
+    const automations = yield* Automation.Service
+    const result = yield* automations
+      .create({
+        sessionID: session.id,
+        name: "partial registry",
         trigger,
         action: { type: "shell", command: "echo blocked" },
       })
