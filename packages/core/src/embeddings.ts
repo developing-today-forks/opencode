@@ -14,9 +14,10 @@ export * as Embeddings from "./embeddings.js"
  * never from an assumption in this layer.
  *
  * A registration also names its backend kind. The native-onnx kind
- * (#1554) runs the model's ONNX graph in this process (see
- * embeddings-native.ts); the old HTTP sidecar backend was retired in
- * step 4 (#1689), so native-onnx is the only kind. The Node bundle
+ * (#1554) runs the model's ONNX graph in a supervised local process
+ * (embeddings-process.ts / embeddings-native.ts). Ten idle minutes terminate
+ * that process so the OS reclaims its whole model heap. The old HTTP sidecar
+ * was retired in step 4 (#1689); this worker uses private stdio, not HTTP. The Node bundle
  * explicitly does not support native-onnx; the Bun build is the
  * supported route.
  *
@@ -41,12 +42,11 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { ModelRouteLog } from "./model-route-log.js"
-import { embedNative } from "./embeddings-native.js"
+import { embedNative } from "./embeddings-process.js"
 
-/** Native in-process backend (#1554): the server runs the model's
- * ONNX graph itself — no sidecar, no HTTP hop. The snapshot is an
- * HF model snapshot directory (tokenizer.json + the ONNX graph);
- * loaded lazily on the first embed call, never at boot. */
+/** Native ONNX backend (#1554): the server supervises a local model worker,
+ * with no HTTP hop. Its snapshot is an HF directory (tokenizer + ONNX graph).
+ * The worker starts lazily and is terminated on idle, never kept alive at boot. */
 export interface NativeOnnxEmbeddingBackend {
   readonly kind: "native-onnx"
   /** HF snapshot directory holding `tokenizer.json` and the ONNX graph. */
