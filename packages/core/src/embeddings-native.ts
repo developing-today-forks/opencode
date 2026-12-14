@@ -3,10 +3,10 @@
  *
  * The embeddings door's original backend was a local HTTP sidecar (a
  * python service on :18752, retired in step 4 / #1689). This module is
- * that backend baked into the server process: the fork loads the
- * model's ONNX graph with onnxruntime-node and tokenizes with the
- * @huggingface/transformers JS tokenizer, so a call never leaves the
- * process. It is the only backend kind behind `EMBEDDING_MODELS`
+ * the native engine used by the supervised local model worker: the fork
+ * loads the ONNX graph with onnxruntime-node and tokenizes with the
+ * @huggingface/transformers JS tokenizer. Text never leaves the machine.
+ * It is the only backend kind behind `EMBEDDING_MODELS`
  * (backend kind "native-onnx") since the sidecar was retired.
  *
  * Sidecar semantics replicated exactly — parity is defined against
@@ -37,7 +37,9 @@
  *
  * Loading is lazy: this module's top level touches no native binding;
  * the tokenizer and inference session are created on the first embed
- * call for a given snapshot and then shared. Server boot pays nothing
+ * call for a given snapshot and then shared. Ten idle minutes (LOCAL_EMBED_IDLE_MS
+ * overrides) release the ONNX session; the next request reloads it single-flight.
+ * Server boot pays nothing
  * (spike: import ~26 ms / +0 MB; first call ~1.2-1.5 s, +~380 MB RSS
  * with the 311 MB int8 model resident).
  *
@@ -70,6 +72,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import path from "node:path"
 import type { NativeOnnxEmbeddingBackend } from "./embeddings.js"
+import { EmbeddingCache, embeddingIdleMs, type EmbeddingClock } from "./embeddings-cache.js"
 
 export interface NativeEmbedInput {
   readonly backend: NativeOnnxEmbeddingBackend
@@ -104,53 +107,38 @@ export const resolveSnapshotDir = (backend: NativeOnnxEmbeddingBackend): string 
 interface LoadedModel {
   readonly encode: (text: string) => ReadonlyArray<number>
   readonly run: (ids: BigInt64Array, mask: BigInt64Array, batch: number, width: number) => Promise<Float32Array>
+  readonly release: () => Promise<void>
 }
 
-/** One lazy load per (snapshot, graph) pair, shared by every call. */
-const loadedModels = new Map<string, Promise<LoadedModel>>()
-
-const loadModel = (snapshotDir: string, onnxFile: string): Promise<LoadedModel> => {
-  const key = `${snapshotDir}\n${onnxFile}`
-  const existing = loadedModels.get(key)
-  if (existing) return existing
-  const pending = (async (): Promise<LoadedModel> => {
-    const tokenizerPath = path.join(snapshotDir, "tokenizer.json")
-    if (!existsSync(tokenizerPath))
-      throw new Error(`native-onnx embeddings backend: no tokenizer.json in model snapshot ${snapshotDir}`)
-    const graphPath = path.join(snapshotDir, onnxFile)
-    if (!existsSync(graphPath)) throw new Error(`native-onnx embeddings backend: no ONNX graph at ${graphPath}`)
-    const ort = await import("onnxruntime-node")
-    const { AutoTokenizer } = await import("@huggingface/transformers")
-    const tokenizer = await AutoTokenizer.from_pretrained(snapshotDir)
-    const session = await ort.InferenceSession.create(graphPath)
-    return {
-      encode: (text) => tokenizer.encode(text),
-      run: async (ids, mask, batch, width) => {
-        const outputs = await session.run(
-          {
-            input_ids: new ort.Tensor("int64", ids, [batch, width]),
-            attention_mask: new ort.Tensor("int64", mask, [batch, width]),
-          },
-          ["sentence_embedding"],
-        )
-        const tensor = outputs["sentence_embedding"]
-        if (!tensor || !(tensor.data instanceof Float32Array))
-          throw new Error(`native embeddings model at ${snapshotDir} produced no sentence_embedding output`)
-        return tensor.data
-      },
-    }
-  })()
-  loadedModels.set(key, pending)
-  // A failed load must not brick the backend for the process lifetime
-  // (#1567): evict the entry when the load rejects, so the next call
-  // retries against the (possibly fixed) snapshot. Successful loads keep
-  // the shared/cached behavior; the rejection still reaches every caller
-  // holding `pending`, and this handler only keeps that rejection from
-  // surfacing as unhandled on the eviction branch.
-  pending.catch(() => {
-    if (loadedModels.get(key) === pending) loadedModels.delete(key)
-  })
-  return pending
+const loadModel = async (snapshotDir: string, onnxFile: string): Promise<LoadedModel> => {
+  const tokenizerPath = path.join(snapshotDir, "tokenizer.json")
+  if (!existsSync(tokenizerPath))
+    throw new Error(`native-onnx embeddings backend: no tokenizer.json in model snapshot ${snapshotDir}`)
+  const graphPath = path.join(snapshotDir, onnxFile)
+  if (!existsSync(graphPath)) throw new Error(`native-onnx embeddings backend: no ONNX graph at ${graphPath}`)
+  const ort = await import("onnxruntime-node")
+  const { AutoTokenizer } = await import("@huggingface/transformers")
+  const tokenizer = await AutoTokenizer.from_pretrained(snapshotDir)
+  // Avoid allocator caches in the worker. Release alone still retained RSS in the
+  // measured trial; the supervising process must terminate the worker on idle.
+  const session = await ort.InferenceSession.create(graphPath, { enableCpuMemArena: false, enableMemPattern: false })
+  return {
+    encode: (text) => tokenizer.encode(text),
+    run: async (ids, mask, batch, width) => {
+      const outputs = await session.run(
+        {
+          input_ids: new ort.Tensor("int64", ids, [batch, width]),
+          attention_mask: new ort.Tensor("int64", mask, [batch, width]),
+        },
+        ["sentence_embedding"],
+      )
+      const tensor = outputs["sentence_embedding"]
+      if (!tensor || !(tensor.data instanceof Float32Array))
+        throw new Error(`native embeddings model at ${snapshotDir} produced no sentence_embedding output`)
+      return tensor.data
+    },
+    release: () => session.release(),
+  }
 }
 
 /** Matryoshka truncation + renormalization, the sidecar's truncate():
@@ -168,10 +156,7 @@ const truncateVector = (full: ReadonlyArray<number>, dimensions: number, nativeD
   return Array.from(sliced, (value) => Math.fround(norm > 0 ? value / norm : value))
 }
 
-export const embedNative = async (input: NativeEmbedInput): Promise<NativeEmbedResult> => {
-  const snapshotDir = resolveSnapshotDir(input.backend)
-  const model = await loadModel(snapshotDir, input.backend.onnxFile ?? DEFAULT_ONNX_FILE)
-
+const embedWithModel = async (input: NativeEmbedInput, model: LoadedModel): Promise<NativeEmbedResult> => {
   const idsList = input.inputs.map((text) => model.encode(text))
   const counts = idsList.map((ids) => ids.length)
   const max = Math.max(...counts)
@@ -217,3 +202,37 @@ export const embedNative = async (input: NativeEmbedInput): Promise<NativeEmbedR
   })
   return { vectors, promptTokens: counts.reduce((sum, count) => sum + count, 0) }
 }
+
+/** The production inference path with an injectable clock/loader for lifecycle tests. */
+export const createNativeEmbedder = (
+  options: {
+    readonly clock?: EmbeddingClock
+    readonly idleMs?: () => number
+    readonly load?: typeof loadModel
+  } = {},
+) => {
+  const cache = new EmbeddingCache<LoadedModel>({
+    clock: options.clock,
+    idleMs: options.idleMs ?? (() => embeddingIdleMs(process.env.LOCAL_EMBED_IDLE_MS)),
+    release: (model) => model.release(),
+  })
+  const load = options.load ?? loadModel
+  return {
+    embed: async (input: NativeEmbedInput) => {
+      const snapshot = resolveSnapshotDir(input.backend)
+      const graph = input.backend.onnxFile ?? DEFAULT_ONNX_FILE
+      return cache.use(
+        JSON.stringify([snapshot, graph]),
+        () => load(snapshot, graph),
+        (model) => embedWithModel(input, model),
+      )
+    },
+    get size() {
+      return cache.size
+    },
+    settled: () => cache.settled(),
+    dispose: () => cache.dispose(),
+  }
+}
+
+export const embedNative = createNativeEmbedder().embed
