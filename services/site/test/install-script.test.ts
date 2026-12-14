@@ -8,8 +8,8 @@ import { INSTALL_FETCH_TIMEOUT_MS, INSTALL_SCRIPT_URL, installScript } from "../
 
 const realFetch = globalThis.fetch
 
-function stubFetch(impl: typeof fetch) {
-  globalThis.fetch = impl
+function stubFetch(impl: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) {
+  globalThis.fetch = Object.assign(impl, { preconnect: realFetch.preconnect })
 }
 
 describe("install script proxy", () => {
@@ -28,6 +28,8 @@ describe("install script proxy", () => {
       })
     })
     try {
+      // Oracle: a replacement for Bun's fetch retains its public preconnect member.
+      expect(globalThis.fetch.preconnect).toBe(realFetch.preconnect)
       const response = await installScript()
       expect(seen.url).toBe(INSTALL_SCRIPT_URL)
       expect(seen.signal).toBeInstanceOf(AbortSignal)

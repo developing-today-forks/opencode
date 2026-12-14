@@ -42,7 +42,8 @@ export * as SystemOne from "./systemone.js"
  * tokens are recorded as 0/0 like the embeddings door records its
  * backend-reported counts.
  */
-import { DecisionQuestion, type DecisionAnswer, type DecisionInput, type DecisionQuestions } from "@opencode/ai/effect"
+import { DecisionQuestion, type DecisionAnswer, type DecisionQuestions } from "@opencode/ai/effect"
+import type { DecisionRequest } from "@opencode/schema/generate"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
@@ -164,12 +165,10 @@ export const parseDecisionQuestions = (raw: unknown): DecisionQuestionsResult =>
   return { ok: true, value: questions }
 }
 
-/** A System One state is JSON; the native decision API takes a JSON object or typed parts. */
-export const decisionInput = (state: unknown): DecisionInput => {
-  const value = state ?? {}
-  if (isRecord(value)) return value as Record<string, typeof Schema.Json.Type>
-  return [{ type: "json", value: value as typeof Schema.Json.Type }]
-}
+/** Preserve the complete JSON state in the native decision HTTP API's typed input parts. */
+export const decisionInput = (state: unknown): DecisionRequest["input"] => [
+  { type: "json", value: (state ?? {}) as typeof Schema.Json.Type },
+]
 
 /** Converts the native decision API's typed answer list back to the System One keyed wire map. */
 export const standardAnswers = (answers: ReadonlyArray<DecisionAnswer>) =>
@@ -213,7 +212,8 @@ export interface ParsedDecisionEnvelope {
 }
 
 export type DecisionEnvelopeResult =
-  { readonly ok: true; readonly value: ParsedDecisionEnvelope } | { readonly ok: false; readonly error: string }
+  | { readonly ok: true; readonly value: ParsedDecisionEnvelope }
+  | { readonly ok: false; readonly error: string }
 
 const decodeDecisionConfig = Schema.decodeUnknownOption(ConfigExperimental.Decision)
 
@@ -265,7 +265,8 @@ export interface ParsedSystemOneRequest {
 }
 
 export type ParseSystemOneResult =
-  { readonly ok: true; readonly value: ParsedSystemOneRequest } | { readonly ok: false; readonly error: string }
+  | { readonly ok: true; readonly value: ParsedSystemOneRequest }
+  | { readonly ok: false; readonly error: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)

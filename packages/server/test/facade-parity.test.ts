@@ -803,9 +803,9 @@ it.live("systemone: native models use the registered System One adapter and stri
       },
     })
     expect(nativeDecisionCalls).toHaveLength(1)
-    expect(nativeDecisionCalls[0]?.model.providerID).toBe("typesafe-ai")
-    expect(nativeDecisionCalls[0]?.model.id).toBe("jev-latest")
-    expect(nativeDecisionCalls[0]?.input).toEqual(state)
+    expect(nativeDecisionCalls[0]?.model.providerID).toBe(Provider.ID.make("typesafe-ai"))
+    expect(nativeDecisionCalls[0]?.model.id).toBe(Model.ID.make("jev-latest"))
+    expect(nativeDecisionCalls[0]?.input).toEqual([{ type: "json", value: state }])
     expect(nativeDecisionCalls[0]?.questions).toEqual([
       {
         name: "probe",

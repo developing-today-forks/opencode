@@ -108,6 +108,7 @@ export const context: Tool.Context = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_github_test"),
   id: Tool.CallID.make("call_github_test"),
+  tool: { call: () => Effect.fail(new Tool.Error({ message: "Unexpected nested tool call" })) },
   progress: () => Effect.void,
 }
 
