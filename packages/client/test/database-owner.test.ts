@@ -6,6 +6,8 @@ import { NodeFileSystem } from "@effect/platform-node"
 import { Effect } from "effect"
 import { ensure } from "../src/promise/service"
 import { Service } from "../src/effect/service"
+import { ProcessIdentity } from "@opencode/util/process-identity"
+import { databaseOwner } from "../src/database-owner"
 
 for (const variant of ["promise", "effect"] as const)
   test(`${variant} ensure attaches to the authenticated database owner without spawning`, async () => {
@@ -24,7 +26,13 @@ for (const variant of ["promise", "effect"] as const)
       await writeFile(database, "")
       await writeFile(
         database + ".owner.json",
-        JSON.stringify({ token: "owner", host: os.hostname(), pid: process.pid, url: server.url.origin }),
+        JSON.stringify({
+          token: "owner",
+          host: os.hostname(),
+          pid: process.pid,
+          url: server.url.origin,
+          identity: await ProcessIdentity.read(process.pid),
+        }),
       )
       let starts = 0
       const options = {
@@ -57,6 +65,36 @@ for (const variant of ["promise", "effect"] as const)
       const managed = await run({ ...options, env: { OPENCODE_DB: database, OPENCODE_PASSWORD: "" } })
       expect(managed.url).toBe(server.url.origin)
       expect(starts).toBe(0)
+      for (const changed of ["bootId", "startTime"] as const) {
+        const identity = await ProcessIdentity.read(process.pid)
+        const prior =
+          changed === "bootId"
+            ? identity.bootId?.includes("T")
+              ? "2000-01-01T00:00:00.000Z"
+              : "00000000-0000-0000-0000-000000000000"
+            : /^\d+$/.test(identity.startTime ?? "")
+              ? "1"
+              : identity.startTime?.includes("T")
+                ? "2000-01-01T00:00:00.000Z"
+                : "Sat Jan 1 00:00:00 2000"
+        expect(identity[changed]).not.toBe(prior)
+        await writeFile(
+          database + ".owner.json",
+          JSON.stringify({
+            token: "previous",
+            host: os.hostname(),
+            pid: process.pid,
+            url: server.url.origin,
+            identity: { ...identity, [changed]: prior },
+          }),
+        )
+        expect(await databaseOwner(options)).toBeUndefined()
+      }
+      await writeFile(
+        database + ".owner.json",
+        JSON.stringify({ token: "legacy", host: os.hostname(), pid: process.pid, url: server.url.origin }),
+      )
+      await expect(databaseOwner(options)).rejects.toThrow("boot/process identity is unreadable")
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

@@ -7,6 +7,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { Effect, Option, Schema } from "effect"
 import type { Scope } from "effect"
 import type { Database } from "./database.js"
+import { ProcessIdentity } from "@opencode/util/process-identity"
 // Runtime coordination is not session data and must exist before application
 // migrations can run. Both the bootstrap DDL and queries live at this one boundary.
 const OwnerTable = sqliteTable("_runtime_database_owner", {
@@ -20,6 +21,7 @@ export const Info = Schema.Struct({
   host: Schema.String,
   pid: Schema.Int.check(Schema.isGreaterThan(0)),
   url: Schema.optional(Schema.String),
+  identity: Schema.optional(Schema.Struct({ bootId: Schema.String, startTime: Schema.String })),
 })
 export type Info = typeof Info.Type
 const decode = Schema.decodeUnknownOption(Info)
@@ -32,17 +34,19 @@ export class InUseError extends Schema.TaggedError<InUseError>()("Database.InUse
     return (
       `Database ${this.path} is already owned by server PID ${this.owner.pid} on ${this.owner.host}` +
       (this.owner.url ? ` at ${this.owner.url}` : " (embedded server)") +
-      ". Attach to that server; refusing to start a second runtime."
+      ". Attach to that server; refusing to start a second runtime. " +
+      "If hostname or process identity cannot be verified, first stop all runtimes using this file, then remove only its 'server' row from _runtime_database_owner and its adjacent .owner.json file before retrying."
     )
   }
 }
 
 // A missed heartbeat is not proof of death: a suspended process may resume tools.
-// Local file databases therefore keep ownership until release or ESRCH on the same
-// host. PID reuse may conservatively refuse startup. Network filesystems and sharing
-// one SQLite database between hosts are unsupported; another hostname fails closed.
-const dead = (owner: Info) => {
+// Local file databases keep ownership until release or proven same-host death.
+// Boot identity and process birth distinguish reboot and PID reuse from the
+// original live owner. Network filesystems/cross-host sharing remain unsupported.
+const dead = async (owner: Info) => {
   if (owner.host !== os.hostname()) return false
+  if (ProcessIdentity.differs(owner.identity, await ProcessIdentity.read(owner.pid))) return true
   try {
     process.kill(owner.pid, 0)
     return false
@@ -57,7 +61,20 @@ export const acquire = Effect.fnUntraced(function* (
   token: string,
   url?: string,
 ): Effect.fn.Return<void, InUseError, Scope.Scope> {
-  const owner: Info = { token, host: os.hostname(), pid: process.pid, ...(url ? { url } : {}) }
+  const identity = yield* Effect.promise(() => ProcessIdentity.read(process.pid))
+  if (!ProcessIdentity.complete(identity))
+    return yield* Effect.die(
+      new Error(
+        `Cannot establish this process's boot/start identity for ${filename}; refusing an unverifiable database owner`,
+      ),
+    )
+  const owner: Info = {
+    token,
+    host: os.hostname(),
+    pid: process.pid,
+    identity: { bootId: identity.bootId, startTime: identity.startTime },
+    ...(url ? { url } : {}),
+  }
   yield* db
     .run("CREATE TABLE IF NOT EXISTS _runtime_database_owner (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
     .pipe(Effect.orDie)
@@ -75,7 +92,8 @@ export const acquire = Effect.fnUntraced(function* (
     if (Option.isNone(parsed))
       return yield* Effect.die(new Error(`Invalid database owner record in ${filename}; refusing unsafe recovery`))
     if (parsed.value.token === token) return
-    if (!dead(parsed.value)) return yield* new InUseError({ path: filename, owner: parsed.value })
+    if (!(yield* Effect.promise(() => dead(parsed.value))))
+      return yield* new InUseError({ path: filename, owner: parsed.value })
     const replaced = yield* db
       .update(OwnerTable)
       .set({ value: owner })

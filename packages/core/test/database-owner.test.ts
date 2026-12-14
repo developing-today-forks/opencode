@@ -6,6 +6,7 @@ import { Cause, Context, Effect, Exit, Layer, Scope } from "effect"
 import { sql } from "drizzle-orm"
 import { Database } from "@opencode/core/database/database"
 import { Global } from "@opencode/util/global"
+import { ProcessIdentity } from "@opencode/util/process-identity"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 
@@ -19,6 +20,16 @@ for (const fixture of [
     message: "already owned",
   },
   { name: "invalid owner metadata", value: { token: "invalid" }, message: "Invalid database owner record" },
+  {
+    name: "invalid birth metadata",
+    value: {
+      token: "corrupt",
+      host: os.hostname(),
+      pid: process.pid,
+      identity: { bootId: "unreadable", startTime: "unreadable" },
+    },
+    message: "already owned",
+  },
 ])
   it.live(`fails closed for ${fixture.name}`, () =>
     Effect.gen(function* () {
@@ -32,7 +43,13 @@ for (const fixture of [
         .pipe(Effect.orDie)
       const result = yield* Effect.scoped(open(file, "contender")).pipe(Effect.exit)
       expect(Exit.isFailure(result)).toBe(true)
-      if (Exit.isFailure(result)) expect(Cause.pretty(result.cause)).toContain(fixture.message)
+      if (Exit.isFailure(result)) {
+        expect(Cause.pretty(result.cause)).toContain(fixture.message)
+        if (fixture.name === "another host") {
+          expect(Cause.pretty(result.cause)).toContain("first stop all runtimes")
+          expect(Cause.pretty(result.cause)).toContain("_runtime_database_owner")
+        }
+      }
     }).pipe(Effect.scoped),
   )
 
@@ -46,6 +63,53 @@ it.live("prepares a missing Windows database file before canonicalizing it", () 
     expect(yield* Effect.promise(() => realpath(file))).toBe(file)
   }).pipe(Effect.scoped),
 )
+
+// Oracle: a live unrelated PID cannot keep a claim from an earlier boot or
+// earlier process birth. A matching live birth continues to block takeover.
+for (const changed of ["bootId", "startTime"] as const)
+  it.live(`reclaims a reused live PID when ${changed} differs`, () =>
+    Effect.gen(function* () {
+      const directory = (yield* tmpdirScoped("database-owner-reused-")).path
+      const file = path.join(directory, "shared.db")
+      const current = yield* Effect.promise(() => ProcessIdentity.read(process.pid))
+      expect(current.bootId).toBeTruthy()
+      expect(current.startTime).toBeTruthy()
+      yield* Effect.scoped(open(file, "initialize"))
+      const context = yield* Layer.build(Database.layer({ path: file }).pipe(Layer.provide(Global.layerWith({}))))
+      const db = Context.get(context, Database.Service).db
+      const prior =
+        changed === "bootId"
+          ? current.bootId?.includes("T")
+            ? "2000-01-01T00:00:00.000Z"
+            : "00000000-0000-0000-0000-000000000000"
+          : /^\d+$/.test(current.startTime ?? "")
+            ? "1"
+            : current.startTime?.includes("T")
+              ? "2000-01-01T00:00:00.000Z"
+              : "Sat Jan 1 00:00:00 2000"
+      expect(current[changed]).not.toBe(prior)
+      const stale = {
+        token: "previous",
+        host: os.hostname(),
+        pid: process.pid,
+        identity: { ...current, [changed]: prior },
+      }
+      yield* db
+        .run(sql`INSERT INTO _runtime_database_owner (key,value) VALUES ('server',${JSON.stringify(stale)})`)
+        .pipe(Effect.orDie)
+      yield* Effect.scoped(
+        open(file, "successor").pipe(
+          Effect.tap(() =>
+            Effect.promise(async () => {
+              const record = JSON.parse(await readFile(file + ".owner.json", "utf8"))
+              expect(record).toMatchObject({ token: "successor", pid: process.pid, identity: current })
+            }),
+          ),
+        ),
+      )
+      expect(process.kill(process.pid, 0)).toBe(true)
+    }).pipe(Effect.scoped),
+  )
 
 // Oracle: process death, not elapsed time or a missed heartbeat, permits takeover.
 it.live("holds ownership across processes and recovers after the owner dies", () =>
