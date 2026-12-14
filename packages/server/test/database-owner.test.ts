@@ -1,6 +1,8 @@
 import path from "node:path"
 import { expect } from "bun:test"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { OpenCode } from "@opencode/client"
+import { HttpServer } from "effect/http"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Schedule, Scope } from "effect"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -80,6 +82,104 @@ it.live("service-mode startup refuses a live database owner with its URL and PID
       })
     }
   }).pipe(Effect.scoped),
+)
+
+// Oracle: the first user prompt reaches a real stalled model request; after
+// scoped shutdown a default-mode successor makes exactly one continuation request.
+it.live(
+  "default-mode successor resumes a stopped busy session exactly once after acquiring the database",
+  () =>
+    Effect.gen(function* () {
+      const directory = (yield* tmpdirScoped("database-owner-resume-")).path
+      const started = Promise.withResolvers<void>()
+      const resumed = Promise.withResolvers<void>()
+      let requests = 0
+      const chunk = (text: string, finish: string | null = null) =>
+        `data: ${JSON.stringify({
+          id: "fixture",
+          object: "chat.completion.chunk",
+          model: "chat",
+          created: 0,
+          choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: finish }],
+        })}\n\n`
+      const options = {
+        hostname: "127.0.0.1",
+        port: 0,
+        password: "fixture-password",
+        app: { version: "test" },
+        database: { path: path.join(directory, "shared.db") },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+        config: {
+          directory,
+          project: false,
+          claude: false,
+          content: JSON.stringify({
+            model: "fixture/chat",
+            agents: { title: { disabled: true } },
+            providers: {
+              fixture: {
+                package: "@opencode/ai/providers/openai-compatible",
+                settings: { baseURL: "http://fixture.invalid/v1", apiKey: "fixture-key" },
+                models: { chat: {} },
+              },
+            },
+          }),
+        },
+        fetch: async (input: Request | string | URL) => {
+          const pathname = new URL(input instanceof Request ? input.url : input).pathname
+          if (!pathname.endsWith("/chat/completions")) return Response.json({})
+          requests++
+          if (requests === 1) {
+            started.resolve()
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(chunk("before")))
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            )
+          }
+          if (requests !== 2) throw new Error("Duplicate model continuation")
+          resumed.resolve()
+          return new Response(chunk("after", "stop") + "data: [DONE]\n\n", {
+            headers: { "content-type": "text/event-stream" },
+          })
+        },
+      }
+      const parent = yield* Scope.Scope
+      const oldScope = yield* Scope.fork(parent)
+      const old = yield* ServerProcess.start<never, never>(options).pipe(Effect.provideService(Scope.Scope, oldScope))
+      const connect = (server: typeof old) =>
+        OpenCode.make({
+          baseUrl: HttpServer.formatAddress(server.address),
+          headers: { authorization: "Basic " + btoa("opencode:fixture-password") },
+        })
+      const api = connect(old)
+      const session = yield* Effect.promise(() =>
+        api.session.create({ title: "Ownership handover", location: { directory } }),
+      )
+      yield* Effect.promise(() => api.session.prompt({ sessionID: session.id, text: "Complete this once" }))
+      yield* Effect.promise(() => started.promise).pipe(Effect.timeout("5 seconds"))
+      expect(requests).toBe(1)
+      yield* Scope.close(oldScope, Exit.void)
+      const next = yield* ServerProcess.start<never, never>(options)
+      yield* Effect.promise(() => resumed.promise).pipe(Effect.timeout("5 seconds"))
+      const successor = connect(next)
+      yield* Effect.promise(() => successor.session.active()).pipe(
+        Effect.repeat({ until: (active) => !active[session.id], schedule: Schedule.spaced("10 millis") }),
+        Effect.timeout("5 seconds"),
+      )
+      const context = yield* Effect.promise(() => successor.session.context({ sessionID: session.id }))
+      expect(JSON.stringify(context)).toContain("after")
+      expect(
+        context.filter((message) => message.type === "user" && message.text === "Complete this once"),
+      ).toHaveLength(1)
+      expect(requests).toBe(2)
+    }).pipe(Effect.scoped),
+  // Two real server boots and a model stream cancellation/recovery are intentional.
+  15_000,
 )
 
 // Oracle: a busy session has exactly one drain; constructing a second runtime

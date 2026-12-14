@@ -21,6 +21,7 @@ export const Info = Schema.Struct({
   host: Schema.String,
   pid: Schema.Int.check(Schema.isGreaterThan(0)),
   url: Schema.optional(Schema.String),
+  continuity: Schema.optional(Schema.Literal("core")),
   identity: Schema.optional(Schema.Struct({ bootId: Schema.String, startTime: Schema.String })),
 })
 export type Info = typeof Info.Type
@@ -72,6 +73,9 @@ export const acquire = Effect.fnUntraced(function* (
     token,
     host: os.hostname(),
     pid: process.pid,
+    // Private discovery capability: clients must not add synthetic restart work
+    // when this runtime already recovers its durable execution claims.
+    continuity: "core",
     identity: { bootId: identity.bootId, startTime: identity.startTime },
     ...(url ? { url } : {}),
   }
