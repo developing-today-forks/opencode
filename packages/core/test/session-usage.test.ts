@@ -12,6 +12,15 @@ const costs = [
   },
 ]
 
+test("ledger cost keeps missing usage/prices unknown and explicit reported zero known", () => {
+  expect(SessionUsage.ledgerCost(undefined, costs)).toBeUndefined()
+  expect(SessionUsage.ledgerCost(new Usage({}), costs)).toBeUndefined()
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000 }), [])).toBeUndefined()
+  expect(SessionUsage.ledgerCost(new Usage({ cost: 0 }), [])).toBe(Money.USD.zero)
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0.25 }), costs)).toBe(Money.USD.make(0.25))
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000 }), costs)).toBe(Money.USD.make(1))
+})
+
 test("prices the tokens from the catalog when the endpoint reports no cost", () => {
   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs).cost).toBe(Money.USD.make(1))
 })
