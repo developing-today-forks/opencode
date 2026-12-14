@@ -189,6 +189,29 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
       }
     })
 
+    // Oracle: transport receives an IP literal, never a hostname it could resolve again;
+    // the HTTP Host header still identifies the originally requested localhost service.
+    test("pins exact localhost to a literal connection while preserving Host", async () => {
+      await expect(CodeModeNetwork.assertPublicDestination(new URL("http://service.localhost:8123/"))).rejects.toThrow(
+        "denied",
+      )
+      const requested: Array<{ url: string; host: string | null }> = []
+      const original = globalThis.fetch
+      globalThis.fetch = Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          requested.push({ url: String(input), host: new Headers(init?.headers).get("host") })
+          return new Response("pinned")
+        },
+        { preconnect: original.preconnect },
+      )
+      try {
+        expect(await program('return await (await fetch("http://localhost:8123/path")).text()')).toBe("pinned")
+        expect(requested).toEqual([{ url: "http://127.0.0.1:8123/path", host: "localhost:8123" }])
+      } finally {
+        globalThis.fetch = original
+      }
+    })
+
     test("fetches a local server but rejects its redirect to a private network", async () => {
       let hits = 0
       await using server = Bun.serve({
@@ -198,6 +221,7 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
           hits++
           if (new URL(request.url).pathname === "/redirect")
             return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/secret" } })
+          if (new URL(request.url).pathname === "/host") return new Response(request.headers.get("host"))
           return new Response("local server")
         },
       })
@@ -207,7 +231,8 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
       expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/redirect")).text()`)).toContain(
         "denied",
       )
-      expect(hits).toBe(2)
+      expect(await program(`return await (await fetch("http://localhost:${server.port}/host")).text()`)).toBe(`localhost:${server.port}`)
+      expect(hits).toBe(3)
     })
   })
 
