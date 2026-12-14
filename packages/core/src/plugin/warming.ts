@@ -127,7 +127,9 @@ export const Plugin = define({
         // Current session state can change after the hook that scheduled this
         // loop. Do not generate for an archived or unreadable session.
         const current = yield* ctx.session.get({ sessionID }).pipe(
-          Effect.tapError((error) => Effect.logWarning("stopped warming: session state could not be read", { sessionID, error })),
+          Effect.tapError((error) =>
+            Effect.logWarning("stopped warming: session state could not be read", { sessionID, error }),
+          ),
           Effect.option,
         )
         if (Option.isNone(current) || current.value.time.archived !== undefined) return

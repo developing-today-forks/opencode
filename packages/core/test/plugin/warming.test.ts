@@ -154,7 +154,20 @@ const run = Effect.fnUntraced(function* (
   const setArchived = Effect.sync(() => {
     stored = Session.Info.make({ ...stored, time: { ...stored.time, archived: DateTime.makeUnsafe(0) } })
   })
-  return { warms, send, end, compact, compactionFailed, remove, archive, turn, at, setWarming, setArchived, lookups: () => lookups }
+  return {
+    warms,
+    send,
+    end,
+    compact,
+    compactionFailed,
+    remove,
+    archive,
+    turn,
+    at,
+    setWarming,
+    setArchived,
+    lookups: () => lookups,
+  }
 })
 
 describe("WarmingPlugin interval", () => {
