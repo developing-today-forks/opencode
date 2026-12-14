@@ -120,7 +120,7 @@ export const apply = (input: Input) => {
 export const add = (editor: ToolEditor, permission: Permission.Interface) =>
   editor.add({
     name,
-    options: { codemode: false },
+    options: { codemode: { pinned: false } },
     description,
     input: Input,
     output: Output,
