@@ -600,6 +600,16 @@ permissions:
 ---
 Mixed fields.`,
             )
+            for (const [file, name] of [["numeric", 123], ["blank", ""]]) {
+              await fs.writeFile(path.join(tmp.path, "agents", `${file}.md`), `---
+name: ${JSON.stringify(name)}
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+---
+Filename fallback.`)
+            }
           })
           const agents = yield* Agent.Service
 
@@ -613,6 +623,13 @@ Mixed fields.`,
             permissions: [...defaultPermissions, { action: "edit", resource: "*", effect: "deny" }],
           })
           expect(named?.request.body).toEqual({})
+          expect(yield* agents.get(Agent.ID.make("reviewer"))).toBeUndefined()
+          for (const file of ["numeric", "blank"]) {
+            expect(yield* agents.get(Agent.ID.make(file))).toMatchObject({
+              permissions: [...defaultPermissions, { action: "edit", resource: "*", effect: "deny" }],
+            })
+          }
+          expect(yield* agents.get(Agent.ID.make("123"))).toBeUndefined()
           const mixed = yield* agents.get(Agent.ID.make("mixed"))
           expect(mixed).toMatchObject({
             permissions: [...defaultPermissions, { action: "edit", resource: "*", effect: "deny" }],

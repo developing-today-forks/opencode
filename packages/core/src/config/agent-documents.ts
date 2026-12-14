@@ -3,7 +3,7 @@ export * as ConfigAgentDocuments from "./agent-documents.js"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import path from "path"
-import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
+import { Effect, Option, Result, Schema, SchemaIssue, SchemaParser } from "effect"
 import { ConfigMarkdown } from "./markdown.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigAgentV1 } from "../v1/config/agent.js"
@@ -90,8 +90,9 @@ const decode = Effect.fnUntraced(function* (
   const keys = Object.keys(markdown.data)
   const unsupported = keys.filter((key) => !agentKeys.has(key))
   const legacy = unsupported.length > 0 && !keys.some((key) => nativeKeys.includes(key))
-  if (!legacy && unsupported.length > 0)
-    yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: unsupported })
+  const ignored = unsupported.filter((key) => key !== "name")
+  if (!legacy && ignored.length > 0)
+    yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: ignored })
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
@@ -113,8 +114,11 @@ const decode = Effect.fnUntraced(function* (
     action: ConfigMigrateV1.renamedTool(rule.action),
   }))
   const agent = permissions ? ConfigAgent.Info.make({ ...decoded.success, permissions }) : decoded.success
+  // `name` is a compatibility identity field, not an agent setting. Native
+  // decoding drops it, so resolve it separately without migrating V2 rules.
+  const agentName = Option.getOrElse(Schema.decodeUnknownOption(Schema.NonEmptyString)(markdown.data.name), () => name)
   const info = Info.make({
-    agents: { [name]: file.primary ? ConfigAgent.Info.make({ ...agent, mode: "primary" }) : agent },
+    agents: { [agentName]: file.primary ? ConfigAgent.Info.make({ ...agent, mode: "primary" }) : agent },
   })
   return new Document({ type: "document", path: AbsolutePath.make(file.filepath), info })
 })
