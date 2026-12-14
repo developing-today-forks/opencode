@@ -46,22 +46,50 @@ export interface Interface extends State.Transformable<Editor> {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Agent") {}
 
+const selectable = (agent: Info | undefined) =>
+  agent && agent.mode !== "subagent" && !agent.hidden ? agent : undefined
+const selectedDefault = (data: Data) => {
+  const configured = data.default ? selectable(data.agents.get(data.default)) : undefined
+  if (configured) return configured
+  const build = selectable(data.agents.get(defaultID))
+  if (build) return build
+  for (const agent of data.agents.values()) {
+    const fallback = selectable(agent)
+    if (fallback) return fallback
+  }
+}
+
+const edit = (data: Data): Editor => ({
+  list: () => Array.fromIterable(data.agents.values()),
+  get: (id) => data.agents.get(id),
+  default: (id) => {
+    data.default = id
+  },
+  update: (id, fn) => {
+    const current = data.agents.get(id) ?? (Info.default(id) as Types.DeepMutable<Info>)
+    if (!data.agents.has(id)) data.agents.set(id, current)
+    fn(current)
+    current.id = id
+  },
+  remove: (id) => {
+    data.agents.delete(id)
+  },
+})
+
+/** A private snapshot uses the same editor and default selection as the live registry. */
+export function snapshot(transforms: readonly ((editor: Editor) => void)[], id?: ID): Selection {
+  const data: Data = { agents: new Map() }
+  const editor = edit(data)
+  for (const transform of transforms) transform(editor)
+  if (id !== undefined) return { id, info: data.agents.get(id) }
+  const info = selectedDefault(data)
+  return { id: info?.id ?? defaultID, info }
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const selectable = (agent: Info | undefined) =>
-      agent && agent.mode !== "subagent" && !agent.hidden ? agent : undefined
-    const selectedDefault = (data: Data) => {
-      const configured = data.default ? selectable(data.agents.get(data.default)) : undefined
-      if (configured) return configured
-      const build = selectable(data.agents.get(defaultID))
-      if (build) return build
-      for (const agent of data.agents.values()) {
-        const fallback = selectable(agent)
-        if (fallback) return fallback
-      }
-    }
     const list = (data: Data) => {
       const agents = Array.fromIterable(data.agents.values())
       const selected = selectedDefault(data)
@@ -71,22 +99,7 @@ const layer = Layer.effect(
     const state = State.create<Data, Editor>({
       name: "agent",
       initial: () => ({ agents: new Map() }),
-      editor: (editor) => ({
-        list: () => Array.fromIterable(editor.agents.values()),
-        get: (id) => editor.agents.get(id),
-        default: (id) => {
-          editor.default = id
-        },
-        update: (id, fn) => {
-          const current = editor.agents.get(id) ?? (Info.default(id) as Types.DeepMutable<Info>)
-          if (!editor.agents.has(id)) editor.agents.set(id, current)
-          fn(current)
-          current.id = id
-        },
-        remove: (id) => {
-          editor.agents.delete(id)
-        },
-      }),
+      editor: edit,
       notify: State.changes(list, () => bus.publish(Agent.Event.Updated, {}).pipe(Effect.asVoid)),
     })
 

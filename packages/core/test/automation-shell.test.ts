@@ -10,6 +10,13 @@ import { Instance } from "@opencode/core/instance/service"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Plugin } from "@opencode/core/plugin/service"
+import { AgentPlugin } from "@opencode/core/plugin/agent"
+import { Config } from "@opencode/core/config"
+import { ConfigAgentDocuments } from "@opencode/core/config/agent-documents"
+import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
+import { FSUtil } from "@opencode/util/fs-util"
+import authorityFixture from "./fixture/automation-authority.json"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -20,7 +27,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
-import { Clock, DateTime, Effect, Fiber, Layer, Schedule } from "effect"
+import { Clock, DateTime, Effect, Fiber, Layer, Result, Schedule, Schema } from "effect"
 import { rm } from "node:fs/promises"
 import path from "node:path"
 import { offlineModels } from "./fixture/models"
@@ -37,6 +44,183 @@ const it = testEffect(
     ),
   ]),
 )
+
+// Oracle: a plugin's loaded scoped deny remains authoritative over earlier global allows.
+it.live("preserves a loaded agent's scoped deny for native shell authorization", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        }),
+      ),
+    )
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ location: { directory }, agent: Agent.defaultID })
+    const instances = yield* Instance.Service
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.defaultID, (agent) => {
+          agent.permissions.push({ action: "shell", resource: "echo blocked", effect: "deny" })
+        }),
+      )
+    }).pipe(instances.provide(session))
+    const automations = yield* Automation.Service
+    const result = yield* automations
+      .create({
+        sessionID: session.id,
+        name: "loaded deny",
+        trigger,
+        action: { type: "shell", command: "echo blocked" },
+      })
+      .pipe(Effect.result)
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "Permission.BlockedError", permission: "shell" } })
+    expect(yield* automations.list()).toEqual([])
+  }),
+)
+
+// Oracle: builtin registration is not config readiness. Its default allow must
+// not admit a native command while configuration still explicitly denies it.
+it.live("checks config when builtins are registered before the config agent transform", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+        }),
+      ),
+    )
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ location: { directory }, agent: Agent.defaultID })
+    const instances = yield* Instance.Service
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      // Reproduce the actual intermediate registry using the actual builtin transform.
+      yield* agents.transform((editor) => {
+        editor.remove(Agent.defaultID)
+        AgentPlugin.initialize(editor)
+      })
+      const partial = yield* agents.get(Agent.defaultID)
+      expect(partial).toBeDefined()
+      expect(
+        Permission.Policy.evaluateAll(Permission.Policy.fromRules(partial!.permissions), "shell", ["echo blocked"]),
+      ).toBe("allow")
+    }).pipe(instances.provide(session))
+    const automations = yield* Automation.Service
+    const result = yield* automations
+      .create({
+        sessionID: session.id,
+        name: "partial registry",
+        trigger,
+        action: { type: "shell", command: "echo blocked" },
+      })
+      .pipe(Effect.result)
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "Permission.BlockedError", permission: "shell" } })
+    expect(yield* automations.list()).toEqual([])
+  }),
+)
+
+const authorityCases = Schema.decodeUnknownSync(
+  Schema.Array(
+    Schema.Struct({
+      state: Schema.Literals(["cold", "partial", "loaded"]),
+      kind: Schema.Literals(["configured", "plugin-only", "builtin"]),
+      override: Schema.Literals(["none", "allow", "deny"]),
+      expected: Schema.Literals(["allowed", "denied", "unavailable"]),
+      global: Schema.optional(Schema.Literals(["allow", "deny"])),
+    }),
+  ),
+)(authorityFixture)
+
+it.effect("native authority matrix is exhaustive", () =>
+  Effect.sync(() => {
+    expect(authorityCases).toHaveLength(28)
+    const combinations = authorityCases.filter((row) => row.global === undefined)
+    expect(combinations).toHaveLength(27)
+    expect(new Set(combinations.map((row) => `${row.state}/${row.kind}/${row.override}`)).size).toBe(27)
+  }),
+)
+
+// Oracle: global shell allow, configured worker deny, and last session override.
+// A plugin-only agent is unavailable only while it is absent from the registry.
+for (const row of authorityCases)
+  it.live(
+    `native authority ${row.state}/${row.kind}/session-${row.override}${row.global ? `/global-${row.global}` : ""}`,
+    () =>
+      Effect.gen(function* () {
+        const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(directory, "opencode.json"),
+            JSON.stringify({
+              permissions: [{ action: "shell", resource: "*", effect: row.global ?? "allow" }],
+              agents: { worker: { permissions: [{ action: "shell", resource: "*", effect: "deny" }] } },
+            }),
+          ),
+        )
+        const id =
+          row.kind === "builtin" ? Agent.defaultID : Agent.ID.make(row.kind === "configured" ? "worker" : "plugin-only")
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({
+          location: { directory },
+          agent: id,
+          permissions: row.override === "none" ? [] : [{ action: "shell", resource: "*", effect: row.override }],
+        })
+        const instances = yield* Instance.Service
+        yield* Effect.gen(function* () {
+          yield* Plugin.awaitActivation
+          const agents = yield* Agent.Service
+          const config = yield* Config.Service
+          const fs = yield* FSUtil.Service
+          const documents = (yield* Effect.forEach(yield* config.entries(), (entry) =>
+            ConfigAgentDocuments.expandEntry(fs, entry),
+          )).flat()
+          yield* agents.transform((editor) => {
+            for (const current of editor.list()) editor.remove(current.id)
+            if (row.state === "cold") return
+            AgentPlugin.initialize(editor)
+            if (row.kind !== "builtin") editor.update(id, () => {})
+            if (row.state === "loaded") ConfigAgentPlugin.apply(editor, documents, directory)
+          })
+          const registered = yield* agents.get(id)
+          if (row.state === "cold") expect(registered).toBeUndefined()
+          else expect(registered).toBeDefined()
+          if (row.kind === "plugin-only") expect(documents.some((document) => document.info.agents?.[id])).toBe(false)
+        }).pipe(instances.provide(session))
+        const automations = yield* Automation.Service
+        const result = yield* automations
+          .create({
+            sessionID: session.id,
+            name: "authority matrix",
+            trigger,
+            action: { type: "shell", command: "echo authority-matrix" },
+          })
+          .pipe(Effect.result)
+        if (Result.isSuccess(result)) yield* automations.remove(result.success.id)
+        if (row.expected === "allowed") expect(Result.isSuccess(result)).toBe(true)
+        if (row.expected === "denied")
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: { _tag: "Permission.BlockedError", permission: "shell" },
+          })
+        if (row.expected === "unavailable")
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: {
+              _tag: "Automation.InvalidError",
+              reason: expect.stringContaining("agent is not currently available"),
+            },
+          })
+        expect(yield* automations.list({ sessionID: session.id })).toEqual([])
+      }),
+  )
 
 const command = "echo automation-output; exit 7"
 const trigger = { type: "every", every: "1 hour" } as const
@@ -395,11 +579,7 @@ it.live("a manual run racing a due timer keeps both runs and the schedule advanc
     })
     const database = yield* Database.Service
     const now = yield* Clock.currentTimeMillis
-    yield* database.db
-      .update(AutomationTable)
-      .set({ next_due_at: now })
-      .where(eq(AutomationTable.id, created.id))
-      .run()
+    yield* database.db.update(AutomationTable).set({ next_due_at: now }).where(eq(AutomationTable.id, created.id)).run()
 
     yield* Effect.all([automations.runNow(created.id), automations.tick], { concurrency: 2 })
 

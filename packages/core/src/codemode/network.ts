@@ -15,18 +15,22 @@ export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
  * prompt or generated program read services reachable from this host — loopback, link-local and RFC1918
  * targets — into the model context, and a public URL could redirect into one. Every destination is
  * therefore checked before any request is sent: the hostname must resolve only to public addresses,
- * and every redirect hop is revalidated the same way. Resolution is checked immediately before the
- * request so a name that answers publicly at check time cannot be swapped for a private answer by a
- * second lookup inside fetch without racing this one; names are denied if ANY answer is non-public.
+ * and every redirect hop is revalidated the same way; names are denied if ANY answer is non-public.
+ * Public hostname checking does not pin transport DNS, so it is not rebinding-safe (#3188).
  *
- * The one escape hatch is narrow and explicit: a host operator who genuinely needs local targets
- * (for example a development server) sets OPENCODE_CODEMODE_ALLOW_PRIVATE_NETWORK=1 in the host
- * process environment. Model-written code cannot set host environment variables, and the policy is
- * on by default everywhere the variable is absent.
+ * A host operator can enable local development services with OPENCODE_CODEMODE_ALLOW_LOOPBACK=1:
+ * only literal 127/8, ::1 and exact localhost mapped to a literal connection are admitted. Private LAN,
+ * link-local and cloud-metadata targets remain blocked at every redirect hop. The older
+ * OPENCODE_CODEMODE_ALLOW_PRIVATE_NETWORK=1 explicitly grants all non-public destinations instead.
+ * Model-written code cannot set host environment variables; both opt-ins default off.
  */
 export const ALLOW_PRIVATE_NETWORK_ENV = "OPENCODE_CODEMODE_ALLOW_PRIVATE_NETWORK"
 
+/** Host opt-in for local development services only; never grants LAN or cloud-metadata access. */
+export const ALLOW_LOOPBACK_ENV = "OPENCODE_CODEMODE_ALLOW_LOOPBACK"
+
 const privateNetworkAllowed = () => process.env[ALLOW_PRIVATE_NETWORK_ENV] === "1"
+const loopbackAllowed = () => process.env[ALLOW_LOOPBACK_ENV] === "1"
 
 const parseIPv4 = (address: string): [number, number, number, number] | undefined => {
   const parts = address.split(".")
@@ -112,14 +116,31 @@ export const isPublicIPAddress = (address: string): boolean => {
   return false
 }
 
+// Strict loopback only: mapped IPv4, NAT64, unspecified and link-local addresses
+// do not inherit the loopback opt-in through an embedded address.
+export const isLoopbackIPAddress = (address: string): boolean => {
+  if (isIP(address) === 4) return parseIPv4(address)?.[0] === 127
+  if (isIP(address) !== 6) return false
+  const groups = expandIPv6(address)
+  return groups !== undefined && groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1
+}
+
 const denied = (target: string) =>
   new Error(
     `fetch to ${target} is denied: Code Mode fetch may only reach public network destinations ` +
       `(loopback, private, link-local and other non-public targets are blocked; a host operator can ` +
-      `opt in with ${ALLOW_PRIVATE_NETWORK_ENV}=1)`,
+      `opt in to loopback only with ${ALLOW_LOOPBACK_ENV}=1, or all private destinations with ${ALLOW_PRIVATE_NETWORK_ENV}=1)`,
   )
 
-/** Throws unless `url` is an http(s) URL whose hostname resolves only to public addresses. */
+/** Exact localhost never reaches transport as a hostname under the loopback opt-in. */
+export const connection = (url: URL): { url: URL; host?: string } => {
+  if (!loopbackAllowed() || url.hostname !== "localhost") return { url }
+  const literal = new URL(url)
+  literal.hostname = "127.0.0.1"
+  return { url: literal, host: url.host }
+}
+
+/** Throws unless the destination is public or covered by an explicit host opt-in. */
 export const assertPublicDestination = async (url: URL): Promise<void> => {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`fetch cannot be used with the ${url.protocol} protocol.`)
@@ -127,12 +148,15 @@ export const assertPublicDestination = async (url: URL): Promise<void> => {
   if (privateNetworkAllowed()) return
   const hostname = url.hostname.replace(/^\[|\]$/g, "")
   if (isIP(hostname)) {
+    if (loopbackAllowed() && isLoopbackIPAddress(hostname)) return
     if (!isPublicIPAddress(hostname)) throw denied(hostname)
     return
   }
-  if (hostname.toLowerCase() === "localhost" || hostname.toLowerCase().endsWith(".localhost")) {
+  if (hostname.toLowerCase() === "localhost") {
+    if (loopbackAllowed()) return
     throw denied(hostname)
   }
+  if (hostname.toLowerCase().endsWith(".localhost")) throw denied(hostname)
   // Fail closed when resolution fails: an unresolvable name gets no request either way, and
   // surfacing the lookup error keeps the failure legible instead of a fetch retry storm.
   const addresses = await lookup(hostname, { all: true, verbatim: true })
@@ -165,7 +189,11 @@ export const bounded = async (response: Response, method: string): Promise<Respo
       },
     }),
   )
-  const capped = new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  const capped = new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
   // A constructed Response has no URL; keep the one the request ended at.
   Object.defineProperty(capped, "url", { value: response.url })
   return capped

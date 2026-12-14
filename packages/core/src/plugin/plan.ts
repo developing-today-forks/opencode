@@ -2,7 +2,7 @@ export * as PlanPlugin from "./plan.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Agent } from "@opencode/schema/agent"
+import { Agent } from "../agent.js"
 import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
 import path from "path"
@@ -10,7 +10,9 @@ import { Permission } from "../permission.js"
 
 const plan = Agent.ID.make("plan")
 
-const selected = (directory: string) => `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+const selected = (
+  directory: string,
+) => `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
 ${directory}
 
 Do not modify any other files or ask a subagent to do so.
@@ -24,17 +26,7 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const global = yield* Global.Service
     const directory = path.join(global.home, ".opencode", "plan")
-    yield* ctx.agent.transform((editor) => {
-      editor.update(plan, (item) => {
-        item.name = Agent.Name.make("Plan")
-        item.description = "Read-only agent for exploring the codebase and planning work before implementation."
-        item.mode = "primary"
-        item.instructions = { selected: selected(directory), unselected }
-        item.permissions.push({ action: "question", resource: "*", effect: "allow" })
-        item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
-        item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
-      })
-    })
+    yield* ctx.agent.transform((editor) => initialize(editor, global.home))
 
     yield* ctx.tool.hook("execute.after", (event) => {
       if (event.agent !== plan) return Effect.void
@@ -48,3 +40,16 @@ export const Plugin = define({
     })
   }),
 })
+
+export function initialize(editor: Agent.Editor, home: string) {
+  const directory = path.join(home, ".opencode", "plan")
+  editor.update(plan, (item) => {
+    item.name = Agent.Name.make("Plan")
+    item.description = "Read-only agent for exploring the codebase and planning work before implementation."
+    item.mode = "primary"
+    item.instructions = { selected: selected(directory), unselected }
+    item.permissions.push({ action: "question", resource: "*", effect: "allow" })
+    item.permissions.push({ action: "edit", resource: "*", effect: "deny" })
+    item.permissions.push({ action: "edit", resource: path.join(directory, "*"), effect: "allow" })
+  })
+}
