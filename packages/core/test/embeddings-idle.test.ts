@@ -157,6 +157,16 @@ test("a failed load is removed so a later request can retry", async () => {
   expect(loads).toBe(2)
 })
 
+test("dimension mismatch reports the resolved model path rather than a scope error", async () => {
+  const clock = new Clock()
+  const backend = createNativeEmbedder({
+    clock,
+    load: async () => ({ ...model(1), run: async () => new Float32Array([1, 0, 0]) }),
+  })
+  await expect(backend.embed(input)).rejects.toThrow("model at /fixture produced 3 sentence_embedding values")
+  await backend.dispose()
+})
+
 test("idle time defaults to ten minutes and rejects delays that timers cannot honor", () => {
   expect(embeddingIdleMs(undefined)).toBe(EMBEDDING_IDLE_MS)
   expect(EMBEDDING_IDLE_MS).toBe(600000)

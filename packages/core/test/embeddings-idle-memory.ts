@@ -23,7 +23,9 @@ const snapshot = process.argv[2]
 if (!snapshot) throw new Error("Pass an existing local Arctic snapshot directory")
 const clock = new Clock()
 const inProcess = process.argv[3] === "--in-process"
-const backend = inProcess ? createNativeEmbedder({ clock }) : createNativeProcessEmbedder({ clock })
+const nativeBackend = createNativeEmbedder({ clock })
+const processBackend = createNativeProcessEmbedder({ clock })
+const backend = inProcess ? nativeBackend : processBackend
 const input = {
   backend: { kind: "native-onnx" as const, snapshotDir: snapshot, maxTokens: 8192 },
   inputs: ["query: how does repository code search work?"],
@@ -45,7 +47,7 @@ const measure = async (phase: string) => {
   const rssBytes =
     Number(execFileSync("/bin/ps", ["-o", "rss=", "-p", String(process.pid)], { encoding: "utf8" }).trim()) * 1024
   if (!Number.isFinite(rssBytes) || rssBytes <= 0) throw new Error("OS did not report resident memory")
-  const workerPids = "pids" in backend ? backend.pids() : []
+  const workerPids = inProcess ? [] : processBackend.pids()
   const childRssBytes = workerPids.reduce(
     (sum, pid) =>
       sum + Number(execFileSync("/bin/ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * 1024,

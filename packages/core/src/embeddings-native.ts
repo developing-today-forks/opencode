@@ -156,7 +156,11 @@ const truncateVector = (full: ReadonlyArray<number>, dimensions: number, nativeD
   return Array.from(sliced, (value) => Math.fround(norm > 0 ? value / norm : value))
 }
 
-const embedWithModel = async (input: NativeEmbedInput, model: LoadedModel): Promise<NativeEmbedResult> => {
+const embedWithModel = async (
+  input: NativeEmbedInput,
+  model: LoadedModel,
+  snapshotDir: string,
+): Promise<NativeEmbedResult> => {
   const idsList = input.inputs.map((text) => model.encode(text))
   const counts = idsList.map((ids) => ids.length)
   const max = Math.max(...counts)
@@ -224,7 +228,7 @@ export const createNativeEmbedder = (
       return cache.use(
         JSON.stringify([snapshot, graph]),
         () => load(snapshot, graph),
-        (model) => embedWithModel(input, model),
+        (model) => embedWithModel(input, model, snapshot),
       )
     },
     get size() {
