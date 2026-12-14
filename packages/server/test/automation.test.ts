@@ -28,9 +28,20 @@ it.live("authorizes native shell automations from a cold location's configured p
     const global = path.join(dir, "global")
     const allowed = path.join(dir, "allowed")
     const denied = path.join(dir, "denied")
+    const worker = path.join(dir, "worker")
+    const recreated = path.join(worker, "recreated")
     yield* Effect.promise(async () => {
-      await Promise.all([global, allowed, denied].map((item) => fs.mkdir(item, { recursive: true })))
-      await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ automations: true }))
+      await Promise.all([global, allowed, denied, recreated].map((item) => fs.mkdir(item, { recursive: true })))
+      await fs.writeFile(
+        path.join(global, "opencode.json"),
+        JSON.stringify({
+          automations: true,
+          permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+          agents: { worker: { permissions: [{ action: "shell", resource: "*", effect: "allow" }] } },
+        }),
+      )
+      await fs.writeFile(path.join(worker, "opencode.json"), JSON.stringify({ agents: { worker: { disabled: true } } }))
+      await fs.writeFile(path.join(recreated, "opencode.json"), JSON.stringify({ agents: { worker: {} } }))
       await fs.writeFile(
         path.join(allowed, "opencode.json"),
         JSON.stringify({
@@ -80,6 +91,17 @@ it.live("authorizes native shell automations from a cold location's configured p
         }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
       expect(await api.experimental.automation.list({ sessionID: blocked.id })).toEqual([])
+      // Oracle: disabling removes the old allow; recreation starts from defaults + global deny.
+      const freshWorker = await api.session.create({ location: { directory: recreated }, agent: "worker" })
+      await expect(
+        api.experimental.automation.create({
+          sessionID: freshWorker.id,
+          name: "recreated worker policy probe",
+          trigger: hourly,
+          action: { type: "shell", command: "echo native-permission-probe" },
+        }),
+      ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
+      expect(await api.experimental.automation.list({ sessionID: freshWorker.id })).toEqual([])
     })
   }).pipe(Effect.scoped),
 )

@@ -10,6 +10,7 @@ import { Instance } from "@opencode/core/instance/service"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { Plugin } from "@opencode/core/plugin/service"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
@@ -36,6 +37,44 @@ const it = testEffect(
       Layer.mock(SessionExecution.Service, { wake: () => Effect.die("Shell actions must not wake a session") }),
     ),
   ]),
+)
+
+// Oracle: a plugin's loaded scoped deny remains authoritative over earlier global allows.
+it.live("preserves a loaded agent's scoped deny for native shell authorization", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        }),
+      ),
+    )
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({ location: { directory }, agent: Agent.defaultID })
+    const instances = yield* Instance.Service
+    yield* Effect.gen(function* () {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) =>
+        editor.update(Agent.defaultID, (agent) => {
+          agent.permissions.push({ action: "shell", resource: "echo blocked", effect: "deny" })
+        }),
+      )
+    }).pipe(instances.provide(session))
+    const automations = yield* Automation.Service
+    const result = yield* automations
+      .create({
+        sessionID: session.id,
+        name: "loaded deny",
+        trigger,
+        action: { type: "shell", command: "echo blocked" },
+      })
+      .pipe(Effect.result)
+    expect(result).toMatchObject({ _tag: "Failure", failure: { _tag: "Permission.BlockedError", permission: "shell" } })
+    expect(yield* automations.list()).toEqual([])
+  }),
 )
 
 const command = "echo automation-output; exit 7"
@@ -395,11 +434,7 @@ it.live("a manual run racing a due timer keeps both runs and the schedule advanc
     })
     const database = yield* Database.Service
     const now = yield* Clock.currentTimeMillis
-    yield* database.db
-      .update(AutomationTable)
-      .set({ next_due_at: now })
-      .where(eq(AutomationTable.id, created.id))
-      .run()
+    yield* database.db.update(AutomationTable).set({ next_due_at: now }).where(eq(AutomationTable.id, created.id)).run()
 
     yield* Effect.all([automations.runNow(created.id), automations.tick], { concurrency: 2 })
 

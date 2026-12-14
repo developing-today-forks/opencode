@@ -11,6 +11,8 @@ import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
+import { AgentPlugin } from "../plugin/agent.js"
+import { PlanPlugin } from "../plugin/plan.js"
 import type { SessionSchema } from "../session/schema.js"
 import { Shell } from "../shell.js"
 import { ShellPermissions } from "../shell/permissions.js"
@@ -30,40 +32,27 @@ export const authorize = Effect.fnUntraced(function* (
   const agent = yield* agents.select(owner.agent)
   // HTTP callers cannot wait for asynchronously activated plugins. Read the same ordered
   // agent documents as the config plugin instead of treating a cold registry as a deny.
-  const configured = invocation
-    ? undefined
-    : yield* Effect.gen(function* () {
-        const config = yield* Config.Service
-        const fs = yield* FSUtil.Service
-        const documents = (yield* Effect.forEach(yield* config.entries(), (entry) =>
-          ConfigAgentDocuments.expandEntry(fs, entry),
-        )).flat()
-        const id = owner.agent ?? Agent.ID.make(Config.latest(documents, "default_agent") ?? Agent.defaultID)
-        const definitions = documents.flatMap((document) => {
-          const definition = document.info.agents?.[id]
-          return definition ? [definition] : []
-        })
-        if (definitions.at(-1)?.disabled) return yield* Effect.fail(`Creating session's agent is disabled: ${id}`)
-        if (
-          !agent.info &&
-          !definitions.length &&
-          !["build", "general", "explore", "compaction", "title", "summary", "plan"].includes(id)
-        )
-          return yield* Effect.fail(`Creating session's agent is not currently available: ${id}`)
-        return {
-          id,
-          rules: ConfigAgentPlugin.expandPermissions(
+  const configured =
+    invocation || agent.info
+      ? undefined
+      : yield* Effect.gen(function* () {
+          const config = yield* Config.Service
+          const fs = yield* FSUtil.Service
+          const documents = (yield* Effect.forEach(yield* config.entries(), (entry) =>
+            ConfigAgentDocuments.expandEntry(fs, entry),
+          )).flat()
+          const selected = Agent.snapshot(
             [
-              ...(agent.info?.permissions ?? Agent.Info.default(id).permissions),
-              // These built-ins deny shell and external access before global overrides.
-              ...(["title", "summary"].includes(id) ? [{ action: "*", resource: "*", effect: "deny" as const }] : []),
-              ...documents.flatMap((document) => document.info.permissions ?? []),
-              ...definitions.flatMap((definition) => definition.permissions ?? []),
+              AgentPlugin.initialize,
+              (editor) => PlanPlugin.initialize(editor, home),
+              (editor) => ConfigAgentPlugin.apply(editor, documents, home),
             ],
-            home,
-          ),
-        }
-      })
+            owner.agent,
+          )
+          if (!selected.info)
+            return yield* Effect.fail(`Creating session's agent is not currently available: ${selected.id}`)
+          return { id: selected.id, rules: selected.info.permissions }
+        })
   if (invocation && !matchesAuthor(owner, agent.info, invocation))
     return yield* Effect.fail("Create the automation with the session's current agent")
   const select = yield* ShellSelect.Service
