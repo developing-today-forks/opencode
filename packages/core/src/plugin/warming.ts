@@ -49,9 +49,9 @@ const SessionMetadata = Schema.Struct({
 const readSessionMetadata = Schema.decodeUnknownOption(SessionMetadata)
 
 /** A session opt-in permits resumable workers, but never overrides model/config
- * policy or the hard archive/delete stop. Ordinary primary turn success is not
+ * policy or accepted Done/archive/delete stops. Ordinary primary turn success is not
  * accepted session completion: OpenChamber records that as work.state=done. */
-export const sessionScope = (session: Session.Info) => {
+export const sessionScope = (session: Session.Info, newRequest = false) => {
   const metadata = Option.getOrElse(readSessionMetadata(session.metadata ?? {}), () => ({
     cacheWarming: { enabled: false, sessionID: session.id },
     openchamber: undefined,
@@ -69,10 +69,15 @@ export const sessionScope = (session: Session.Info) => {
     kind === "scheduled" ||
     kind === "review" ||
     kind === "btw"
-  const terminal = session.outcome === "interrupted" || metadata.openchamber?.work?.state === "done"
+  const completed = metadata.openchamber?.work?.state === "done"
+  // outcome describes the LAST execution. A fresh request may reopen a primary
+  // after cancellation; its new loop waits for that request to finish and then
+  // rechecks current outcome before sending a ping.
+  const cancelled = !newRequest && session.outcome === "interrupted"
   return {
     optedIn,
-    allowed: session.time.archived === undefined && (optedIn || (override !== false && !oneShot && !terminal)),
+    allowed:
+      session.time.archived === undefined && !completed && (optedIn || (override !== false && !oneShot && !cancelled)),
   }
 }
 
@@ -203,7 +208,7 @@ export const Plugin = define({
     const hook = (tracked: boolean) => (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
-        if (!sessionScope(session).allowed) return yield* stopWarming(event.sessionID)
+        if (!sessionScope(session, tracked).allowed) return yield* stopWarming(event.sessionID)
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {

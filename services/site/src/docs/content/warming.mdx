@@ -29,7 +29,9 @@ window. An ordinary successful turn in a primary session does not disable warmin
 A resumable worker can opt in through session metadata while its provider/model
 warming policy remains enabled. The override names its session so copied parent
 metadata cannot opt in a child or fork. Set `enabled` to `false` to opt that
-session out. Archiving or deleting a session always stops warming.
+session out. Accepted OpenChamber Done, archiving, and deletion always stop
+warming, including for opted-in sessions. A new real request can re-arm an
+otherwise eligible primary after cancellation.
 
 ```ts
 await client.session.update({

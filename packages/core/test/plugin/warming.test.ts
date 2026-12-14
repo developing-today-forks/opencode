@@ -202,6 +202,10 @@ const run = Effect.fnUntraced(function* (
     setArchived,
     cancel,
     setMetadata,
+    setOutcome: (outcome: Session.Info["outcome"]) =>
+      Effect.sync(() => {
+        stored = Session.Info.make({ ...stored, outcome })
+      }),
     lookups: () => lookups,
   }
 })
@@ -292,6 +296,133 @@ describe("WarmingPlugin session scope", () => {
       yield* off.turn
       yield* off.at(8)
       expect(off.warms).toEqual([])
+    }),
+  )
+})
+
+// Review probes use accepted completion, not a model's inferred done state.
+describe("WarmingPlugin accepted completion and resume", () => {
+  const optIn = { cacheWarming: { enabled: true, sessionID } }
+  it.effect("a resumed primary warms after its first successful request following cancellation", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, { outcome: "interrupted" })
+      yield* warming.send
+      yield* warming.setOutcome("succeeded")
+      yield* warming.end
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("done cancels a regular loop waiting on a request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" }, [hit])
+      yield* warming.send
+      yield* warming.at(4.5)
+      yield* warming.setMetadata({ openchamber: { work: { state: "done" } } })
+      yield* warming.at(4.75)
+      yield* warming.end
+      yield* warming.at(4.8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("cancellation cancels a regular loop waiting on a request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" }, [hit])
+      yield* warming.send
+      yield* warming.at(4.5)
+      yield* warming.cancel
+      yield* warming.at(4.75)
+      yield* warming.end
+      yield* warming.at(4.8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("accepted done overrides self-bound opt-in at scheduling", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, {
+        metadata: { ...optIn, openchamber: { work: { state: "done" } } },
+      })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("accepted done stops an already-armed opted-in window", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, { metadata: optIn })
+      yield* warming.turn
+      yield* warming.at(2)
+      yield* warming.setMetadata({ ...optIn, openchamber: { work: { state: "done" } } })
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("accepted done cannot release an overdue opted-in ping", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" }, [hit], Duration.zero, false, { metadata: optIn })
+      yield* warming.send
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([])
+      yield* warming.setMetadata({ ...optIn, openchamber: { work: { state: "done" } } })
+      yield* warming.at(4.75)
+      yield* warming.end
+      yield* warming.at(4.8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("normal root Lead session with open work remains warm", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, {
+        agent: Agent.ID.make("lead"),
+        metadata: { openchamber: { kind: "primary", work: { state: "open" } } },
+      })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("self-bound opt-in cannot override model-level off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { warming: false }, [hit], Duration.zero, false, { metadata: optIn })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  for (const stop of ["archive", "remove"] as const) {
+    it.effect(`self-bound opt-in cannot override ${stop}`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run(true, undefined, [hit], Duration.zero, false, { metadata: optIn })
+        yield* warming.turn
+        yield* warming.at(2)
+        yield* warming[stop]
+        yield* warming.at(4)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+  it.effect("a fork cannot inherit a parent's explicit opt-in", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, {
+        fork: {
+          sessionID: Session.ID.make("ses_parent"),
+          boundary: { type: "through", messageID: SessionMessage.ID.make("msg_boundary") },
+        },
+        metadata: { cacheWarming: { enabled: true, sessionID: "ses_parent" } },
+      })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("copied opt-out is also bound to its original session", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, {
+        metadata: { cacheWarming: { enabled: false, sessionID: "ses_parent" } },
+      })
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
     }),
   )
 })
