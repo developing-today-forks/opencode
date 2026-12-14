@@ -2,7 +2,8 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
@@ -18,6 +19,92 @@ const client = (handler: (request: Request) => Promise<Response>) =>
   })
 
 const hourly = { type: "every" as const, every: "1 hour" }
+
+// Oracle: an explicit configured shell allow admits a harmless fixed command over HTTP;
+// a configured deny must still return 403. Neither request needs an interactive listener.
+it.live("authorizes native shell automations from a cold location's configured policy", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-shell-policy-")).path
+    const global = path.join(dir, "global")
+    const allowed = path.join(dir, "allowed")
+    const denied = path.join(dir, "denied")
+    const worker = path.join(dir, "worker")
+    const recreated = path.join(worker, "recreated")
+    yield* Effect.promise(async () => {
+      await Promise.all([global, allowed, denied, recreated].map((item) => fs.mkdir(item, { recursive: true })))
+      await fs.writeFile(
+        path.join(global, "opencode.json"),
+        JSON.stringify({
+          automations: true,
+          permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+          agents: { worker: { permissions: [{ action: "shell", resource: "*", effect: "allow" }] } },
+        }),
+      )
+      await fs.writeFile(path.join(worker, "opencode.json"), JSON.stringify({ agents: { worker: { disabled: true } } }))
+      await fs.writeFile(path.join(recreated, "opencode.json"), JSON.stringify({ agents: { worker: {} } }))
+      await fs.writeFile(
+        path.join(allowed, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+        }),
+      )
+      await fs.writeFile(
+        path.join(denied, "opencode.json"),
+        JSON.stringify({
+          permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+        }),
+      )
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: true, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      {
+        // Keep the real agent registry cold deterministically. Do not mock permission
+        // decisions: the HTTP handler must authorize against the actual config files.
+        overrides: [PluginSupervisor.node.replace(Layer.empty)],
+      },
+    )
+    const api = client(handler)
+    yield* Effect.promise(async () => {
+      const session = await api.session.create({ location: { directory: allowed }, agent: "build" })
+      const created = await api.experimental.automation.create({
+        sessionID: session.id,
+        name: "harmless native policy probe",
+        trigger: hourly,
+        action: { type: "shell", command: "echo native-permission-probe" },
+      })
+      expect(created.action).toEqual({ type: "shell", command: "echo native-permission-probe" })
+      await api.experimental.automation.delete({ automationID: created.id })
+      expect(await api.experimental.automation.list({ sessionID: session.id })).toEqual([])
+      const blocked = await api.session.create({ location: { directory: denied }, agent: "build" })
+      await expect(
+        api.experimental.automation.create({
+          sessionID: blocked.id,
+          name: "denied native policy probe",
+          trigger: hourly,
+          action: { type: "shell", command: "echo native-permission-probe" },
+        }),
+      ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
+      expect(await api.experimental.automation.list({ sessionID: blocked.id })).toEqual([])
+      // Oracle: disabling removes the old allow; recreation starts from defaults + global deny.
+      const freshWorker = await api.session.create({ location: { directory: recreated }, agent: "worker" })
+      await expect(
+        api.experimental.automation.create({
+          sessionID: freshWorker.id,
+          name: "recreated worker policy probe",
+          trigger: hourly,
+          action: { type: "shell", command: "echo native-permission-probe" },
+        }),
+      ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
+      expect(await api.experimental.automation.list({ sessionID: freshWorker.id })).toEqual([])
+    })
+  }).pipe(Effect.scoped),
+)
 
 it.live(
   "manages automations through the experimental API when enabled and honors a project automations override",

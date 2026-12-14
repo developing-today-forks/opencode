@@ -89,6 +89,8 @@ import { McpInstructions } from "@opencode/core/mcp/instructions"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { ID, Model } from "@opencode/core/model"
 import { ModelRoute } from "@opencode/core/model-route"
+import { ModelPlan } from "@opencode/core/model-plan"
+import { SessionRunnerRenderWiring } from "@opencode/core/session/runner/render-wiring"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { Location } from "@opencode/core/location"
 import { Provider } from "@opencode/core/provider"
@@ -1114,6 +1116,50 @@ const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 })
 
 describe("SessionRunnerLLM", () => {
+  // Oracle: an unattended quota wall settles with the original failure, no card,
+  // no follow-up model request and no retained interactive fallback latch.
+  scenario("settles an unattended quota wall without an interactive fallback continuation", function* (s) {
+    ModelRoute.resetHealth()
+    SessionRunnerRenderWiring.clearSession(sessionID)
+    const previous = ModelPlan.readStore()
+    let store = ModelPlan.setModel(previous, "fake/fake-model", { tier: "standard" }, "2026-12-14T00:00:00Z")
+    store = ModelPlan.setModel(store, "fake/cheap", { tier: "cheap" }, "2026-12-14T00:00:00Z")
+    store = ModelPlan.setModel(store, "other/standard", { tier: "standard" }, "2026-12-14T00:00:00Z")
+    ModelPlan.writeStore(store)
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      ModelPlan.writeStore(previous)
+      SessionRunnerRenderWiring.clearSession(sessionID)
+    }))
+    yield* s.session.setPermissions({ sessionID, permissions: [{ action: "question", resource: "*", effect: "deny" }] })
+    const tools = yield* Tool.Service
+    yield* transformTools(tools, {
+      openchamber_render: {
+        name: "openchamber_render", description: "Render", input: Schema.Struct({}), output: Schema.Struct({}),
+        execute: () => Effect.die("Unattended sessions cannot render an answer card"),
+      },
+    }, { codemode: false })
+    expect((yield* tools.snapshot()).definitions.map((tool) => tool.name)).toContain("openchamber_render")
+    s.routing = {
+      routeID: Model.ID.make("unattended-wall"), target: ModelRoute.ref({ providerID: "fake", model: "fake-model" }),
+      attempts: 1, policy: ModelRoute.policy({ firstTokenTimeoutMs: false }), fallback: () => Effect.succeed(undefined),
+    }
+    yield* s.admit("Check the service")
+    const failure = new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })
+    yield* s.llm.push(TestLLM.failAfter(failure))
+    yield* s.llm.push(TestLLM.text("must not continue into a card", "unexpected"))
+    const result = yield* s.resume.pipe(Effect.result)
+    expect(result).toMatchObject({ _tag: "Failure" })
+    // The runner exposes the Schema error, not the provider's raw AI.Error instance.
+    expect(result).toMatchObject({ failure: { _tag: "Session.StepFailedError", error: {
+      type: "provider.quota", message: "out of quota", provider: "fake", model: "fake-model",
+    } } })
+    expect(s.requests).toHaveLength(1)
+    expect(SessionRunnerRenderWiring.offeredWall(sessionID)).toBeUndefined()
+    const messages = JSON.stringify(yield* s.messages)
+    expect(messages).toContain("unattended")
+    expect(messages).not.toContain("awaitAnswer")
+  })
+
   scenario("hedges a silent routed model to the next target and answers from the faster one", function* (s) {
     ModelRoute.resetHealth()
     const options = {

@@ -82,8 +82,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
         try: () => CodeModeNetwork.assertPublicDestination(new URL(target)),
         catch: (error) => error,
       })
+      const destination = CodeModeNetwork.connection(new URL(target))
+      const headers = new Headers(request.headers)
+      if (destination.host !== undefined) headers.set("host", destination.host)
       const response = yield* Effect.tryPromise({
-        try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
+        try: () => globalThis.fetch(destination.url.href, { ...request, headers, redirect: "manual", signal }),
         catch: (error) => error,
       })
       const location = response.headers.get("location")
