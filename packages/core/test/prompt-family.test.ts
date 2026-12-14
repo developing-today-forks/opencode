@@ -37,10 +37,26 @@ describe("family prompt delegation stance (#1888)", () => {
       "model/route",
       "synthetic turn",
       "`comms` namespace",
-      "cannot switch models in place",
+      "opencode.session_switch_model",
+      "prompt cache does not carry over",
       "Detached sessions must never call the interactive `question` tool",
     ]) {
       expect(DELEGATION_GUIDANCE).toContain(requirement)
+    }
+  })
+
+  // Oracle: session_switch_model defaults sessionID to the caller; its documented
+  // contract is a next-turn switch without carrying the old model's prompt cache.
+  test("every rendered prompt states self-switch capability once without the false prohibition", () => {
+    const guidance =
+      "You can switch your own model via `opencode.session_switch_model`; effective next turn, prompt cache does not carry over."
+    const prompts = [...Object.entries(families), ["fallback", DELEGATION_GUIDANCE] as const]
+    expect(prompts).toHaveLength(7)
+    for (const [family, prompt] of prompts) {
+      const rendered = SessionSystemPrompt.render(prompt, [])
+      expect(rendered, family).not.toContain("This session cannot switch models in place")
+      expect(rendered, family).toContain(guidance)
+      expect(rendered.split(guidance), family).toHaveLength(2)
     }
   })
 
