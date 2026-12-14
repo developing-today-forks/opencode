@@ -54,23 +54,33 @@ const run = Effect.fnUntraced(function* (
   cache?: Provider.Cache,
   usage: ReadonlyArray<typeof hit> = [],
   ping = Duration.zero,
+  archived = false,
 ) {
   const warms: number[] = []
+  let lookups = 0
+  let stored = archived
+    ? Session.Info.make({ ...session, time: { ...session.time, archived: DateTime.makeUnsafe(0) } })
+    : session
   const events = yield* Queue.unbounded<
-    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
+    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted | SessionEvent.Archived
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
-  yield* WarmingPlugin.Plugin.effect(
+  const config = yield* WarmingPlugin.Plugin.effect(
     host({
       model: {
-        list: () => Effect.succeed({ location: { directory }, data: [{ ...model, settings: { cache } }] }),
+        list: () =>
+          Effect.sync(() => {
+            lookups++
+            return { location: { directory }, data: [{ ...model, settings: { cache } }] }
+          }),
         default: () => Effect.die("unused model.default"),
         transform: () => Effect.die("unused model.transform"),
         reload: () => Effect.die("unused model.reload"),
       },
+      // host() already applies the requested event-type filter.
       event: { subscribe: () => Stream.fromQueue(events) },
       session: {
-        get: () => Effect.succeed(session),
+        get: () => Effect.succeed(stored),
         generate: () =>
           Clock.currentTimeMillis.pipe(
             Effect.map((now) => {
@@ -87,6 +97,7 @@ const run = Effect.fnUntraced(function* (
       },
     }),
   ).pipe(
+    Effect.andThen(Config.Test),
     Effect.provide(
       Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
     ),
@@ -124,13 +135,105 @@ const run = Effect.fnUntraced(function* (
   const remove = emit(
     Queue.offer(events, { id: Event.ID.create(), created: 0, durable, type: "session.deleted", data: { sessionID } }),
   )
+  // Deliberately leave get() unchanged: the archive event itself must stop the
+  // loop, even before a refreshed session snapshot is available.
+  const archive = emit(
+    Queue.offer(events, {
+      id: Event.ID.create(),
+      created: 0,
+      durable,
+      type: "session.archived",
+      data: { sessionID },
+    }),
+  )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  const setWarming = (warming: unknown) =>
+    config.setEntries([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })])
+  const setArchived = Effect.sync(() => {
+    stored = Session.Info.make({ ...stored, time: { ...stored.time, archived: DateTime.makeUnsafe(0) } })
+  })
+  return {
+    warms,
+    send,
+    end,
+    compact,
+    compactionFailed,
+    remove,
+    archive,
+    turn,
+    at,
+    setWarming,
+    setArchived,
+    lookups: () => lookups,
+  }
 })
 
 describe("WarmingPlugin interval", () => {
+  // Oracle: archived sessions do no warming preflight or generation work.
+  it.effect("does not schedule warming for an already archived session", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [], Duration.zero, true)
+      yield* warming.turn
+      expect(warming.lookups()).toBe(0)
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  // Oracle: the archive event cancels the pending loop before the next ping,
+  // even when session.get still returns the pre-archive snapshot.
+  it.effect("stops on archive before the next ping", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      expect(warming.lookups()).toBeGreaterThan(0)
+      yield* warming.at(2)
+      yield* warming.archive
+      yield* warming.at(4)
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("does not generate when the current session snapshot becomes archived", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(2)
+      yield* warming.setArchived
+      yield* warming.at(4)
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  // Oracle: disabling current config stops an existing idle loop, even without
+  // a new request hook. Its previously captured settings are not authority.
+  it.effect("stops an idle loop before its next ping when global warming turns off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+      yield* warming.setWarming(false)
+      yield* warming.at(8)
+      yield* warming.at(12)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("preserves an explicit model warming opt-in when global warming turns off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { warming: true }, [hit, hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.setWarming(false)
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([4, 8])
+    }),
+  )
   it.effect("warms at 90% of the model's cache.ttl by default", () =>
     Effect.gen(function* () {
       const warming = yield* run(true, { ttl: "5m" })
