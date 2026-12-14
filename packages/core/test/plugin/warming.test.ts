@@ -209,7 +209,7 @@ const run = Effect.fnUntraced(function* (
 describe("WarmingPlugin session scope", () => {
   // Oracle: explicit creation intent/accepted completion excludes one-off work,
   // while a normal primary turn remains warm under the same model settings.
-  for (const [name, scope] of Object.entries({
+  for (const [name, scope] of Object.entries<Partial<Session.Info>>({
     fork: { fork: { sessionID, boundary: { type: "through", messageID: SessionMessage.ID.make("msg_boundary") } } },
     tool: { metadata: { openchamber: { kind: "operator-child", parentID: "ses_parent" } } },
     scheduled: { metadata: { openchamber: { kind: "scheduled" } } },
@@ -221,7 +221,7 @@ describe("WarmingPlugin session scope", () => {
     workflow: { metadata: { openchamber: { kind: "workflow-agent" } } },
     completed: { metadata: { openchamber: { work: { state: "done" } } } },
     cancelled: { outcome: "interrupted" },
-  } satisfies Record<string, Partial<Session.Info>>)) {
+  })) {
     it.effect(`does not warm ${name} sessions after their result`, () =>
       Effect.gen(function* () {
         const warming = yield* run(true, undefined, [hit], Duration.zero, false, scope)
