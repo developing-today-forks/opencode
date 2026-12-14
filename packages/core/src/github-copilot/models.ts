@@ -26,6 +26,7 @@ const RemoteModel = Schema.Struct({
             // API version 2026-08-01 renamed cache_price to cache_read_price.
             cache_price: Schema.optional(Schema.Number),
             cache_read_price: Schema.optional(Schema.Number),
+            // This field belongs to default tier only, not a long-tier waiver.
             cache_write_price: Schema.optional(Schema.Number),
             input_price: Schema.Number,
             output_price: Schema.Number,

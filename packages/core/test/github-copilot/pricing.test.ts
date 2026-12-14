@@ -80,6 +80,12 @@ test("Copilot discovery fills omitted writes/tiers and preserves explicit advert
         data: [
           item("claude-haiku-5.5"),
           item("gpt-6.1-sol"),
+          item("gpt-6-luna", {
+            token_prices: {
+              batch_size: 1_000_000,
+              default: { input_price: 10, output_price: 50, cache_read_price: 1, cache_write_price: 0 },
+            },
+          }),
           item("claude-opus-5.5", {
             token_prices: {
               batch_size: 1_000_000,
@@ -96,10 +102,24 @@ test("Copilot discovery fills omitted writes/tiers and preserves explicit advert
         Effect.provide(FetchHttpClient.layer),
       ),
     )
-    expect(models.size).toBe(3)
+    expect(models.size).toBe(4)
     expect(models.get(Model.ID.make("claude-haiku-5.5"))?.cost).toEqual(cost("claude-haiku-5.5"))
     expect(models.get(Model.ID.make("gpt-6.1-sol"))?.cost).toEqual(cost("gpt-6.1-sol"))
     expect(models.get(Model.ID.make("claude-opus-5.5"))?.cost[0]?.cache.write).toBe(Money.USDPerMillionTokens.zero)
+    // token_prices.default is DEFAULT-TIER-ONLY, not an account-wide waiver.
+    // No long-tier price is advertised here, so the published long row stands.
+    const luna = models.get(Model.ID.make("gpt-6-luna"))
+    if (!luna) throw new Error("Missing long-tier fixture")
+    expect(luna.cost[0]?.cache.write).toBe(Money.USDPerMillionTokens.zero)
+    expect(luna.cost[1]?.cache.write).toBe(Money.USDPerMillionTokens.make(0.25))
+    expect(SessionUsage.calculateCost(luna.cost, { ...tokens(0), cache: { read: 0, write: 272_000 } })).toBeCloseTo(
+      0,
+      12,
+    )
+    expect(SessionUsage.calculateCost(luna.cost, { ...tokens(0), cache: { read: 0, write: 272_001 } })).toBeCloseTo(
+      0.06800025,
+      12,
+    )
   } finally {
     await server.stop(true)
   }
