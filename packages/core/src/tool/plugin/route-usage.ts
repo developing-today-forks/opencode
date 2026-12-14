@@ -236,6 +236,8 @@ export const collect = (input: Input, source: Source = NO_SOURCE, options: Optio
   })
 
 const money = (value: number) => `$${value.toFixed(2)}`
+const charge = (totals: Pick<ModelUsage.Totals, "costUsd" | "unknownCostRequests">) =>
+  `${money(totals.costUsd)} known subtotal; ${totals.unknownCostRequests} requests with unknown cost`
 
 /** Cache payoff for one totals row: tokens read from cache, their share of all prompt tokens, and the USD
  * they saved. Savings are summed only over attempts recorded with pricing, so older history contributes
@@ -250,6 +252,7 @@ const describe = (report: Effect.Success<ReturnType<typeof collect>>) => {
   if (report.noDatabase) lines.push("Routing history is unavailable: no database is attached.")
   if (report.planError) lines.push(`Plan records could not be read: ${report.planError}`)
   lines.push(`Window: the last ${report.hours} hours, from ${report.since}.`)
+  lines.push("Costs are known subtotals of reported USD or catalog estimates, not invoices; unknown request costs are excluded. Cache savings are modeled.")
   lines.push(
     `${report.targets.length} targets, ${report.sessions.length} sessions listed, ${report.turns.length} continued turns, ${report.days.length} days.`,
   )
@@ -258,7 +261,7 @@ const describe = (report: Effect.Success<ReturnType<typeof collect>>) => {
       (pool) => `${pool.routeID} ${pool.state} (offered ${pool.offered}, chosen ${pool.chosen})`,
     )
     lines.push(
-      `${target.target}: ${target.requests} requests (${target.failures} failed), ${ModelUsage.metered(target)} metered tokens, ${money(target.costUsd)}, ${cache(target)}, ${target.sessions} sessions; pools: ${pools.join("; ") || "none"}`,
+      `${target.target}: ${target.requests} requests (${target.failures} failed), ${ModelUsage.metered(target)} metered tokens, ${charge(target)}, ${cache(target)}, ${target.sessions} sessions; pools: ${pools.join("; ") || "none"}`,
     )
   }
   for (const session of report.sessions) {
@@ -266,7 +269,7 @@ const describe = (report: Effect.Success<ReturnType<typeof collect>>) => {
       .filter((item) => item.percent !== null)
       .map((item) => `${item.percent}% of ${item.plan} ${item.window}`)
     lines.push(
-      `session ${session.sessionID} last ${new Date(session.last).toISOString().slice(0, 16)}: ${session.requests} requests, ${ModelUsage.metered(session)} metered tokens, ${money(session.costUsd)}, ${cache(session)}; pools ${session.pools.join(", ") || "none"}; models ${session.targets.map((item) => `${item.target} x${item.requests}`).join(", ") || "none"}${shares.length > 0 ? `; used ${shares.join(", ")}` : ""}`,
+      `session ${session.sessionID} last ${new Date(session.last).toISOString().slice(0, 16)}: ${session.requests} requests, ${ModelUsage.metered(session)} metered tokens, ${charge(session)}, ${cache(session)}; pools ${session.pools.join(", ") || "none"}; models ${session.targets.map((item) => `${item.target} x${item.requests}`).join(", ") || "none"}${shares.length > 0 ? `; used ${shares.join(", ")}` : ""}`,
     )
   }
   if (report.lastServing) {
@@ -282,13 +285,13 @@ const describe = (report: Effect.Success<ReturnType<typeof collect>>) => {
   }
   for (const day of report.days.slice(-14)) {
     lines.push(
-      `${day.day}: ${day.requests} requests, ${day.metered} metered tokens, ${money(day.costUsd)}, cache read ${day.cacheRead} tokens, saved ${money(day.cacheSavedUsd)}`,
+      `${day.day}: ${day.requests} requests, ${day.metered} metered tokens, ${charge(day)}, cache read ${day.cacheRead} tokens, saved ${money(day.cacheSavedUsd)}`,
     )
   }
   // Continued responses: the tokens and cost of every chunk of the turn, not one line per chunk.
   for (const turn of report.turns.slice(0, 10)) {
     lines.push(
-      `turn ${turn.rootID}${turn.sessionID === null ? "" : ` (session ${turn.sessionID})`}: ${turn.chunks} chunks, ${turn.requests} requests, ${ModelUsage.metered(turn)} metered tokens, ${money(turn.costUsd)}, ${cache(turn)}, ${(turn.durationMs / 1_000).toFixed(1)}s${turn.failures > 0 ? `, ${turn.failures} failed` : ""}`,
+      `turn ${turn.rootID}${turn.sessionID === null ? "" : ` (session ${turn.sessionID})`}: ${turn.chunks} chunks, ${turn.requests} requests, ${ModelUsage.metered(turn)} metered tokens, ${charge(turn)}, ${cache(turn)}, ${(turn.durationMs / 1_000).toFixed(1)}s${turn.failures > 0 ? `, ${turn.failures} failed` : ""}`,
     )
   }
   for (const burn of report.burnRates) {

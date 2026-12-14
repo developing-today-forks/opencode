@@ -63,14 +63,23 @@ const it = testEffect(
 )
 
 for (const fixture of [
-  { finish: "stop", toolChoice: undefined },
-  { finish: "content-filter", toolChoice: undefined },
-  { finish: "stop", toolChoice: "none" },
+  { finish: "stop", toolChoice: undefined, reportedCost: undefined },
+  { finish: "content-filter", toolChoice: undefined, reportedCost: undefined },
+  { finish: "stop", toolChoice: "none", reportedCost: undefined },
+  { finish: "stop", toolChoice: undefined, reportedCost: 0 },
+  { finish: "stop", toolChoice: undefined, reportedCost: 0.75 },
 ] as const) {
-  it.effect(`settles ${fixture.finish} with tool choice ${fixture.toolChoice ?? "default"}`, () =>
+  it.effect(`settles ${fixture.finish} with tool choice ${fixture.toolChoice ?? "default"} and reported cost ${fixture.reportedCost ?? "absent"}`, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
+      const attempts: ModelRouteLog.Attempt[] = []
+      yield* Effect.acquireRelease(
+        Effect.sync(() => ModelRouteLog.setSink(event => {
+          if (event.kind === "attempt") attempts.push(event.row)
+        })),
+        () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
+      )
       const sessionID = Session.ID.create()
       const assistantMessageID = SessionMessage.ID.create()
       const start = Snapshot.ID.make("before")
@@ -120,6 +129,7 @@ for (const fixture of [
           {
             reason: fixture.finish,
             usage: {
+              cost: fixture.reportedCost,
               inputTokens: 15,
               outputTokens: 6,
               nonCachedInputTokens: 10,
@@ -173,7 +183,12 @@ for (const fixture of [
         snapshot: { start, end, files },
         content: [{ type: "tool", state: { status: fixture.toolChoice === "none" ? "error" : "completed" } }],
       })
-      expect(message?.data).toHaveProperty("cost", expect.closeTo(0.0000233, 10))
+      // Oracle: endpoint USD is authoritative (including zero); otherwise the
+      // independent token/price dot product is $0.0000233 for this fixture.
+      const expectedCost = fixture.reportedCost ?? 0.0000233
+      expect(message?.data).toHaveProperty("cost", expect.closeTo(expectedCost, 10))
+      expect(attempts).toHaveLength(1)
+      expect(attempts[0]?.cost_usd).toBeCloseTo(expectedCost, 10)
       const events = yield* db
         .select({ type: EventTable.type })
         .from(EventTable)

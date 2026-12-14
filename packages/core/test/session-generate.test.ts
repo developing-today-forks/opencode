@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { ModelRouteLog } from "@opencode/core/model-route-log"
 import {
   AI,
   AIError,
@@ -350,6 +351,13 @@ it.effect(
       const before = yield* durableState(db, sessionID)
       const usageBefore = yield* usageState(db, sessionID)
 
+      const attempts: ModelRouteLog.Attempt[] = []
+      yield* Effect.acquireRelease(
+        Effect.sync(() => ModelRouteLog.setSink(event => {
+          if (event.kind === "attempt") attempts.push(event.row)
+        })),
+        () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
+      )
       const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
         Effect.provideService(Instance.Service, instances),
       )
@@ -357,6 +365,9 @@ it.effect(
       expect(result.text).toBe("Transient answer")
       expect(result.tokens).toEqual({ input: 60, output: 10, reasoning: 0, cache: { read: 30, write: 10 } })
       expect(result.cost).toBeCloseTo(0.000088)
+      // Independent golden: 60 input + 10 output + 30 read + 10 write at fixture USD/M rates.
+      expect(attempts).toHaveLength(1)
+      expect(attempts[0]?.cost_usd).toBeCloseTo(0.000088)
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")

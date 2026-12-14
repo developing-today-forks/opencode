@@ -1029,7 +1029,9 @@ export interface TargetTotal {
   readonly tokensReasoning: number
   readonly tokensCacheRead: number
   readonly tokensCacheWrite: number
+  /** Known subtotal only; inspect unknownCostRequests before calling this a total. */
   readonly costUsd: number
+  readonly unknownCostRequests: number
   readonly cacheSavingsUsd: number
   readonly sessions: number
   readonly first: number | null
@@ -1060,6 +1062,7 @@ export const targetTotals = (db: Database.Interface["db"], since: number, until?
       tokensCacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       tokensCacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavingsUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
       sessions: sql<number>`count(distinct ${RouteAttemptTable.session_id})`,
       first: sql<number | null>`min(${RouteAttemptTable.time_started})`,
@@ -1416,6 +1419,7 @@ const usageColumns = {
   cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
   cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
   costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+  unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
   cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
 }
 
@@ -1456,6 +1460,7 @@ export const authoritativeSessionUsage = (db: Database.Interface["db"], sessionI
       cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
     })
     .from(RouteAttemptTable)

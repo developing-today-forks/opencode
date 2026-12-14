@@ -1544,6 +1544,13 @@ describe("ModelRouteLog.observer", () => {
       yield* drain
       const rows = yield* db.select().from(RouteAttemptTable).all()
       expect(rows).toHaveLength(cases.length)
+      // Aggregates retain a known subtotal but must disclose NULL-priced requests.
+      const totals = yield* ModelRouteLog.targetTotals(db, 0)
+      expect(totals).toHaveLength(1)
+      expect(totals[0]).toMatchObject({ costUsd: 0.7504, unknownCostRequests: 4 })
+      const usage = yield* ModelRouteLog.targetUsage(db, 0)
+      expect(usage).toHaveLength(1)
+      expect(usage[0]).toMatchObject({ costUsd: 0.7504, unknownCostRequests: 4 })
       for (const item of cases) {
         const row = rows.find((row) => row.route_id === item.id)
         expect(row).toBeDefined()
