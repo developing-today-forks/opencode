@@ -44,6 +44,11 @@ export const authorize = Effect.fnUntraced(function* (
           [
             AgentPlugin.initialize,
             (editor) => PlanPlugin.initialize(editor, home),
+            // Loaded plugin-only agents exist even without a config definition.
+            // Seed defaults before replay: global rules and explicit removals apply.
+            (editor) => {
+              if (agent.info && !editor.get(agent.id)) editor.update(agent.id, () => {})
+            },
             (editor) => ConfigAgentPlugin.apply(editor, documents, home),
           ],
           owner.agent,
