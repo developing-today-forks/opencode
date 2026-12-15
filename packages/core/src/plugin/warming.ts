@@ -3,7 +3,8 @@ export * as WarmingPlugin from "./warming.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import type { Provider } from "@opencode/schema/provider"
-import type { Session } from "@opencode/schema/session"
+import { Session } from "@opencode/schema/session"
+import { Goal } from "@opencode/schema/goal"
 import { ConfigWarming } from "@opencode/schema/config/warming"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
@@ -85,6 +86,19 @@ export const Plugin = define({
   id: "opencode.warming",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const goals = ctx.rpc(Goal.Definition)
+    const eligible = Effect.fn("WarmingPlugin.eligible")(function* (session: Session.Info, newRequest = false) {
+      if (!sessionScope(session, newRequest).allowed) return false
+      // Native completion lives in the Goal plugin, not Session metadata. Never
+      // spend on an unreadable Goal state; a later real request may rearm safely.
+      return yield* goals.get({ sessionID: session.id }).pipe(
+        Effect.map((goal) => goal?.status !== "complete"),
+        Effect.tapError((error) =>
+          Effect.logWarning("stopped warming: native Goal state could not be read", { sessionID: session.id, error }),
+        ),
+        Effect.orElseSucceed(() => false),
+      )
+    })
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
@@ -145,6 +159,17 @@ export const Plugin = define({
         if (request) yield* Deferred.succeed(request, undefined)
       })
 
+    // Goal emits this typed RPC event after persisting every change. Completion
+    // interrupts the loop before a pending request can release an overdue ping,
+    // including for an explicitly opted-in session. Active/paused/clear do not rearm.
+    yield* goals.events.subscribe("changed").pipe(
+      Stream.runForEach((event) =>
+        event.data.goal?.status === "complete" ? stopWarming(Session.ID.make(event.data.sessionID)) : Effect.void,
+      ),
+      Effect.catch((error) => Effect.logWarning("native Goal warming subscription ended", { error })),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
     const warm = Effect.fnUntraced(function* (
       event: Pick<SessionHooks["context"], "sessionID" | "agent" | "model">,
@@ -183,6 +208,7 @@ export const Plugin = define({
         // A fresh lightweight context avoids retaining a whole transcript and
         // bypasses resolveModel's per-context snapshot cache for this recheck.
         if ((yield* decide({ ...event, system: [], messages: [], tools: {}, options: {} }))._tag !== "Warm") return
+        if (!(yield* eligible(current.value))) return
         sent = yield* Clock.currentTimeMillis
         yield* Effect.logInfo("warming session", { sessionID })
         const result = yield* ctx.session
@@ -216,6 +242,7 @@ export const Plugin = define({
             Effect.gen(function* () {
               // Our own ping runs these hooks too. Once generate exposes request metadata, tag it instead.
               if (text(event) === settings.prompt) return
+              if (!(yield* eligible(session, tracked))) return yield* stopWarming(event.sessionID)
               outlived.delete(event.sessionID)
               if (!(yield* FiberMap.has(loops, event.sessionID)))
                 yield* Effect.logInfo("scheduled session warming", {
