@@ -38,6 +38,7 @@ async function fixture() {
     "README.md": "unrelated",
   }
   for (const [file, content] of Object.entries(files)) await Bun.write(join(dir.path, file), content)
+  if (process.platform !== "win32") await chmod(join(dir.path, ".husky/pre-push"), 0o755)
   const bin = join(dir.path, "bin")
   await mkdir(bin)
   // The fixture generators do not format Rust. This executable only satisfies
@@ -168,6 +169,18 @@ test("pre-push refuses a different checkout or an uncommitted API repair", async
   const dirty = repo.run(refs(later, repo.base))
   expect(dirty.status).not.toBe(0)
   expect(dirty.error).toContain("working changes first")
+})
+
+test("a real up-to-date push to a local bare remote supplies no refs and succeeds", async () => {
+  await using repo = await fixture()
+  const remote = join(repo.path, "remote.git")
+  repo.git("init", "--bare", remote)
+  repo.git("remote", "add", "origin", remote)
+  const args = ["-c", `core.hooksPath=${join(repo.path, ".husky")}`, "push", "origin", "HEAD:main"]
+  // Positive control: executable real hook ran on the first successful push.
+  expect(repo.git(...args)).toContain("fixture-check")
+  // The second push is genuinely up to date; Git invokes the hook with empty stdin.
+  expect(repo.git(...args)).toContain("API drift: no API-related pushed changes")
 })
 
 test("unrelated pushes and deletions skip generation; malformed hook input fails closed", async () => {

@@ -26,7 +26,7 @@ async function selected() {
   const remote = process.argv[process.argv.indexOf("--pre-push") + 1]
   if (!remote) throw new Error("API drift: --pre-push requires the Git remote name")
   const refs = (await Bun.stdin.text()).trim().split("\n")
-  if (!refs[0]) throw new Error("API drift: missing pre-push ref input")
+  if (!refs[0]) return false // Git also runs pre-push for an up-to-date push, with no ref updates.
   const head = git(["rev-parse", "HEAD"])
   let check = false
   for (const ref of refs) {
