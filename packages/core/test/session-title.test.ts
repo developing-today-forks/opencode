@@ -36,6 +36,8 @@ import { Credential } from "@opencode/core/credential"
 import { Model } from "@opencode/core/model"
 import { ModelRoute } from "@opencode/core/model-route"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
+import { RouteAttemptTable } from "@opencode/core/model-route-log/sql"
+import { drain } from "./lib/clock"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
@@ -272,6 +274,12 @@ it.effect("generates a title from the sole user message and renames the session"
     expect(renamed?.title).toBe("Generated Title")
     expect(renamed?.tokens).toEqual({ input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } })
     expect(renamed?.cost).toBeCloseTo(0.0000233)
+    yield* drain
+    const db = (yield* Database.Service).db
+    const attempts = yield* db.select().from(RouteAttemptTable).all()
+    // Same independent USD/M golden as the title receipt; no missing auxiliary cost.
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233, 10)
   }),
 )
 

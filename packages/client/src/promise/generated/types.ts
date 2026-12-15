@@ -377,7 +377,9 @@ export type RouteAttemptTargetTotal = {
   tokensReasoning: number
   tokensCacheRead: number
   tokensCacheWrite: number
-  costUsd: number
+  costUsd: number | null
+  knownCostUsd: number
+  unknownCostRequests: number
   cacheSavingsUsd: number
   sessions: number
   first: number | null
@@ -853,7 +855,13 @@ export type SessionMessageCompactionRunning = {
 
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
-export type SessionAuthoritativeCost = { cost: MoneyUSD; cacheSavings: MoneyUSD; tokens: TokenUsageInfo }
+export type SessionAuthoritativeCost = {
+  cost: MoneyUSD | null
+  knownCost: MoneyUSD
+  unknownCostRequests: number
+  cacheSavings: MoneyUSD
+  tokens: TokenUsageInfo
+}
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
 
@@ -2475,12 +2483,7 @@ export type SessionUsageUpdated = {
   metadata?: { [x: string]: any }
   type: "session.usage.updated"
   location?: LocationRef
-  data: {
-    sessionID: SessionID
-    cost: MoneyUSD
-    tokens: TokenUsageInfo
-    costAuthoritative?: { cost: MoneyUSD; cacheSavings: MoneyUSD; tokens: TokenUsageInfo }
-  }
+  data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo; costAuthoritative?: SessionAuthoritativeCost }
 }
 
 export type SessionTextDelta = {
@@ -3973,6 +3976,7 @@ export type ConfigEntry =
           mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
+          repo_search?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
           video_generate?:
@@ -5327,7 +5331,9 @@ export type ExperimentalSessionImportInput = {
     readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
     readonly cost: number
     readonly costAuthoritative?: {
-      readonly cost: number
+      readonly cost: number | null
+      readonly knownCost: number
+      readonly unknownCostRequests: number
       readonly cacheSavings: number
       readonly tokens: {
         readonly input: number

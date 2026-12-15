@@ -11,6 +11,20 @@ import type { ModelUsage } from "../model-usage.js"
 
 const decodeRevert = Schema.decodeUnknownOption(PersistedRevert)
 
+/** Shared by session reads and live usage publication: a subtotal is never a complete charge. */
+export const authoritativeCost = (usage: AuthoritativeUsage) => ({
+  cost: usage.unknownCostRequests === 0 ? Money.USD.make(usage.costUsd) : null,
+  knownCost: Money.USD.make(usage.costUsd),
+  unknownCostRequests: usage.unknownCostRequests,
+  cacheSavings: Money.USD.make(usage.cacheSavedUsd),
+  tokens: {
+    input: usage.input,
+    output: usage.output,
+    reasoning: usage.reasoning,
+    cache: { read: usage.cacheRead, write: usage.cacheWrite },
+  },
+})
+
 /**
  * A stored revert value decoded to Revert, or undefined when it matches neither persisted shape. A
  * truncated write, a hand-edited DB, or a future shape makes the strict decoder throw ParseError, and
@@ -22,6 +36,7 @@ const representableRevert = (value: unknown) => Option.getOrUndefined(decodeReve
 
 export type AuthoritativeUsage = {
   readonly costUsd: number
+  readonly unknownCostRequests: number
   readonly cacheSavedUsd: number
   readonly input: number
   readonly output: number
@@ -87,18 +102,7 @@ export function fromRow(
         }
       : undefined,
     cost: Money.USD.make(row.cost),
-    costAuthoritative: authoritative
-      ? {
-          cost: Money.USD.make(authoritative.costUsd),
-          cacheSavings: Money.USD.make(authoritative.cacheSavedUsd),
-          tokens: {
-            input: authoritative.input,
-            output: authoritative.output,
-            reasoning: authoritative.reasoning,
-            cache: { read: authoritative.cacheRead, write: authoritative.cacheWrite },
-          },
-        }
-      : undefined,
+    costAuthoritative: authoritative ? authoritativeCost(authoritative) : undefined,
     route_usage: serving
       ? {
           lastServing: {

@@ -23,6 +23,7 @@ import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { fromRow } from "@opencode/core/session/info"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
+import { RouteAttemptTable } from "@opencode/core/model-route-log/sql"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionStored } from "@opencode/core/session/stored"
@@ -3295,6 +3296,45 @@ const seedInlineMedia = Effect.fnUntraced(function* (db: Database.Interface["db"
 })
 
 describe("SessionProjector authoritative usage correction (#2408)", () => {
+  for (const fixture of [
+    { name: "unknown-only", costs: [null], expected: null, known: 0, unknown: 1 },
+    { name: "mixed", costs: [0.25, null], expected: null, known: 0.25, unknown: 1 },
+    { name: "explicit-zero", costs: [0], expected: 0, known: 0, unknown: 0 },
+    { name: "known", costs: [0.25], expected: 0.25, known: 0.25, unknown: 0 },
+  ]) {
+    it.effect(`preserves ${fixture.name} costs through fromRow and UsageUpdated`, () =>
+      Effect.gen(function* () {
+        const db = yield* seedSession()
+        const bus = yield* Bus.Service
+        yield* db.insert(RouteAttemptTable).values(fixture.costs.map(cost => ({
+          time_started: 1000, time_ended: 2000, route_id: "cost-review",
+          provider_id: "test", model_id: "m", session_id: sessionID,
+          outcome: "success", output_started: true, cost_usd: cost,
+        }))).run()
+        const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get()
+        if (!row) throw new Error("Missing seeded session")
+        const authoritative = (yield* ModelRouteLog.authoritativeSessionUsage(db, [sessionID]))[0]
+        if (!authoritative) throw new Error("Missing authoritative aggregate")
+        // Oracle: any NULL-priced success makes the total unknown, not zero;
+        // a real zero remains known, and mixed rows retain their known subtotal.
+        const expected = { cost: fixture.expected, knownCost: fixture.known, unknownCostRequests: fixture.unknown }
+        expect(Schema.encodeSync(Session.Info)(fromRow(row, authoritative))).toMatchObject({ costAuthoritative: expected })
+        const updated = yield* bus.subscribe(SessionEvent.UsageUpdated).pipe(
+          Stream.take(1), Stream.runCollect, Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID, source: "generate", cost: Money.USD.zero,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+        const events = yield* Fiber.join(updated)
+        expect(events).toHaveLength(1)
+        const event = events[0]
+        if (!event) throw new Error("Missing live usage event")
+        expect(Schema.encodeSync(SessionEvent.UsageUpdated)(event)).toMatchObject({ data: { costAuthoritative: expected } })
+      }),
+    )
+  }
+
   itRouteLog.live(
     "republishes the final step's authoritative total after the async writer persists a held attempt",
     () =>
@@ -3380,6 +3420,8 @@ describe("SessionProjector authoritative usage correction (#2408)", () => {
         const second = yield* waitFor(2)
         expect(second?.data.costAuthoritative).toEqual({
           cost: Money.USD.make(0.5),
+          knownCost: Money.USD.make(0.5),
+          unknownCostRequests: 0,
           cacheSavings: Money.USD.make(0.07),
           tokens: { input: 100, output: 40, reasoning: 3, cache: { read: 10, write: 2 } },
         })

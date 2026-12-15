@@ -135,6 +135,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
         credentialID: model.servingCredentialID ?? model.routing?.credentialID,
         sessionID: prepared.session.id,
         startedAt: Date.now(),
+        costs: model.cost,
       },
       (snapshot) => ModelRoute.observeRateLimit(model.ref, snapshot, Date.now(), model.routing?.credentialID),
     )
@@ -150,6 +151,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               outputStarted: Exit.isSuccess(exit) && Message.text(exit.value.message).length > 0,
               firstOutputAt: Exit.isSuccess(exit) ? started : undefined,
               tokens,
+              usage: Exit.isSuccess(exit) ? [exit.value.usage] : undefined,
             })
             ModelRoute.recordRequest(model.ref, tokens)
           }),

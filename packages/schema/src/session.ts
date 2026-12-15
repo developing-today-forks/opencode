@@ -8,7 +8,7 @@ import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Project } from "./project.js"
 import { AbsolutePath, DateTimeUtcFromMillis, optional, RelativePath, statics } from "./schema.js"
-import { SessionEvent } from "./session-event.js"
+import { SessionEvent, AuthoritativeCost } from "./session-event.js"
 import { SessionID } from "./session-id.js"
 import { SessionMetadata } from "./session-metadata.js"
 import { SessionAgentOverride, SessionSubagentPolicy } from "./session-subagent-policy.js"
@@ -36,18 +36,7 @@ export { Revert }
 export const ForkBoundary = SessionFork.Boundary
 export type ForkBoundary = SessionFork.Boundary
 
-export interface AuthoritativeCost extends Schema.Schema.Type<typeof AuthoritativeCost> {}
-/**
- * Authoritative session cost: the success-only sum over the route_attempt ledger
- * (catalog prices recorded per attempt). Unlike `cost` — the projector's fold of
- * step usage, which also counts title/compaction usage that has no route_attempt
- * row — this counts only attempts that finished successfully.
- */
-export const AuthoritativeCost = Schema.Struct({
-  cost: Money.USD,
-  cacheSavings: Money.USD,
-  tokens: TokenUsage.Info,
-}).annotate({ identifier: "Session.AuthoritativeCost" })
+export { AuthoritativeCost }
 
 export interface RouteUsage extends Schema.Schema.Type<typeof RouteUsage> {}
 /**

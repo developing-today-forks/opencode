@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import fc from "fast-check"
 import { ModelPlan } from "@opencode/core/model-plan"
 import { ModelUsage } from "@opencode/core/model-usage"
 
@@ -11,6 +12,7 @@ const totals = (overrides: Partial<ModelUsage.Totals> = {}): ModelUsage.Totals =
   cacheRead: 0,
   cacheWrite: 0,
   costUsd: 0.01,
+  unknownCostRequests: 0,
   cacheSavedUsd: 0,
   ...overrides,
 })
@@ -36,6 +38,52 @@ const attemptRow = (overrides: Partial<ModelUsage.TurnAttemptRow>): ModelUsage.T
 })
 
 describe("ModelUsage", () => {
+  test("cost completeness is invariant under partitioning and request order", () => {
+    // Oracle: accounting is associative/commutative, and one unknown request
+    // must prevent a complete USD share even when its known subtotal is zero.
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            costUsd: fc.integer({ min: 0, max: 10000 }),
+            unknownCostRequests: fc.integer({ min: 0, max: 4 }),
+          }),
+        ),
+        (values) => {
+          const rows = values.map((value) => totals({ ...value, requests: 5 }))
+          const whole = ModelUsage.sum(rows)
+          const middle = Math.floor(rows.length / 2)
+          expect(ModelUsage.sum([ModelUsage.sum(rows.slice(0, middle)), ModelUsage.sum(rows.slice(middle))])).toEqual(
+            whole,
+          )
+          expect(ModelUsage.sum(rows.toReversed())).toEqual(whole)
+          expect(ModelUsage.usedOf("usd", whole) === null).toBe(values.some((value) => value.unknownCostRequests > 0))
+        },
+      ),
+      { numRuns: 1000 },
+    )
+  })
+  test("unknown costs survive report folds and cannot become a complete USD quota share", () => {
+    // Oracle: NULL-priced requests add to the unknown count, not the known subtotal.
+    const known = totals({ costUsd: 0.25 })
+    const unknown = totals({ costUsd: 0, unknownCostRequests: 1 })
+    const total = ModelUsage.sum([known, unknown])
+    expect(total).toMatchObject({ requests: 2, costUsd: 0.25, unknownCostRequests: 1 })
+    expect(ModelUsage.usedOf("usd", total)).toBeNull()
+    expect(ModelUsage.usedOf("requests", total)).toBe(2)
+    expect(ModelUsage.usedOf("usd", totals({ costUsd: 0 }))).toBe(0)
+    const days = ModelUsage.dayReports([
+      { ...known, day: "2026-12-14", providerID: "test", modelID: "m" },
+      { ...unknown, day: "2026-12-14", providerID: "test", modelID: "m" },
+    ])
+    expect(days[0]).toMatchObject({
+      costUsd: 0.25,
+      unknownCostRequests: 1,
+      providers: { test: { costUsd: 0.25, unknownCostRequests: 1 } },
+    })
+    const turn = ModelUsage.turns([attemptRow({ costUsd: null })])[0]
+    expect(turn).toMatchObject({ costUsd: 0, unknownCostRequests: 1 })
+  })
   test("metered tokens are input, output and reasoning, with cache kept apart", () => {
     const row = totals({ input: 100, output: 50, reasoning: 10, cacheRead: 999, cacheWrite: 5 })
     expect(ModelUsage.metered(row)).toBe(160)
@@ -250,14 +298,56 @@ describe("ModelUsage", () => {
     expect(day?.requests).toBe(18)
     expect(Object.keys(day?.providers ?? {})).toEqual(["__proto__", "constructor", "toString", "anthropic"])
     // Each default totals() row meters 150 (100 input + 50 output).
-    expect(day?.providers["__proto__"]).toEqual({ requests: 8, metered: 300, costUsd: 1.5, cacheRead: 0, cacheSavedUsd: 0 })
-    expect(day?.providers["constructor"]).toEqual({ requests: 5, metered: 150, costUsd: 2, cacheRead: 0, cacheSavedUsd: 0 })
-    expect(day?.providers["toString"]).toEqual({ requests: 3, metered: 150, costUsd: 3, cacheRead: 0, cacheSavedUsd: 0 })
-    expect(day?.providers["anthropic"]).toEqual({ requests: 2, metered: 150, costUsd: 4, cacheRead: 0, cacheSavedUsd: 0 })
+    expect(day?.providers["__proto__"]).toEqual({
+      requests: 8,
+      metered: 300,
+      costUsd: 1.5,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
+    expect(day?.providers["constructor"]).toEqual({
+      requests: 5,
+      metered: 150,
+      costUsd: 2,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
+    expect(day?.providers["toString"]).toEqual({
+      requests: 3,
+      metered: 150,
+      costUsd: 3,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
+    expect(day?.providers["anthropic"]).toEqual({
+      requests: 2,
+      metered: 150,
+      costUsd: 4,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
     const serialised = JSON.parse(JSON.stringify(day?.providers))
     expect(Object.keys(serialised)).toEqual(["__proto__", "constructor", "toString", "anthropic"])
-    expect(serialised["__proto__"]).toEqual({ requests: 8, metered: 300, costUsd: 1.5, cacheRead: 0, cacheSavedUsd: 0 })
-    expect(serialised["constructor"]).toEqual({ requests: 5, metered: 150, costUsd: 2, cacheRead: 0, cacheSavedUsd: 0 })
+    expect(serialised["__proto__"]).toEqual({
+      requests: 8,
+      metered: 300,
+      costUsd: 1.5,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
+    expect(serialised["constructor"]).toEqual({
+      requests: 5,
+      metered: 150,
+      costUsd: 2,
+      unknownCostRequests: 0,
+      cacheRead: 0,
+      cacheSavedUsd: 0,
+    })
   })
 
   test("turns stitch a response split by output token limit continuations into one cost", () => {
@@ -434,8 +524,19 @@ describe("ModelUsage serving readout (#1891)", () => {
   test("lastServing names the leaf that served, not the leaf first attempted, after a failover", () => {
     // Newest-first, as sessionAttempts returns: the serving success is newest, the 429 failure older.
     const rows = [
-      servingRow({ providerID: "vibe-direct", modelID: "mistral-small-latest", variant: "high", timeStarted: 3_000, timeEnded: 3_500 }),
-      servingRow({ outcome: "failure", failedOverTo: "vibe-direct/mistral-small-latest", timeStarted: 2_000, timeEnded: 2_400 }),
+      servingRow({
+        providerID: "vibe-direct",
+        modelID: "mistral-small-latest",
+        variant: "high",
+        timeStarted: 3_000,
+        timeEnded: 3_500,
+      }),
+      servingRow({
+        outcome: "failure",
+        failedOverTo: "vibe-direct/mistral-small-latest",
+        timeStarted: 2_000,
+        timeEnded: 2_400,
+      }),
     ]
     expect(ModelUsage.lastServing(rows)).toMatchObject({
       leaf: "vibe-direct/mistral-small-latest",
@@ -523,7 +624,12 @@ describe("ModelUsage serving readout (#1891)", () => {
         timeEnded: 3_500,
       }),
       servingRow({ outcome: "hedged-out", hedged: true, timeStarted: 2_500, timeEnded: 3_400 }),
-      servingRow({ outcome: "failure", failedOverTo: "vibe-direct/mistral-small-latest", timeStarted: 2_000, timeEnded: 2_400 }),
+      servingRow({
+        outcome: "failure",
+        failedOverTo: "vibe-direct/mistral-small-latest",
+        timeStarted: 2_000,
+        timeEnded: 2_400,
+      }),
     ]
     expect(ModelUsage.lastServing(rows)).toMatchObject({
       leaf: "vibe-direct/mistral-small-latest",
@@ -538,7 +644,12 @@ describe("ModelUsage serving readout (#1891)", () => {
   test("lastServing only groups the newest turn, never an older turn's failover", () => {
     const rows = [
       servingRow({ assistantMessageID: "msg_2", timeStarted: 5_000, timeEnded: 5_500 }),
-      servingRow({ outcome: "failure", failedOverTo: "vibe-direct/mistral-small-latest", timeStarted: 2_000, timeEnded: 2_400 }),
+      servingRow({
+        outcome: "failure",
+        failedOverTo: "vibe-direct/mistral-small-latest",
+        timeStarted: 2_000,
+        timeEnded: 2_400,
+      }),
       servingRow({ providerID: "vibe-direct", modelID: "mistral-small-latest", timeStarted: 3_000, timeEnded: 3_500 }),
     ]
     expect(ModelUsage.lastServing(rows)).toMatchObject({

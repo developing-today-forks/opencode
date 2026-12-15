@@ -12,7 +12,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
 import { SessionEvent } from "./event.js"
-import { tolerantRequiredTime } from "./info.js"
+import { authoritativeCost, tolerantRequiredTime } from "./info.js"
 import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
 import { SessionInbox } from "./inbox.js"
@@ -136,18 +136,7 @@ const publishUsageSnapshot = (
       reasoning: row.reasoning,
       cache: { read: row.cacheRead, write: row.cacheWrite },
     },
-    costAuthoritative: authoritative
-      ? {
-          cost: Money.USD.make(authoritative.costUsd),
-          cacheSavings: Money.USD.make(authoritative.cacheSavedUsd),
-          tokens: {
-            input: authoritative.input,
-            output: authoritative.output,
-            reasoning: authoritative.reasoning,
-            cache: { read: authoritative.cacheRead, write: authoritative.cacheWrite },
-          },
-        }
-      : undefined,
+    costAuthoritative: authoritative ? authoritativeCost(authoritative) : undefined,
   })
   })
 

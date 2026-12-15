@@ -1545,7 +1545,8 @@ pub fn file_find(input: &FileFindInput) -> Call<FileFindOutput> {
 
 /// `POST /api/experimental/fs/write` (`write`)
 pub fn experimental_file_write(input: &ExperimentalFileWriteInput) -> Call<ExperimentalFileWriteOutput> {
-    let mut call = Call::new("POST", "/api/experimental/fs/write".to_owned(), Reply::Json, 200, &[400, 401, 404, 413]);
+    let mut call =
+        Call::new("POST", "/api/experimental/fs/write".to_owned(), Reply::Json, 200, &[400, 401, 404, 413, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }

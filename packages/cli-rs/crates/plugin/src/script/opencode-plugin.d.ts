@@ -1519,6 +1519,7 @@ declare module "opencode:plugin" {
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
+      repo_search?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       video_generate?: boolean | {
@@ -3974,7 +3975,9 @@ declare module "opencode:plugin" {
     tokensReasoning: number | "Infinity" | "-Infinity" | "NaN"
     tokensCacheRead: number | "Infinity" | "-Infinity" | "NaN"
     tokensCacheWrite: number | "Infinity" | "-Infinity" | "NaN"
-    costUsd: number | "Infinity" | "-Infinity" | "NaN"
+    costUsd: number | "Infinity" | "-Infinity" | "NaN" | null
+    knownCostUsd: number | "Infinity" | "-Infinity" | "NaN"
+    unknownCostRequests: number | "Infinity" | "-Infinity" | "NaN"
     cacheSavingsUsd: number | "Infinity" | "-Infinity" | "NaN"
     sessions: number | "Infinity" | "-Infinity" | "NaN"
     first: number | "Infinity" | "-Infinity" | "NaN" | null
@@ -4076,7 +4079,9 @@ declare module "opencode:plugin" {
   }>
 
   export type SessionAuthoritativeCost = {
-    cost: MoneyUSD
+    cost: MoneyUSD | null
+    knownCost: MoneyUSD
+    unknownCostRequests: number
     cacheSavings: MoneyUSD
     tokens: TokenUsageInfo
   }
@@ -5015,11 +5020,7 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    costAuthoritative?: {
-      cost: MoneyUSD
-      cacheSavings: MoneyUSD
-      tokens: TokenUsageInfo
-    }
+    costAuthoritative?: SessionAuthoritativeCost
   }>
 
   export type SessionViewed = _Event2<"session.viewed", {

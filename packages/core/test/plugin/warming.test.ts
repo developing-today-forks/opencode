@@ -2,6 +2,9 @@ import { describe, expect } from "bun:test"
 import type { SessionContext } from "@opencode/plugin/effect/session"
 import { Document, Info } from "@opencode/schema/config"
 import { Event } from "@opencode/schema/event"
+import { Goal } from "@opencode/schema/goal"
+import type { Rpc } from "@opencode/schema/rpc"
+import { RpcClientRuntime } from "../../../client/src/effect/rpc"
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
@@ -14,7 +17,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Clock, DateTime, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
+import { Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Logger, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "../lib/effect"
 import { host } from "./host"
@@ -57,6 +60,7 @@ const run = Effect.fnUntraced(function* (
   ping = Duration.zero,
   archived = false,
   scope: Partial<Session.Info> = {},
+  initialGoal: Goal.State | null = null,
 ) {
   const warms: number[] = []
   let lookups = 0
@@ -73,9 +77,47 @@ const run = Effect.fnUntraced(function* (
     | SessionEvent.Deleted
     | SessionEvent.Archived
   >()
+  let goal = initialGoal
+  let goalUnavailable = false
+  let goalLookups = 0
+  let holdGoalRead = false
+  let interruptedGoalReads = 0
+  const goalReadStarted = yield* Deferred.make<void>()
+  const goalReadReleased = yield* Deferred.make<void>()
+  const scheduled: number[] = []
+  const logger = Logger.layer([
+    Logger.make(({ message }) => {
+      const messages = Array.isArray(message) ? message : [message]
+      if (messages.includes("scheduled session warming")) scheduled.push(1)
+    }),
+  ])
+  const goalEvents = yield* Queue.unbounded<Rpc.EventPayload<typeof Goal.Definition, "changed">>()
+  const rpc = Object.assign(
+    RpcClientRuntime.make(
+      (input) => {
+        if (input.rpcID !== Goal.Definition.id || input.method !== "get") return Effect.die("unexpected RPC call")
+        goalLookups++
+        if (goalUnavailable)
+          return Effect.fail({ type: "rpc.unavailable" as const, message: "goal fixture unavailable" })
+        const snapshot = goal
+        return Deferred.succeed(goalReadStarted, undefined).pipe(
+          Effect.andThen(holdGoalRead ? Deferred.await(goalReadReleased) : Effect.void),
+          Effect.as({ output: snapshot }),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interruptedGoalReads++
+            }),
+          ),
+        )
+      },
+      () => Stream.fromQueue(goalEvents),
+    ),
+    { register: () => Effect.die("unused rpc.register") },
+  )
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
   const config = yield* WarmingPlugin.Plugin.effect(
     host({
+      rpc,
       model: {
         list: () =>
           Effect.sync(() => {
@@ -107,13 +149,16 @@ const run = Effect.fnUntraced(function* (
     }),
   ).pipe(
     Effect.andThen(Config.Test),
+    Effect.provide(logger),
     Effect.provide(
       Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
     ),
   )
   const hook = (name: string) => {
     const callback = hooks.get(name)
-    return callback ? callback({ ...context }) : Effect.die(`warming plugin did not register a ${name} hook`)
+    return callback
+      ? callback({ ...context }).pipe(Effect.provide(logger))
+      : Effect.die(`warming plugin did not register a ${name} hook`)
   }
   const durable = { aggregateID: sessionID, seq: Event.Seq.make(0), version: Event.Version.make(1) }
   const emit = (event: Effect.Effect<void>) => event.pipe(Effect.andThen(Effect.yieldNow))
@@ -180,6 +225,20 @@ const run = Effect.fnUntraced(function* (
         ),
       ),
     )
+  const goalChanged = (next: Goal.State | null, target = sessionID) =>
+    emit(
+      Queue.offer(goalEvents, {
+        id: Event.ID.create(),
+        created: 0,
+        type: "rpc.opencode.goal.changed",
+        location: Location.Ref.make({ directory }),
+        data: { sessionID: target, goal: next },
+      }),
+    )
+  const goalSnapshot = (next: Goal.State | null) =>
+    Effect.sync(() => {
+      goal = next
+    })
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
@@ -202,12 +261,158 @@ const run = Effect.fnUntraced(function* (
     setArchived,
     cancel,
     setMetadata,
+    goalChanged,
+    goalSnapshot,
+    goalLookups: () => goalLookups,
+    interruptedGoalReads: () => interruptedGoalReads,
+    scheduled: () => scheduled.length,
+    holdGoalRead: Effect.sync(() => {
+      holdGoalRead = true
+    }),
+    goalReadStarted: Deferred.await(goalReadStarted),
+    releaseGoalRead: Deferred.succeed(goalReadReleased, undefined),
+    goalUnavailable: Effect.sync(() => {
+      goalUnavailable = true
+    }),
     setOutcome: (outcome: Session.Info["outcome"]) =>
       Effect.sync(() => {
         stored = Session.Info.make({ ...stored, outcome })
       }),
     lookups: () => lookups,
   }
+})
+
+describe("WarmingPlugin native Goal completion", () => {
+  const goal = (status: Goal.Status) =>
+    Goal.State.make({
+      id: "goal_fixture",
+      objective: "fixture objective",
+      status,
+      rounds: 0,
+      maxRounds: 50,
+      boot: "fixture",
+      updatedAt: 0,
+    })
+  const optIn = { cacheWarming: { enabled: true, sessionID } }
+  // Oracle: native Goal.status=complete is a hard stop, just like accepted Done.
+  for (const optedIn of [false, true]) {
+    it.effect(`does not arm a completed native Goal (opt-in ${optedIn})`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run(
+          true,
+          undefined,
+          [hit],
+          Duration.zero,
+          false,
+          { metadata: optedIn ? optIn : {} },
+          goal("complete"),
+        )
+        yield* warming.turn
+        yield* warming.at(4)
+        expect(warming.scheduled()).toBe(0)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+  it.effect("a hanging native Goal lookup cannot stall a real request beyond half a second", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.holdGoalRead
+      const request = yield* warming.send.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* warming.goalReadStarted
+      yield* TestClock.adjust("500 millis")
+      yield* Effect.yieldNow
+      expect(request.pollUnsafe()?._tag).toBe("Success")
+      expect(warming.interruptedGoalReads()).toBe(1)
+      expect(warming.scheduled()).toBe(0)
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("completion during an earlier Goal read cannot arm after that stale read returns", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit], Duration.zero, false, { metadata: optIn })
+      yield* warming.holdGoalRead
+      const request = yield* warming.send.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* warming.goalReadStarted
+      yield* warming.goalSnapshot(goal("complete"))
+      yield* warming.goalChanged(goal("complete"))
+      yield* warming.releaseGoalRead
+      yield* Fiber.join(request)
+      yield* warming.at(4)
+      expect(warming.scheduled()).toBe(0)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("native Goal changed completion cancels an overdue opted-in loop before request end", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" }, [hit], Duration.zero, false, { metadata: optIn })
+      yield* warming.send
+      yield* warming.at(4)
+      // Deliberately keep get() unchanged: the typed completion event itself stops the loop.
+      yield* warming.goalChanged(goal("complete"))
+      yield* warming.end
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("rechecks a native Goal snapshot before spending even without a changed event", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.turn
+      yield* warming.goalSnapshot(goal("complete"))
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("native Goal active/paused events do not stop warming and a cleared Goal can rearm", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit, hit])
+      yield* warming.goalSnapshot(goal("active"))
+      yield* warming.turn
+      yield* warming.goalChanged(goal("active"))
+      yield* warming.goalSnapshot(goal("paused"))
+      yield* warming.goalChanged(goal("paused"))
+      yield* warming.at(4)
+      expect(warming.scheduled()).toBe(1) // Positive control: the real arming log is observable.
+      expect(warming.warms).toEqual([4])
+      yield* warming.goalSnapshot(goal("complete"))
+      yield* warming.goalChanged(goal("complete"))
+      yield* warming.at(8)
+      expect(warming.warms).toEqual([4])
+      yield* warming.goalSnapshot(null)
+      yield* warming.turn
+      yield* warming.at(12)
+      expect(warming.warms).toEqual([4, 12])
+    }),
+  )
+  it.effect("does not query native Goal state when model warming is off", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { warming: false }, [hit])
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.goalLookups()).toBe(0)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+  it.effect("another session's native Goal completion does not stop this session", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.turn
+      yield* warming.goalChanged(goal("complete"), Session.ID.make("ses_other"))
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+  it.effect("an unreadable native Goal stops warming without failing the real request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, undefined, [hit])
+      yield* warming.goalUnavailable
+      yield* warming.turn
+      yield* warming.at(4)
+      expect(warming.warms).toEqual([])
+    }),
+  )
 })
 
 describe("WarmingPlugin session scope", () => {

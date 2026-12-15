@@ -6,6 +6,7 @@ import { Headers, HttpClient, HttpClientRequest } from "effect/http"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
 import { collectBoundedResponseBody } from "../tool/http-body.js"
+import { CopilotPricing } from "./pricing.js"
 
 const RemoteModel = Schema.Struct({
   model_picker_enabled: Schema.Boolean,
@@ -25,6 +26,8 @@ const RemoteModel = Schema.Struct({
             // API version 2026-08-01 renamed cache_price to cache_read_price.
             cache_price: Schema.optional(Schema.Number),
             cache_read_price: Schema.optional(Schema.Number),
+            // This field belongs to default tier only, not a long-tier waiver.
+            cache_write_price: Schema.optional(Schema.Number),
             input_price: Schema.Number,
             output_price: Schema.Number,
           }),
@@ -109,7 +112,9 @@ export const load = Effect.fn("CopilotModels.load")(function* (
           () => new Error(`Copilot models response from ${url} exceeded ${modelsMaxResponseBytes} bytes`),
         ),
       ),
-      Effect.flatMap((body) => Schema.decodeUnknownEffect(Schema.fromJsonString(Response))(new TextDecoder().decode(body))),
+      Effect.flatMap((body) =>
+        Schema.decodeUnknownEffect(Schema.fromJsonString(Response))(new TextDecoder().decode(body)),
+      ),
       Effect.timeout("5 seconds"),
     )
   return new Map(
@@ -190,6 +195,15 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
   const prices = remote.billing?.token_prices
   // Copilot reports AIC per billing batch; OpenCode stores USD per million tokens.
   const usdPerMillion = prices && prices.batch_size > 0 ? 10_000 / prices.batch_size : 0
+  const advertised = prices && prices.batch_size > 0 ? prices.default : undefined
+  const published = CopilotPricing.get(remote.id)
+  const basePrice = published?.[0]
+  const price = (value: number | undefined, fallback: Money.USDPerMillionTokens | undefined) =>
+    value === undefined ? fallback : Money.USDPerMillionTokens.make(value * usdPerMillion)
+  const inputPrice = price(advertised?.input_price, basePrice?.input)
+  const outputPrice = price(advertised?.output_price, basePrice?.output)
+  const readPrice = price(advertised?.cache_read_price ?? advertised?.cache_price, basePrice?.cache.read)
+  const writePrice = price(advertised?.cache_write_price, basePrice?.cache.write)
   const version = remote.version.startsWith(`${remote.id}-`)
     ? remote.version.slice(remote.id.length + 1)
     : remote.version
@@ -218,18 +232,17 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
     },
     variants: variants(remote, route.endpoint === "messages"),
     time: { released: Number.isFinite(released) ? released : 0 },
-    cost: [
-      {
-        input: Money.USDPerMillionTokens.make((prices?.default.input_price ?? 0) * usdPerMillion),
-        output: Money.USDPerMillionTokens.make((prices?.default.output_price ?? 0) * usdPerMillion),
-        cache: {
-          read: Money.USDPerMillionTokens.make(
-            (prices?.default.cache_read_price ?? prices?.default.cache_price ?? 0) * usdPerMillion,
-          ),
-          write: Money.USDPerMillionTokens.zero,
-        },
-      },
-    ],
+    // Model.Cost requires every bucket. An incomplete price is unknown: filling
+    // its holes with zero would falsely advertise free traffic for unlisted models.
+    cost:
+      inputPrice === undefined || outputPrice === undefined || readPrice === undefined || writePrice === undefined
+        ? []
+        : [
+            { input: inputPrice, output: outputPrice, cache: { read: readPrice, write: writePrice } },
+            // /models supplies default-tier prices only. Retain the published
+            // long tiers even when the advertised default price is explicitly zero.
+            ...(published?.slice(1) ?? []),
+          ],
     status: "active",
     enabled: remote.model_picker_enabled,
     limit: {
