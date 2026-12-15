@@ -194,6 +194,7 @@ test.skipIf(process.platform === "win32")(
           if (ok === "ok") break
           yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 2)))
         }
+        expect(yield* Effect.promise(() => fs.readFile(readyFile, "utf8"))).toBe("ok")
 
         const stopping = yield* handle
           .kill({ forceKillAfter: "500 millis" })

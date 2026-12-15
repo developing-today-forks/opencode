@@ -1727,9 +1727,7 @@ describe("repository index over an injected source", () => {
       const encoder = new TextEncoder()
       const readCompleted = yield* Deferred.make<void>()
       const multiChunkStdout = Stream.make(encoder.encode("one.md\0")).pipe(
-        Stream.concat(
-          Stream.fromEffect(Deferred.await(readCompleted).pipe(Effect.as(encoder.encode("two.md\0")))),
-        ),
+        Stream.concat(Stream.fromEffect(Deferred.await(readCompleted).pipe(Effect.as(encoder.encode("two.md\0"))))),
       )
       const base = yield* RepoSearchSource.local({
         root,
