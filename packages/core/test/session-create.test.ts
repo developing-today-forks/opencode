@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { DateTime, Effect, Layer, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -37,6 +38,9 @@ import { Workspace } from "@opencode/core/workspace"
 import { Expected } from "./lib/session-message"
 import { testEffect } from "./lib/effect"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { buildLocationServiceMap } from "@opencode/core/location-services"
+import { Global } from "@opencode/util/global"
+import { tempGlobalLayer } from "./fixture/global"
 import { initGit } from "./fixture/git"
 import { countingSpawner } from "./fixture/spawn"
 import { offlineModels } from "./fixture/models"
@@ -123,6 +127,27 @@ const projectIt = testEffect(
       Bus.node.replace(Bus.configured({ persist: true })),
       // Project adoption needs plain-prompt admission, not live plugin/provider startup.
       LocationServiceMap.node.replace(promptLocationNode),
+      SessionExecution.node.replace(SessionExecution.noopLayer),
+    ],
+  ),
+)
+// The production location graph (#3238): real location services over a
+// real directory, so Session.create exercises the same GovernanceConfig
+// initialization path production uses instead of the virtual prompt fixture.
+const productionIt = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Session.node,
+    ]),
+    [
+      Bus.node.replace(Bus.configured({ persist: true })),
+      Project.node.replace(globalProjectNode),
+      LocationServiceMap.node.replace(buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels])),
       SessionExecution.node.replace(SessionExecution.noopLayer),
     ],
   ),
@@ -1451,6 +1476,42 @@ describe("Session.create", () => {
         yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, created.id)).all().pipe(Effect.orDie),
       ).toHaveLength(1)
     }),
+  )
+
+  productionIt.effect(
+    "a model-less child of a Markdown agent in a never-initialized directory stores the agent's pinned model (#3238)",
+    () =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const root = yield* Effect.promise(() => fs.mkdtemp(path.join(os.tmpdir(), "opencode-create-governance-")))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
+          await fs.writeFile(path.join(root, "opencode.json"), "{}")
+          await fs.writeFile(
+            path.join(root, ".opencode", "agents", "pinned.md"),
+            ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
+          )
+        })
+        const dir = Location.Ref.make({ directory: AbsolutePath.make(root) })
+        const parentModel = Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") })
+        const parent = yield* session.create({ location: dir, model: parentModel })
+        expect(parent.model?.id).toBe(Model.ID.make("parent"))
+        // Nothing has initialized this location before creation: the child
+        // must be judged against the location's own config (the #3236
+        // { initialize: true } call sites in session.ts), so its stored
+        // model is the Markdown agent's pin — not the parent's model, which
+        // is what a passive read of the cold location would have produced.
+        const child = yield* session.create({ parentID: parent.id, agent: Agent.ID.make("pinned") })
+        expect(child.model).toEqual(
+          Model.Ref.make({
+            id: Model.ID.make("pinned"),
+            providerID: Provider.ID.make("test"),
+            variant: Model.VariantID.make("default"),
+          }),
+        )
+        expect((yield* session.get(child.id)).model?.id).toBe(Model.ID.make("pinned"))
+        yield* Effect.promise(() => fs.rm(root, { recursive: true, force: true }))
+      }),
   )
 
   it.effect("rejects a model switch for a missing Session", () =>
