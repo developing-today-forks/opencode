@@ -3,6 +3,8 @@
   "globalDependencies": [
     "patches/**",
     "bunfig.toml",
+    "script/test-env-guard.ts",
+    "script/test-preload.ts",
     ".npmrc",
     ".github/actions/setup-bun/**",
     ".github/workflows/check-test.yml",

@@ -51,6 +51,13 @@ export const Plugin = {
     const permission = yield* Permission.Service
     if (!(yield* Flag.enabled("machines")) || environment.id !== Environment.localID) return
 
+    const assertWritableTarget = (item: FileAccess.Target) =>
+      fileWrite.assertWritable(item).pipe(
+        Effect.mapError(
+          (error) => new ToolFailure({ message: error.cause instanceof Error ? error.cause.message : error.message }),
+        ),
+      )
+
     // Copies a file between two machines directly, or between one machine and this server through the server, with the
     // approvals the file tools ask for: read on the source and edit on the target, and for a move edit on the source too,
     // which is removed once the copy is written.
@@ -78,6 +85,8 @@ export const Plugin = {
           save: [FileAccess.always(source)],
           ...Permission.invocation(context),
         })
+        yield* assertWritableTarget(target)
+        if (move) yield* assertWritableTarget(source)
         yield* fileWrite.authorize(target, context)
         if (move) yield* fileWrite.authorize(source, context)
         const result = {

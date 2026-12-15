@@ -36,18 +36,116 @@ export function execute(migration: Migration, tx: Transaction) {
   return migration.up(tx)
 }
 
+const KNOWN_MIGRATION_IDS = new Set(migrations.map((migration) => migration.id))
+const KNOWN_MIGRATION_PREFIXES = new Set(migrations.map((migration) => migration.id.slice(0, 14)))
+const PROJECT_COLUMNS = ["id", "worktree", "time_created", "time_updated", "sandboxes"] as const
+const SESSION_COLUMNS = ["id", "project_id", "slug", "directory", "version", "time_created", "time_updated"] as const
+
+export type ProvenanceResult = "empty" | "owned" | { readonly status: "foreign"; readonly reason: string }
+
+/**
+ * Read-only OpenCode schema and migration provenance validation.
+ * Rejects non-zero application_id, generic foreign `session` tables, and databases
+ * lacking known OpenCode schema columns or migration lineage before any write/WAL/DDL.
+ */
+export const validateProvenance = Effect.fn("DatabaseMigration.validateProvenance")(function* (
+  db: Database,
+  options: { readonly checkApplicationId?: boolean } = {},
+): Effect.fn.Return<ProvenanceResult, unknown> {
+  if (options.checkApplicationId) {
+    const app = yield* db.get<{ application_id: number }>(sql`PRAGMA application_id`)
+    const appId = app?.application_id ?? 0
+    if (appId !== 0) {
+      return {
+        status: "foreign",
+        reason: `Database carries foreign SQLite application_id ${appId}; refusing to open as OpenCode database`,
+      }
+    }
+  }
+
+  // OpenCode owns the unprefixed table namespace. Embedders sharing this
+  // database may own underscore-prefixed tables, which bootstrap ignores.
+  const tables = yield* db.all<{ name: string }>(
+    sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_'`,
+  )
+  if (tables.length === 0) return "empty"
+
+  const names = new Set(tables.map((table) => table.name))
+  const sessionTable = names.has("session_v2") ? "session_v2" : names.has("session") ? "session" : undefined
+  if (!sessionTable) {
+    return { status: "foreign", reason: "Database is not empty and has no session table" }
+  }
+  if (!names.has("project")) {
+    return { status: "foreign", reason: "Database has a session table without OpenCode project table; refusing foreign database" }
+  }
+
+  const projectCols = new Set(
+    (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('project')`)).map((col) => col.name),
+  )
+  if (!PROJECT_COLUMNS.every((col) => projectCols.has(col))) {
+    return { status: "foreign", reason: "Database project table does not match OpenCode schema" }
+  }
+
+  const sessionCols = new Set(
+    (
+      yield* db.all<{ name: string }>(
+        sessionTable === "session_v2"
+          ? sql`SELECT name FROM pragma_table_info('session_v2')`
+          : sql`SELECT name FROM pragma_table_info('session')`,
+      )
+    ).map((col) => col.name),
+  )
+  if (!SESSION_COLUMNS.every((col) => sessionCols.has(col))) {
+    return { status: "foreign", reason: `Database ${sessionTable} table does not match OpenCode schema` }
+  }
+
+  // Verify known OpenCode migration provenance (v2 `migration` table or legacy `__drizzle_migrations`).
+  if (names.has("migration")) {
+    const migCols = new Set(
+      (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('migration')`)).map((col) => col.name),
+    )
+    if (migCols.has("id")) {
+      const recorded = yield* db.all<{ id: string }>(sql`SELECT id FROM migration`)
+      if (recorded.some((row) => KNOWN_MIGRATION_IDS.has(row.id))) return "owned"
+    }
+  }
+
+  const legacyJournal = yield* db.get<{ name: string }>(
+    sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${"__drizzle_migrations"}`,
+  )
+  if (legacyJournal) {
+    const legacyCols = new Set(
+      (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('__drizzle_migrations')`)).map(
+        (col) => col.name,
+      ),
+    )
+    if (legacyCols.has("name")) {
+      const named = yield* db.all<{ name: string | null }>(
+        sql`SELECT name FROM __drizzle_migrations WHERE name IS NOT NULL`,
+      )
+      if (named.some((row) => row.name !== null && KNOWN_MIGRATION_IDS.has(row.name))) return "owned"
+    }
+    if (legacyCols.has("created_at")) {
+      const entries = yield* db.all<{ prefix: string | null }>(
+        sql`SELECT strftime('%Y%m%d%H%M%S', created_at / 1000, 'unixepoch') AS prefix FROM __drizzle_migrations WHERE created_at IS NOT NULL`,
+      )
+      if (entries.some((entry) => entry.prefix !== null && KNOWN_MIGRATION_PREFIXES.has(entry.prefix))) return "owned"
+    }
+  }
+
+  return {
+    status: "foreign",
+    reason: "Database lacks known OpenCode migration provenance; refusing to mutate foreign SQLite file",
+  }
+})
+
 // Not serialized here: the Database layer holds a lock scoped to the database
 // it is bootstrapping, since two instances over one file must not race.
 export function apply(db: Database, options = { legacyCredentials: true }) {
   return Effect.gen(function* () {
-    // OpenCode owns the unprefixed table namespace. Embedders sharing this
-    // database may own underscore-prefixed tables, which bootstrap ignores.
-    const tables = yield* db.all<{ name: string }>(
-      sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND substr(name, 1, 1) <> '_'`,
-    )
-    if (tables.some((table) => table.name === "session" || table.name === "session_v2"))
-      return yield* applyOnly(db, migrations)
-    if (tables.length > 0) return yield* Effect.die(new Error("Database is not empty and has no session table"))
+    const provenance = yield* validateProvenance(db)
+    if (provenance === "owned") return yield* applyOnly(db, migrations)
+    if (provenance !== "empty") return yield* Effect.die(new Error(provenance.reason))
     const started = Date.now()
     yield* Effect.logInfo("database schema bootstrap started", { migrations: migrations.length })
     yield* db.transaction((tx) =>

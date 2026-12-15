@@ -16,6 +16,7 @@ import {
 import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { Bus } from "../bus.js"
+import { ChildSandbox } from "../child-sandbox.js"
 import { Pty } from "@opencode/schema/pty"
 import { Global } from "@opencode/util/global"
 import { ShellSelect } from "../shell/select.js"
@@ -118,6 +119,8 @@ export type CreatePipeInput = {
   /** Absolute; truncated on open, symlinks refused. */
   readonly outputPath: string
   readonly metadata: Metadata
+  /** Who started this launch; omitted/unknown fails closed (sandboxed). */
+  readonly origin?: ChildSandbox.LaunchOrigin
 }
 
 export interface Interface {
@@ -133,6 +136,8 @@ export interface Interface {
       readonly env: Readonly<Record<string, string>>
       readonly cols?: number
       readonly rows?: number
+      /** Who started this terminal; `"user"` runs unsandboxed, `"agent"`/omitted fails closed (sandboxed). */
+      readonly origin?: ChildSandbox.LaunchOrigin
     },
   ) => Effect.Effect<Info, InvalidCwdError | UnavailableError>
   readonly write: (
@@ -240,16 +245,21 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
+        const program = input.command ?? ShellSelect.environment(global.bin)
+        const wrapped = yield* ChildSandbox.wrapForOrigin(input.origin, program, input.args, global, input.env).pipe(
+          Effect.mapError((error) => new UnavailableError({ message: error.message })),
+        )
+        const safeEnv = ChildSandbox.stripEnv(input.env, global)
         const response = yield* request(
           daemon,
           {
             op: "create_pty",
-            program: input.command ?? ShellSelect.environment(global.bin),
-            args: input.args,
+            program: wrapped.command,
+            args: wrapped.args,
             cwd,
             title: input.title,
             group_id: sessionID,
-            env: input.env,
+            env: safeEnv,
             cols: input.cols ?? 80,
             rows: input.rows ?? 24,
           },
@@ -442,14 +452,22 @@ const makeLayer = (options: Options = {}) =>
       })
 
       const createPipe = Effect.fn("PersistentPty.createPipe")(function* (input: CreatePipeInput) {
+        const wrapped = yield* ChildSandbox.wrapForOrigin(
+          input.origin,
+          input.program,
+          input.args,
+          global,
+          input.env,
+        ).pipe(Effect.mapError((error) => new RequestError({ message: error.message })))
+        const safeEnv = ChildSandbox.stripEnv(input.env, global)
         const response = yield* daemon
           .request(
             {
               op: "create_pipe",
-              program: input.program,
-              args: input.args,
+              program: wrapped.command,
+              args: wrapped.args,
               cwd: input.cwd,
-              env: input.env,
+              env: safeEnv,
               group_id: input.groupID,
               output_path: input.outputPath,
               metadata: input.metadata,

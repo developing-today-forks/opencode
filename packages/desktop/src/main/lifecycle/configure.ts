@@ -88,15 +88,25 @@ function createTestRoot() {
 
   if (testOnboarding) rmSync(root, { recursive: true, force: true })
 
-  for (const dir of ["data", "config", "cache", "state", "desktop", "session", "documents"])
+  for (const dir of ["data", "config", "cache", "state", "runtime", "config-dirs", "data-dirs", "desktop", "session", "documents"])
     mkdirSync(path.join(root, dir), { recursive: true })
 
-  if (testOnboarding) process.env.OPENCODE_DB = ":memory:"
+  process.env.OPENCODE_DB = testOnboarding ? ":memory:" : path.join(root, "data", "opencode", "opencode.db")
+  process.env.OPENCODE_CONFIG_DIR = path.join(root, "config", "opencode")
+  delete process.env.OPENCODE_DATA_DIR
+  delete process.env.OPENCODE_STATE_DIR
+  delete process.env.OPENCODE_CACHE_DIR
+  delete process.env.OPENCHAMBER_DATA_DIR
+  delete process.env.OPENCHAMBER_INJECTED_ENV
+  delete process.env.OPENCHAMBER_MANAGED_PROCESS_REGISTRY
 
   process.env.XDG_DATA_HOME = path.join(root, "data")
   process.env.XDG_CONFIG_HOME = path.join(root, "config")
   process.env.XDG_CACHE_HOME = path.join(root, "cache")
   process.env.XDG_STATE_HOME = path.join(root, "state")
+  process.env.XDG_RUNTIME_DIR = path.join(root, "runtime")
+  process.env.XDG_CONFIG_DIRS = path.join(root, "config-dirs")
+  process.env.XDG_DATA_DIRS = path.join(root, "data-dirs")
 
   return root
 }

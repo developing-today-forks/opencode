@@ -1,41 +1,48 @@
 import { Database as SQLite } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
-import { open, readFile, stat, writeFile } from "node:fs/promises"
+import { open, readFile, stat } from "node:fs/promises"
 import path from "path"
 import { sql } from "drizzle-orm"
-import { Cause, Effect, Exit } from "effect"
-import fc from "fast-check"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { Database } from "@opencode/core/database/database"
+import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
+import { DatabasePreflight } from "@opencode/core/database/preflight"
 import { StorageFailure } from "@opencode/core/database/storage-failure"
+import { sqliteLayer } from "#sqlite"
 import { Global } from "@opencode/util/global"
 import { tmpdir } from "./fixture/tmpdir"
 
-// Guards against the 2026-12-14 incident: a second process wrote the live database while the server ran, the server
-// kept serving for two hours on "database disk image is malformed", and after its shutdown checkpoint the next start
-// found a blank file and bootstrapped a fresh schema over it. Each test's oracle is the file on disk: refusals must
-// leave it byte-identical, and a damaged database must keep its uncheckpointed WAL.
+// Guards runtime corruption handling and schema-bootstrap refusal:
+// - `requireSchema` refuses to bootstrap a fresh schema over a SQLite file that once held a schema
+//   (schema_version > 0 or page_count > 1) and now has no user tables;
+// - `DatabaseDamage.guard` fail-stops after the first SQLITE_IOERR / SQLITE_CORRUPT / SQLITE_NOTADB
+//   error so later statements and transactions are rejected before reaching SQLite;
+// - `retainWal` holds an extra shared-lock connection after damage so closing the database does not
+//   checkpoint a potentially poisoned WAL into the main file.
+// Pre-open header, orphan-group, provenance, and owner-protocol checks live in `database.ts` /
+// `owner.ts` and are covered by `database-no-clobber.test.ts` and `database-owner.test.ts`.
+// Each test's oracle is the bytes on disk and WAL size after close.
 
 // Fixtures written with bun:sqlite, SQLite result codes and WAL retention are stock-engine behavior; TursoDB refuses
 // those fixtures at open with its own error instead (#2492).
 const TURSO = process.env.OPENCODE_DB_ENGINE === "turso"
 
-const withDatabase = <A, E>(filename: string, body: Effect.Effect<A, E, Database.Service>) =>
+const withDatabase = <A, E>(
+  filename: string,
+  body: Effect.Effect<A, E, Database.Service>,
+  runtime?: { readonly token: string; readonly url?: () => string | undefined },
+) =>
   Effect.runPromiseExit(
     body.pipe(
-      Effect.provide(Database.layer({ path: filename })),
+      Effect.provide(Database.layer({ path: filename }, runtime)),
       Effect.scoped,
       Effect.provideService(Global.Service, Global.make({ data: path.dirname(filename) })),
     ),
   )
 
-const opened = Effect.void
-
 // The defect message a layer that refused to open died with.
 const refusal = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "opened"
-
-const snapshot = (filename: string) =>
-  Promise.all(["", "-wal", "-shm"].map((suffix) => readFile(filename + suffix).catch(() => null)))
 
 const walSize = (filename: string) =>
   stat(`${filename}-wal`).then(
@@ -43,59 +50,45 @@ const walSize = (filename: string) =>
     () => 0,
   )
 
-describe("Database startup refusal", () => {
-  test("refuses any non-empty file without a SQLite header and leaves it untouched", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-    const magic = Buffer.from("SQLite format 3\u0000", "latin1")
-    await fc.assert(
-      fc.asyncProperty(
-        fc
-          .uint8Array({ minLength: 1, maxLength: 4096 })
-          .filter((bytes) => !Buffer.from(bytes).subarray(0, 16).equals(magic)),
-        async (bytes) => {
-          await writeFile(filename, bytes)
-          expect(refusal(await withDatabase(filename, opened))).toContain("does not start with a SQLite header")
-          expect(new Uint8Array(await readFile(filename))).toEqual(bytes)
-        },
-      ),
-      { numRuns: 50 },
-    )
-  })
+describe("Database requireSchema guard", () => {
+  test.skipIf(TURSO)(
+    "refuses to bootstrap a fresh schema over a file that lost its tables (via layerFromClient and Database.layer)",
+    async () => {
+      await using tmp = await tmpdir()
+      const filename = path.join(tmp.path, "opencode.db")
+      // Already in WAL mode so opening it does not rewrite page 1 to switch journal modes.
+      const raw = new SQLite(filename)
+      raw.run("PRAGMA journal_mode = WAL")
+      raw.run("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, data TEXT)")
+      const insert = raw.prepare("INSERT INTO session_v2 VALUES (?, ?)")
+      for (const id of Array.from({ length: 200 }, (_, index) => index)) insert.run(String(id), "x".repeat(500))
+      raw.run("DROP TABLE session_v2")
+      raw.close()
+      const before = await readFile(filename)
 
-  test("refuses an empty file whose WAL still holds data", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-    await writeFile(filename, "")
-    await writeFile(`${filename}-wal`, "frames that only exist here")
-    const before = await snapshot(filename)
+      // 1. Direct layerFromClient path exercises DatabasePreflight.requireSchema directly.
+      const clientExit = await Effect.runPromiseExit(
+        Effect.void.pipe(
+          Effect.provide(Database.layerFromClient.pipe(Layer.provide(sqliteLayer({ filename })))),
+          Effect.scoped,
+          Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+        ),
+      )
+      expect(refusal(clientExit)).toContain("refusing to create a fresh schema")
+      expect(await readFile(filename)).toEqual(before)
 
-    expect(refusal(await withDatabase(filename, opened))).toContain("its write-ahead log")
-    expect(await snapshot(filename)).toEqual(before)
-  })
+      // 2. Database.layer refuses the same file read-only before opening RW and leaves it untouched.
+      const layerExit = await withDatabase(filename, Effect.void)
+      expect(Exit.isFailure(layerExit)).toBe(true)
+      expect(await readFile(filename)).toEqual(before)
 
-  test.skipIf(TURSO)("refuses to bootstrap a fresh schema over a file that lost its tables", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-    // Already in WAL mode, like a live database, so opening it doesn't rewrite the header to switch modes.
-    const raw = new SQLite(filename)
-    raw.run("PRAGMA journal_mode = WAL")
-    raw.run("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, data TEXT)")
-    const insert = raw.prepare("INSERT INTO session_v2 VALUES (?, ?)")
-    for (const id of Array.from({ length: 200 }, (_, index) => index)) insert.run(String(id), "x".repeat(500))
-    raw.run("DROP TABLE session_v2")
-    raw.close()
-    const before = await readFile(filename)
+      const after = new SQLite(filename, { readonly: true })
+      expect(after.query("SELECT count(*) AS count FROM sqlite_master").get()).toEqual({ count: 0 })
+      after.close()
+    },
+  )
 
-    expect(refusal(await withDatabase(filename, opened))).toContain("refusing to create a fresh schema")
-    // The connection only read the file: no schema was bootstrapped into it.
-    expect(await readFile(filename)).toEqual(before)
-    const after = new SQLite(filename, { readonly: true })
-    expect(after.query("SELECT count(*) AS count FROM sqlite_master").get()).toEqual({ count: 0 })
-    after.close()
-  })
-
-  test("still bootstraps a new file and one a previous start only switched to WAL", async () => {
+  test.skipIf(TURSO)("allows bootstrapping a brand-new file and a 1-page WAL-switched empty database", async () => {
     await using tmp = await tmpdir()
     const fresh = path.join(tmp.path, "fresh.db")
     const switched = path.join(tmp.path, "switched.db")
@@ -103,51 +96,23 @@ describe("Database startup refusal", () => {
     raw.run("PRAGMA journal_mode = WAL")
     raw.close()
 
+    // requireSchema allows a 1-page schema_version=0 WAL-switched database.
+    const checkSwitched = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const db = yield* EffectDrizzleSqlite.makeWithDefaults()
+        yield* DatabasePreflight.requireSchema(db, switched)
+      }).pipe(Effect.provide(sqliteLayer({ filename: switched })), Effect.scoped),
+    )
+    expect(refusal(checkSwitched)).toBe("opened")
+
+    // Database.layer bootstraps a brand-new file cleanly with runtime ownership enabled.
     const tables = Effect.gen(function* () {
       const { db } = yield* Database.Service
       return yield* db.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE name = 'migration'`)
     })
-    for (const filename of [fresh, switched]) {
-      const exit = await withDatabase(filename, tables)
-      expect(refusal(exit)).toBe("opened")
-      expect(Exit.isSuccess(exit) && exit.value).toEqual([{ name: "migration" }])
-    }
-  })
-})
-
-describe("Database ownership fence", () => {
-  const ownedBy = async (filename: string, owner: string) => {
-    await writeFile(`${filename}.owner.json`, owner)
-    return refusal(await withDatabase(filename, opened))
-  }
-
-  test("refuses while a token-less owner file from an older build names a live process", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-    // The exact shape found beside the incident database; the test runner's parent is a live process that isn't us.
-    const owner = JSON.stringify({ pid: process.ppid, url: "http://127.0.0.1:58805", continuity: "core" })
-
-    expect(await ownedBy(filename, owner)).toContain(`is owned by running PID ${process.ppid}`)
-    // Refused before SQLite created anything.
-    expect(await snapshot(filename)).toEqual([null, null, null])
-  })
-
-  test("refuses an owner on another host and an unreadable owner file", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-
-    expect(await ownedBy(filename, JSON.stringify({ pid: 1, host: "elsewhere.invalid" }))).toContain("on another host")
-    expect(await ownedBy(filename, "{")).toContain("unreadable owner file")
-  })
-
-  test("opens when the owner is this process or has exited", async () => {
-    await using tmp = await tmpdir()
-    const filename = path.join(tmp.path, "opencode.db")
-    const exited = Bun.spawn([process.execPath, "-e", ""])
-    await exited.exited
-
-    expect(await ownedBy(filename, JSON.stringify({ pid: process.pid }))).toBe("opened")
-    expect(await ownedBy(filename, JSON.stringify({ pid: exited.pid }))).toBe("opened")
+    const exit = await withDatabase(fresh, tables, { token: "tok-fresh" })
+    expect(refusal(exit)).toBe("opened")
+    expect(Exit.isSuccess(exit) && exit.value).toEqual([{ name: "migration" }])
   })
 })
 
@@ -162,12 +127,13 @@ describe.skipIf(TURSO)("Database fail-stop on damage", () => {
         yield* db.run(sql`CREATE TABLE _probe (value TEXT)`)
         yield* db.run(sql`INSERT INTO _probe VALUES ('intact')`)
       }),
+      { token: "tok-setup" },
     )
     expect(refusal(setup)).toBe("opened")
     // Control for the oracle below: a healthy close checkpoints, leaving no WAL frames behind.
     expect(await walSize(filename)).toBe(0)
 
-    // Overwrite the probe table's page, the way a stray writer would, leaving the schema on page 1 readable.
+    // Corrupt the probe table's root page on disk while leaving page 1 and OpenCode's schema intact.
     const raw = new SQLite(filename, { readonly: true })
     const root = raw.query<{ rootpage: number }, []>("SELECT rootpage FROM sqlite_master WHERE name = '_probe'").get()
     const size = raw.query<{ page_size: number }, []>("PRAGMA page_size").get()
@@ -194,6 +160,7 @@ describe.skipIf(TURSO)("Database fail-stop on damage", () => {
           transaction: StorageFailure.message(Cause.die(transaction)),
         }
       }),
+      { token: "tok-damage" },
     )
 
     expect(Exit.isSuccess(outcome) && outcome.value).toEqual({

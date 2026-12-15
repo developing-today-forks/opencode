@@ -6,6 +6,7 @@ import path from "path"
 import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Environment } from "./environment/index.js"
 import { UnavailableError } from "./filesystem/error.js"
 import { FileSystemSearch } from "./filesystem/search.js"
@@ -52,6 +53,15 @@ export class WriteTooLargeError extends Schema.TaggedError<WriteTooLargeError>()
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("FileSystem.NotFoundError", {
   path: RelativePath,
 }) {}
+
+export class ProtectedPathError extends Schema.TaggedError<ProtectedPathError>()("FileSystem.ProtectedPathError", {
+  path: Schema.String,
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `Refusing to modify protected path ${this.path}: ${this.reason}`
+  }
+}
 
 export class DirectoryNotFoundError extends Schema.TaggedError<DirectoryNotFoundError>()(
   "FileSystem.DirectoryNotFoundError",
@@ -132,8 +142,10 @@ export interface Interface {
   /** Fails with `NotFoundError` when the path is missing or is not a directory. */
   readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
   readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
-  /** Writes inside the location or advertised OpenCode temp root; rejects every other target. */
-  readonly write: (input: WriteInput) => Effect.Effect<Write, WriteTooLargeError | NotFoundError | UnavailableError>
+  /** Writes inside the location or advertised OpenCode temp root; rejects protected and out-of-root targets. */
+  readonly write: (
+    input: WriteInput,
+  ) => Effect.Effect<Write, WriteTooLargeError | NotFoundError | ProtectedPathError | UnavailableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem") {}
@@ -286,6 +298,28 @@ const baseLayer = Layer.effect(
         // an in-root lexical path whose existing symlink component redirects
         // the eventual write outside both allowed roots.
         if (!location.workspaceID && environment.local) {
+          const policy = ProtectedPaths.buildPolicy({
+            home: global.home,
+            data: global.data,
+            state: global.state,
+            config: global.config,
+            cache: global.cache,
+          })
+          const assertWritableLocal = (candidate: string) =>
+            Effect.try({
+              try: () => ProtectedPaths.assertWritable(candidate, policy),
+              catch: (error) =>
+                new ProtectedPathError({
+                  path: candidate,
+                  reason:
+                    error instanceof ProtectedPaths.ProtectedPathError
+                      ? error.reason
+                      : error instanceof Error
+                        ? error.message
+                        : String(error),
+                }),
+            })
+          yield* assertWritableLocal(target)
           const realTarget = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realTarget) && !FSUtil.contains(global.tmp, realTarget))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
@@ -302,6 +336,7 @@ const baseLayer = Layer.effect(
           const realAfterParents = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realAfterParents) && !FSUtil.contains(global.tmp, realAfterParents))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
+          yield* assertWritableLocal(target)
         }
         yield* environment.files.write(target, input.data).pipe(Effect.orDie)
         return Write.make({ path: AbsolutePath.make(target) })

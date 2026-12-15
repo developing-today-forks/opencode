@@ -1,7 +1,8 @@
 export * as DatabaseDamage from "./damage.js"
 
 import { resultCode } from "#sqlite"
-import { Effect } from "effect"
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
+import { Cause, Effect } from "effect"
 import { isSqlError, SqlError, UnknownError } from "effect/sql/SqlError"
 
 // SQLite primary result codes after which the file can no longer be trusted: SQLITE_IOERR, SQLITE_CORRUPT and
@@ -63,6 +64,19 @@ export function guard(filename: string, retainWal?: (filename: string) => void) 
             )
           : effect.pipe(Effect.tapError(observe)),
     )
+}
+
+/** True when a query or SQL failure was rejected by the fail-stop damage guard. */
+export function isDamagedFailure(error: unknown): boolean {
+  if (error instanceof DamagedError) return true
+  if (isSqlError(error)) return error.reason.cause instanceof DamagedError
+  if (error instanceof EffectDrizzleQueryError && Cause.isCause(error.cause)) {
+    return error.cause.reasons.some((reason) => {
+      if (Cause.isInterruptReason(reason)) return false
+      return isDamagedFailure(Cause.isFailReason(reason) ? reason.error : reason.defect)
+    })
+  }
+  return false
 }
 
 // Pinning the WAL is best effort: the damage is already recorded and every later statement is rejected either way.
