@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import {
   AIError,
   AuthenticationError,
@@ -118,6 +119,13 @@ import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
+import { Global } from "@opencode/util/global"
+
+// The runner reads the default plan path. A missing or inconsistent test preload
+// must fail before any scenario can overwrite the operator's plan store.
+const home = process.env.OPENCODE_TEST_HOME
+if (!home || Global.Path.data !== path.join(home, ".local", "share", "opencode"))
+  throw new Error("Session runner tests require an isolated test home and data directory")
 
 const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, namespaces: [] })}\n\n`
 type ToolBarrier = {
@@ -530,6 +538,7 @@ const layer = Layer.unwrap(
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
       available: () => Effect.succeed([]),
+      catalog: () => Effect.succeed([Model.Info.default(Provider.ID.make("fake"), Model.ID.make("fake-model"))]),
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
@@ -1116,6 +1125,69 @@ const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
 })
 
 describe("SessionRunnerLLM", () => {
+  // Oracle: a model named only by stale plan data cannot enter a model request as
+  // a routing directive, for either a top-level session or a child on a direct model.
+  scenario("offers only executable tier choices in normal and child session requests", function* (s) {
+    const stale = "test/render-wiring-choice-ses_e5dfbddee02ffezEw0nDHceoQ5"
+    const previous = ModelPlan.readStore()
+    const notes = ModelPlan.readNotes()
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        ModelPlan.writeStore(previous)
+        SessionRunnerRenderWiring.clearSession(sessionID)
+        SessionRunnerRenderWiring.clearSession(otherSessionID)
+      }),
+    )
+    yield* insertSession(otherSessionID, sessionID)
+    const tools = yield* Tool.Service
+    yield* transformTools(
+      tools,
+      {
+        openchamber_render: {
+          name: "openchamber_render",
+          description: "Render",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () => Effect.die("A stale tier must never be rendered"),
+        },
+      },
+      { codemode: false },
+    )
+    expect((yield* tools.snapshot()).definitions.map((tool) => tool.name)).toContain("openchamber_render")
+    for (const store of [
+      ModelPlan.setModel(ModelPlan.emptyStore(), stale, { tier: "frontier" }, "2026-11-22T16:41:11.425Z"),
+      ModelPlan.emptyStore(),
+    ]) {
+      ModelPlan.writeStore(store)
+      for (const id of [sessionID, otherSessionID]) {
+        SessionRunnerRenderWiring.clearSession(id)
+        yield* s.session.prompt({ sessionID: id, text: "Check the service", resume: false })
+        yield* s.llm.push(TestLLM.text("Service checked", id))
+        yield* s.session.resume(id)
+        const messages = JSON.stringify(yield* s.session.messages({ sessionID: id }))
+        expect(messages).not.toContain(stale)
+        expect(messages).not.toContain("Routing decision needed")
+        expect(SessionRunnerRenderWiring.chooserAsked(id)).toBe(false)
+      }
+      expect(ModelPlan.readStore()).toEqual(store)
+    }
+    expect(s.requests).toHaveLength(4)
+    expect(JSON.stringify(s.requests)).not.toContain(stale)
+    // Positive control: a real catalog model with a recorded tier still offers a chooser.
+    ModelPlan.writeStore(
+      ModelPlan.setModel(ModelPlan.emptyStore(), "fake/fake-model", { tier: "frontier" }, "2026-12-14T00:00:00Z"),
+    )
+    for (const id of [sessionID, otherSessionID]) {
+      yield* s.session.prompt({ sessionID: id, text: "Check with known tiers", resume: false })
+      yield* s.llm.push(TestLLM.text("Service checked", id))
+      yield* s.session.resume(id)
+      expect(JSON.stringify(yield* s.session.messages({ sessionID: id }))).toContain("Routing decision needed")
+      expect(SessionRunnerRenderWiring.chooserAsked(id)).toBe(true)
+    }
+    expect(s.requests).toHaveLength(6)
+    expect(ModelPlan.readNotes()).toEqual(notes)
+  })
+
   // Oracle: an unattended quota wall settles with the original failure, no card,
   // no follow-up model request and no retained interactive fallback latch.
   scenario("settles an unattended quota wall without an interactive fallback continuation", function* (s) {
