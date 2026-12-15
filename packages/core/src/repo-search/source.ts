@@ -339,6 +339,7 @@ export interface Interpose {
 export const openContained = async (root: string, relative: string, interpose?: Interpose) => {
   if (!eligiblePath(relative)) throw new Error("path is not eligible")
   const absolute = path.join(root, relative)
+  if (!contains(root, absolute)) throw new Error("path escapes the root")
   await requireCanonical(absolute)
   await interpose?.beforeOpen?.()
   // No-follow plus non-blocking: a final symlink fails, and a swapped-in FIFO cannot block the scan.
@@ -357,7 +358,13 @@ export const openContained = async (root: string, relative: string, interpose?: 
   }
 }
 
-// The root is canonical, so a path that canonicalizes to itself is contained and has no symlink component.
+/** Whether `candidate` is strictly inside `root` under the given platform's path rules. */
+export const contains = (root: string, candidate: string, rules: path.PlatformPath = path) => {
+  const relative = rules.relative(root, candidate)
+  return relative !== "" && relative !== ".." && !relative.startsWith(`..${rules.sep}`) && !rules.isAbsolute(relative)
+}
+
+// The root is canonical, so a contained path that canonicalizes to itself has no symlink component.
 const requireCanonical = async (absolute: string) => {
   if ((await fs.realpath(absolute)) !== absolute) throw new Error("path is not canonical inside the root")
 }

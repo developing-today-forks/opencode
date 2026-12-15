@@ -1,11 +1,11 @@
 export * as RepoSearchStore from "./store.js"
 
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, openSync } from "node:fs"
+import { closeSync, openSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { sqliteLayer } from "#sqlite"
-import { Array, Clock, Context, Effect, Layer, Semaphore, Stream } from "effect"
+import { Array, Clock, Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
 import { SqlClient } from "effect/sql/SqlClient"
 import type { SqlError } from "effect/sql/SqlError"
 import { RepoSearchChunk } from "./chunk.js"
@@ -18,11 +18,21 @@ export const BATCH_BYTES = 16 * 1024
 /** A root not searched for this long is removed on the next prune. */
 export const RETENTION_MS = 14 * 24 * 60 * 60 * 1000
 const PAGE = 256
-// The index is rebuildable: a different layout is dropped and rebuilt, never migrated.
-const SCHEMA_VERSION = 2
+/** SQLite `application_id` marking a file as this index ("OCRS"); no other file is ever written. */
+export const APPLICATION_ID = 0x4f435253
+/** SQLite `user_version` of this layout. Other versions fail to open rather than being migrated or cleared. */
+export const SCHEMA_VERSION = 1
 // Recorded when a reconcile starts, so an interrupted or killed scan never keeps an earlier "complete".
 const IN_PROGRESS = "reconcile did not finish"
-const TABLES = ["root", "document", "chunk", "chunk_fts", "file", "space", "vector", "vector_failure"]
+
+/**
+ * Why an index file cannot be used: `foreign` is not this index, `obsolete` and `newer` are this index at
+ * another layout version, and `unavailable` could not be opened or read as SQLite. The file is unchanged.
+ */
+export class OpenError extends Schema.TaggedError<OpenError>()("RepoSearchStore.OpenError", {
+  reason: Schema.Literals(["foreign", "obsolete", "newer", "unavailable"]),
+  message: Schema.String,
+}) {}
 
 export interface RootRef {
   readonly environment: string
@@ -132,21 +142,66 @@ export interface Interface {
   }) => Effect.Effect<PruneResult, SqlError>
 }
 
-/** Opens a private index outside the session database; the connection closes with the scope. */
+/**
+ * Opens a private index outside the session database; the connection closes with the scope. A new or empty
+ * file becomes the index. An existing file is read-only checked first, and opened for writing only when it
+ * carries this index's application id and schema version; anything else fails with OpenError, unchanged.
+ */
 export const open = Effect.fn("RepoSearchStore.open")(function* (filename: string) {
-  yield* Effect.promise(() => restrictToOwner(filename))
-  const sql = Context.get(yield* Layer.build(sqliteLayer({ filename })), SqlClient)
-  yield* sql`PRAGMA synchronous = NORMAL`
-  const [version] = yield* sql<{ user_version: number }>`PRAGMA user_version`
-  if (version?.user_version !== SCHEMA_VERSION)
-    yield* Effect.forEach(TABLES, (table) => sql.unsafe(`DROP TABLE IF EXISTS ${table}`), { discard: true })
-  yield* Effect.forEach(SCHEMA, (statement) => sql.unsafe(statement), { discard: true })
-  yield* sql.unsafe(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+  const size = yield* Effect.promise(() => createIfMissing(filename))
+  if (size > 0) yield* Effect.scoped(Effect.flatMap(connect(filename, true), (sql) => requireOwned(sql, filename)))
+  const sql = yield* connect(filename, false)
+  yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        // Checked again under the write lock: another opener may have initialized the file meanwhile.
+        const state = yield* requireOwned(sql, filename)
+        if (state === "empty") {
+          yield* Effect.forEach(SCHEMA, (statement) => sql.unsafe(statement), { discard: true })
+          yield* sql.unsafe(`PRAGMA application_id = ${APPLICATION_ID}`)
+          yield* sql.unsafe(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+        }
+      }),
+    )
+    .pipe(Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(filename, error))))
+  yield* sql`PRAGMA synchronous = NORMAL`.pipe(
+    Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(filename, error))),
+  )
   // Connection-local scratch for one search at a time; the client has a single connection.
-  yield* Effect.forEach(SCRATCH, (statement) => sql.unsafe(statement), { discard: true })
+  yield* Effect.forEach(SCRATCH, (statement) => sql.unsafe(statement), { discard: true }).pipe(
+    Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(filename, error))),
+  )
   yield* Effect.promise(() => restrictToOwner(filename))
   return make(sql)
 })
+
+const connect = (filename: string, readonly: boolean) =>
+  Layer.build(sqliteLayer({ filename, readonly })).pipe(
+    Effect.map((context) => Context.get(context, SqlClient)),
+    // The runtime adapter treats an unopenable file as a defect; here it is a labeled unavailable index.
+    Effect.catchDefect((cause) => Effect.fail(unavailable(filename, cause))),
+  )
+
+const unavailable = (filename: string, cause: unknown) =>
+  new OpenError({ reason: "unavailable", message: `cannot open repository index ${filename}: ${String(cause)}` })
+
+/** `empty` for a file with no schema and no marker, `owned` for this index at this version; otherwise OpenError. */
+const requireOwned = (sql: SqlClient, filename: string) =>
+  Effect.gen(function* () {
+    const [application] = yield* sql<{ application_id: number }>`PRAGMA application_id`
+    const [version] = yield* sql<{ user_version: number }>`PRAGMA user_version`
+    const [objects] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM sqlite_master`
+    const id = application?.application_id ?? 0
+    const layout = version?.user_version ?? 0
+    if (id === 0 && layout === 0 && (objects?.n ?? 0) === 0) return "empty" as const
+    if (id !== APPLICATION_ID)
+      return yield* new OpenError({ reason: "foreign", message: `${filename} is not a repository index` })
+    if (layout === SCHEMA_VERSION) return "owned" as const
+    return yield* new OpenError({
+      reason: layout > SCHEMA_VERSION ? "newer" : "obsolete",
+      message: `${filename} has repository index layout ${layout}; this build supports ${SCHEMA_VERSION}`,
+    })
+  }).pipe(Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(filename, error))))
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS root (
@@ -680,11 +735,21 @@ const invalidVectors = (vectors: ReadonlyArray<ReadonlyArray<number>>, count: nu
 /** Every word of the query as a quoted FTS5 term, so user text is never parsed as FTS syntax. */
 const ftsQuery = (query: string) => (query.match(/[\p{L}\p{N}]+/gu) ?? []).map((term) => `"${term}"`).join(" OR ")
 
-// The index holds source text: owner-only database and sidecars, created before SQLite opens them.
-async function restrictToOwner(filename: string) {
+// A missing index file is created owner-only before SQLite opens it; an existing file is not touched here.
+async function createIfMissing(filename: string) {
   await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 })
+  const existing = await fs.stat(filename).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (existing) return existing.size
+  closeSync(openSync(filename, "a", 0o600))
+  return 0
+}
+
+// The index holds source text: owner-only database and sidecars, once the file is known to be this index.
+async function restrictToOwner(filename: string) {
   if (process.platform === "win32") return
-  if (!existsSync(filename)) closeSync(openSync(filename, "a", 0o600))
   await fs.chmod(filename, 0o600)
   await Promise.all(
     [`${filename}-wal`, `${filename}-shm`].map((file) =>

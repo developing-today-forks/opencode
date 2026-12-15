@@ -614,6 +614,124 @@ describeLocal("repository index over a local fixture", () => {
   )
 })
 
+describe("index file ownership", () => {
+  // Oracle: the bytes and rows another program wrote; opening must fail closed and leave them untouched.
+  const preserved = (filename: string) =>
+    inspect(filename, (db) => ({
+      tables: (db.query("SELECT name FROM sqlite_master ORDER BY name").all() as Array<{ name: string }>).map(
+        (row) => row.name,
+      ),
+      rows: count(db, "SELECT count(*) AS n FROM keep"),
+      application: (db.query("PRAGMA application_id").get() as { application_id: number }).application_id,
+      version: (db.query("PRAGMA user_version").get() as { user_version: number }).user_version,
+    }))
+  const seed = (filename: string, pragmas: string) =>
+    Effect.promise(async () => {
+      const db = new Database(filename)
+      db.exec(`CREATE TABLE keep (token TEXT NOT NULL); INSERT INTO keep VALUES ('SYNTHETIC_KEEP_7781'); ${pragmas}`)
+      db.close()
+      await fs.chmod(filename, 0o644)
+    })
+  const mode = (filename: string) =>
+    Effect.promise(() => fs.stat(filename)).pipe(Effect.map((stat) => stat.mode & 0o777))
+  // Byte-identical file and no WAL sidecar: the refusal happened before any writable open.
+  const bytes = (filename: string) =>
+    Effect.promise(async () => ({
+      text: (await fs.readFile(filename)).toString("base64"),
+      wal: existsSync(`${filename}-wal`),
+    }))
+
+  it.live("refuses an unrelated database without changing it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const filename = path.join(dir, "foreign.sqlite")
+      yield* seed(filename, "PRAGMA user_version = 1")
+      const before = yield* bytes(filename)
+      const result = yield* RepoSearchStore.open(filename).pipe(Effect.scoped, Effect.flip)
+      expect(yield* bytes(filename)).toEqual(before)
+      expect(result).toMatchObject({ _tag: "RepoSearchStore.OpenError", reason: "foreign" })
+      expect(preserved(filename)).toEqual({ tables: ["keep"], rows: 1, application: 0, version: 1 })
+      if (process.platform !== "win32") expect(yield* mode(filename)).toBe(0o644)
+    }),
+  )
+
+  it.live("refuses a newer version of its own index without changing it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const filename = path.join(dir, "newer.sqlite")
+      const version = RepoSearchStore.SCHEMA_VERSION + 1
+      yield* seed(
+        filename,
+        `PRAGMA application_id = ${RepoSearchStore.APPLICATION_ID}; PRAGMA user_version = ${version}`,
+      )
+      const before = yield* bytes(filename)
+      const result = yield* RepoSearchStore.open(filename).pipe(Effect.scoped, Effect.flip)
+      expect(yield* bytes(filename)).toEqual(before)
+      expect(result).toMatchObject({ _tag: "RepoSearchStore.OpenError", reason: "newer" })
+      expect(preserved(filename)).toEqual({
+        tables: ["keep"],
+        rows: 1,
+        application: RepoSearchStore.APPLICATION_ID,
+        version,
+      })
+      if (process.platform !== "win32") expect(yield* mode(filename)).toBe(0o644)
+    }),
+  )
+
+  it.live("refuses a file that is not SQLite without changing it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const filename = path.join(dir, "notes.sqlite")
+      yield* write(dir, { "notes.sqlite": "SYNTHETIC_KEEP_7781 is not a database\n" })
+      const result = yield* RepoSearchStore.open(filename).pipe(Effect.scoped, Effect.flip)
+      expect(result).toMatchObject({ _tag: "RepoSearchStore.OpenError", reason: "unavailable" })
+      expect(yield* Effect.promise(() => fs.readFile(filename, "utf8"))).toBe("SYNTHETIC_KEEP_7781 is not a database\n")
+    }),
+  )
+
+  it.live("marks a new or empty file as its own index and reopens it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const filename = path.join(dir, "empty.sqlite")
+      yield* write(dir, { "empty.sqlite": "" })
+      yield* Effect.scoped(RepoSearchStore.open(filename))
+      const header = inspect(filename, (db) => ({
+        application: (db.query("PRAGMA application_id").get() as { application_id: number }).application_id,
+        version: (db.query("PRAGMA user_version").get() as { user_version: number }).user_version,
+      }))
+      expect(header).toEqual({ application: RepoSearchStore.APPLICATION_ID, version: RepoSearchStore.SCHEMA_VERSION })
+      const files = memory("/virtual/repo", { "one.md": "one marker\n" })
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const store = yield* RepoSearchStore.open(filename)
+          yield* store.reconcile(files.source)
+        }),
+      )
+      const reopened = yield* Effect.scoped(
+        RepoSearchStore.open(filename).pipe(Effect.flatMap((store) => store.status(ref(files.source)))),
+      )
+      expect(reopened).toMatchObject({ scan: "complete", files: 1 })
+      const fresh = path.join(dir, "nested", "fresh.sqlite")
+      yield* Effect.scoped(RepoSearchStore.open(fresh))
+      if (process.platform !== "win32") expect(yield* mode(fresh)).toBe(0o600)
+    }),
+  )
+
+  it.live("source containment rejects paths outside the root under Windows rules too", () =>
+    Effect.sync(() => {
+      // Oracle: path.win32 and path.posix semantics, independent of the host platform.
+      expect(RepoSearchSource.contains("C:\\repo", "C:\\repo\\src\\a.ts", path.win32)).toBe(true)
+      expect(RepoSearchSource.contains("C:\\repo", "C:\\repo\\..\\outside\\a.ts", path.win32)).toBe(false)
+      expect(RepoSearchSource.contains("C:\\repo", "C:\\repo-sibling\\a.ts", path.win32)).toBe(false)
+      expect(RepoSearchSource.contains("C:\\repo", "D:\\repo\\a.ts", path.win32)).toBe(false)
+      expect(RepoSearchSource.contains("C:\\repo", "C:\\repo", path.win32)).toBe(false)
+      expect(RepoSearchSource.contains("/repo", "/repo/src/a.ts", path.posix)).toBe(true)
+      expect(RepoSearchSource.contains("/repo", "/repo-sibling/a.ts", path.posix)).toBe(false)
+      expect(RepoSearchSource.contains("/repo", "/repo/..\\x", path.posix)).toBe(true)
+    }),
+  )
+})
+
 describe("repository index over an injected source", () => {
   it.live("a completion for a file removed mid-batch does not resurrect it", () =>
     Effect.gen(function* () {
