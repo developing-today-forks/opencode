@@ -51,6 +51,7 @@ export const Output = Schema.Struct({
     watch: Schema.Literals(["watching", "unavailable", "lost"]),
     scan: Schema.Literals(["never", "complete", "partial"]),
     scanError: Schema.optionalKey(Schema.String),
+    reconcileError: Schema.optionalKey(Schema.String),
     files: Count,
     chunks: Count,
     unreadable: Count,
@@ -77,7 +78,7 @@ const DESCRIPTION = [
   "Search a local directory's docs and code by meaning and keywords, ranked 75% BM25 and 25% local Snowflake Arctic embeddings.",
   "Use it to find where something is implemented, configured or documented when you do not know exact names; use grep for exact text and glob for file names.",
   "`path` chooses the directory to search, which is indexed as its own root; it is not a filter on a larger root's results.",
-  "Returns ranked file and line snippets, the ranking method used, and index coverage: current, warming (still indexing; results cover files indexed so far), partial (the scan could not read everything) or stale (no live file watch).",
+  "Returns ranked file and line snippets, the ranking method used, and index coverage: current, warming (still indexing; results cover files indexed so far), partial (the scan could not read everything) or stale (no live file watch or the last reconciliation failed).",
   "Snippets are excerpts; confirm exact claims with read or grep.",
 ].join(" ")
 
@@ -150,7 +151,7 @@ export const Plugin = {
               // A snapshot captured before the flag was turned off still refuses.
               if (!enabled()) return yield* disabled()
               const display = input.path ?? "."
-              const target = yield* access.resolve({ path: display })
+              const target = yield* access.resolve({ path: display, kind: "directory" })
               if (target.machine || !target.environment.local || !target.environment.available)
                 return yield* new ToolFailure({
                   message: `repo_search only indexes directories on this computer; ${display} is on ${target.environment.id}`,
@@ -167,7 +168,8 @@ export const Plugin = {
               const type = yield* ToolSearch.pathType(target.environment.files, target.absolute, display)
               if (type !== "directory")
                 return yield* new ToolFailure({ message: `repo_search path must be a directory: ${display}` })
-              const result = yield* (yield* claim).search({
+              const active = yield* claim
+              const result = yield* active.search({
                 root: target.absolute,
                 query: input.query.trim(),
                 limit: input.limit ?? RepoSearch.DEFAULT_LIMIT,
@@ -199,13 +201,19 @@ export const Plugin = {
 const render = (result: RepoSearch.Result, locate: (path: string) => ToolSearch.ResultPath, maxBytes: number) => {
   const scanError = clip(result.coverage.status.scanError)
   const status = scanError === undefined ? result.coverage.status : { ...result.coverage.status, scanError }
+  const reconcileError = clip(result.coverage.reconcileError)
   const reason = clip(result.reason)
   const paused = clip(result.coverage.paused)
   const embeddings = status.embeddings
   const detailed = {
     ...result,
     ...(reason ? { reason } : {}),
-    coverage: { ...result.coverage, status, ...(paused ? { paused } : {}) },
+    coverage: {
+      ...result.coverage,
+      status,
+      ...(reconcileError ? { reconcileError } : {}),
+      ...(paused ? { paused } : {}),
+    },
   }
   const footer = "Snippets are excerpts; confirm exact claims with read or grep."
   const header = clipBytes(
@@ -250,6 +258,7 @@ const render = (result: RepoSearch.Result, locate: (path: string) => ToolSearch.
       watch: result.coverage.watch,
       scan: status.scan,
       ...(status.scanError ? { scanError: status.scanError } : {}),
+      ...(reconcileError ? { reconcileError } : {}),
       files: status.files,
       chunks: status.chunks,
       unreadable: status.unreadable,
@@ -278,7 +287,12 @@ const notes = (result: RepoSearch.Result) => {
           `The last scan was partial (${status.scanError ?? "unknown error"}); some files may be missing or out of date.`,
         ]
       : []),
-    ...(result.coverage.state === "stale"
+    ...(result.coverage.reconcileError
+      ? [
+          `The last reconciliation failed (${result.coverage.reconcileError}); changes made since the last scan may be missing.`,
+        ]
+      : []),
+    ...(result.coverage.state === "stale" && result.coverage.watch !== "watching"
       ? ["No live file watch: changes made since the last scan may be missing."]
       : []),
     ...(status.unreadable > 0 ? [`${status.unreadable} files could not be read and keep their previous content.`] : []),

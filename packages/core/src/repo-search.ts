@@ -44,11 +44,14 @@ export class SearchError extends Schema.TaggedError<SearchError>()("RepoSearch.S
 export interface Coverage {
   /**
    * `current`: a complete scan under a live watch. `warming`: the scan or reconciliation is still running.
-   * `partial`: the last scan could not traverse everything. `stale`: no live watch, so freshness is unknown.
+   * `partial`: the last scan could not traverse everything. `stale`: freshness is unknown (no live watch or the
+   * last reconciliation failed).
    */
   readonly state: "current" | "warming" | "partial" | "stale"
   readonly watch: "watching" | "unavailable" | "lost"
   readonly status: RepoSearchStore.Status
+  /** Why the last reconciliation failed, when results may not reflect current files. */
+  readonly reconcileError?: string
   /** Why background embedding is not running, when it stopped with work left. */
   readonly paused?: string
   /** Set when a large root's recent complete scan answered without another pass: how old that scan is. */
@@ -115,6 +118,11 @@ export const signalsNode = makeGlobalNode({
   deps: [SessionExecution.node, Bus.node, AppProcess.node, FSUtil.node],
 })
 
+interface Paused {
+  readonly kind: "idle" | "model" | "other"
+  readonly message: string
+}
+
 interface Root {
   readonly ref: RepoSearchStore.RootRef
   readonly source: RepoSearchSource.Source
@@ -127,7 +135,8 @@ interface Root {
   next: Deferred.Deferred<void> | undefined
   /** Resolved when the running reconciliation finishes. */
   current: Deferred.Deferred<void> | undefined
-  paused: string | undefined
+  reconcileError: string | undefined
+  paused: Paused | undefined
   /** The last pure stat pass was slower than SLOW_SCAN_MS. */
   slow: boolean
   /** When the last complete reconciliation finished. */
@@ -188,9 +197,15 @@ export const layerWith = (options: Options = {}) =>
               root.scannedAt = result.status.scan === "complete" ? finished : undefined
               // Prune after reconciling, so replaced documents leave the shared lexical statistics before queries.
               yield* store.prune({ state: rootState })
+              root.reconcileError = undefined
             }),
           ).pipe(
-            Effect.tapError(() => Effect.sync(() => (root.dirty = true))),
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                root.dirty = true
+                root.reconcileError = error.message
+              }),
+            ),
             Effect.ensuring(
               Effect.sync(() => {
                 root.current = undefined
@@ -207,14 +222,17 @@ export const layerWith = (options: Options = {}) =>
           let refingerprinted = false
           for (;;) {
             if (root.dirty) {
-              if (root.next === undefined && !(yield* requested(root))) return void (root.paused = IDLE)
-              yield* reconcile(root)
+              if (root.next === undefined && !(yield* requested(root)))
+                return void (root.paused = { kind: "idle", message: IDLE })
+              const reconciled = yield* Effect.result(reconcile(root))
+              // Reconciliation failure is tracked on `root.reconcileError`, never mislabeled as an embedding pause.
+              if (reconciled._tag === "Failure") return
               continue
             }
-            if (!(yield* requested(root))) return void (root.paused = IDLE)
+            if (!(yield* requested(root))) return void (root.paused = { kind: "idle", message: IDLE })
             // The model is resolved again for every batch, so a replaced snapshot never keeps a superseded space.
             const resolved = yield* embedding.resolve
-            if ("unavailable" in resolved) return void (root.paused = resolved.unavailable)
+            if ("unavailable" in resolved) return void (root.paused = { kind: "model", message: resolved.unavailable })
             const result = yield* withStore((store) =>
               store.embed({
                 root: root.ref,
@@ -223,7 +241,10 @@ export const layerWith = (options: Options = {}) =>
                 pause: Effect.gen(function* () {
                   if (root.dirty) return RECONCILE_REQUESTED
                   if (!(yield* requested(root))) return IDLE
-                  return yield* signals.memory
+                  const reason = yield* signals.memory
+                  // Admission passed and a batch is about to run: clear any stale pause reason immediately.
+                  if (reason === undefined) root.paused = undefined
+                  return reason
                 }),
               }),
             )
@@ -233,10 +254,12 @@ export const layerWith = (options: Options = {}) =>
               refingerprinted = true
               continue
             }
-            if (result.paused !== undefined || result.batches === 0) return void (root.paused = result.paused)
+            if (result.paused !== undefined)
+              return void (root.paused = { kind: result.paused === IDLE ? "idle" : "other", message: result.paused })
+            if (result.batches === 0) return void (root.paused = undefined)
           }
         }).pipe(
-          Effect.catch((error) => Effect.sync(() => void (root.paused = error.message))),
+          Effect.catch((error) => Effect.sync(() => void (root.paused = { kind: "other", message: error.message }))),
           Effect.withSpan("RepoSearch.cycle"),
         )
 
@@ -273,6 +296,7 @@ export const layerWith = (options: Options = {}) =>
               dirty: true,
               next: undefined,
               current: undefined,
+              reconcileError: undefined,
               paused: undefined,
               slow: false,
               scannedAt: undefined,
@@ -358,11 +382,12 @@ export const layerWith = (options: Options = {}) =>
           // other inputs no watch reports. A large root may answer from a complete scan under 30 seconds old instead,
           // unless a watch event invalidated it; the result says so.
           const now = yield* Clock.currentTimeMillis
-          const reused =
+          const age =
             !root.dirty && root.watch === "watching" && root.slow && root.scannedAt !== undefined
               ? now - root.scannedAt
               : undefined
-          if (reused === undefined || reused > SCAN_REUSE_MS) root.dirty = true
+          const reused = age !== undefined && age >= 0 && age <= SCAN_REUSE_MS ? age : undefined
+          if (reused === undefined) root.dirty = true
           const query = withStore((store) =>
             Effect.gen(function* () {
               const resolved = yield* embedding.resolve
@@ -385,6 +410,8 @@ export const layerWith = (options: Options = {}) =>
           }
           const resolved = answer.resolved
           const result = answer.result
+          // A previously missing model just resolved; clear only that stale pause, keeping valid memory/batch pauses.
+          if ("embedder" in resolved && root.paused?.kind === "model") root.paused = undefined
           // The worker embeds after the reconciliation this search requested; otherwise resume pending embedding now.
           if (!reconciling) wake(root)
           const state: Coverage["state"] =
@@ -392,7 +419,7 @@ export const layerWith = (options: Options = {}) =>
               ? "warming"
               : result.status.scan === "partial"
                 ? "partial"
-                : root.watch !== "watching"
+                : root.reconcileError !== undefined || root.watch !== "watching"
                   ? "stale"
                   : "current"
           const reason = "unavailable" in resolved ? resolved.unavailable : result.reason
@@ -405,10 +432,9 @@ export const layerWith = (options: Options = {}) =>
               state,
               watch: root.watch,
               status: result.status,
-              ...(root.paused && root.paused !== IDLE ? { paused: root.paused } : {}),
-              ...(reused !== undefined && reused <= SCAN_REUSE_MS && !warming && !missing
-                ? { reused: { ageMs: reused } }
-                : {}),
+              ...(root.reconcileError ? { reconcileError: root.reconcileError } : {}),
+              ...(root.paused && root.paused.kind !== "idle" ? { paused: root.paused.message } : {}),
+              ...(reused !== undefined && !warming && !missing ? { reused: { ageMs: reused } } : {}),
             },
           } satisfies Result
         })

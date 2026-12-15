@@ -235,4 +235,29 @@ describe("RepoSearchEmbedding", () => {
       })
     }),
   )
+
+  it.live("reports native embeddings unavailable in the Node bundle without hashing the snapshot", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const previous = process.env.OPENCODE_NODE_BUNDLE
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          process.env.OPENCODE_NODE_BUNDLE = "1"
+        }),
+        () =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_NODE_BUNDLE
+            else process.env.OPENCODE_NODE_BUNDLE = previous
+          }),
+      )
+      const { calls, service } = yield* adapter(modelAt(directory))
+      const resolved = yield* service.resolve
+      expect(resolved).toEqual({
+        unavailable:
+          "native-onnx embeddings are unsupported in the Node bundle; use the Bun build for native embeddings",
+      })
+      expect(calls).toEqual([])
+    }),
+  )
 })

@@ -18,6 +18,7 @@ import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { RepoSearch } from "@opencode/core/repo-search"
 import { RepoSearchEmbedding } from "@opencode/core/repo-search-embedding"
+import { RepoSearchIndex } from "@opencode/core/repo-search-index"
 import { RepoSearchStore } from "@opencode/core/repo-search/store"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -174,6 +175,7 @@ const withTools = <A, E, R>(
     readonly assertions?: Permission.AssertInput[]
     readonly permission?: Partial<Permission.Interface>
     readonly environment?: Environment.Interface
+    readonly replacements?: LayerNode.Replacements
   },
   body: (handles: Handles) => Effect.Effect<A, E, R>,
 ) =>
@@ -215,6 +217,7 @@ const withTools = <A, E, R>(
           RepoSearchEmbedding.node.replace(Layer.succeed(RepoSearchEmbedding.Service, input.fakes.embedding)),
           RepoSearch.signalsNode.replace(Layer.succeed(RepoSearch.Signals, input.fakes.signals)),
           Watcher.node.replace(Layer.succeed(Watcher.Service, input.fakes.watcher)),
+          ...(input.replacements ?? []),
         ]),
       ),
     )
@@ -623,6 +626,171 @@ describeSearch("repo_search tool", () => {
         }),
       )
       expect(harness.watchList).toEqual([])
+    }),
+  )
+
+  it.live(
+    "scopes external_directory approval to the requested path, not its parent, for invalid external targets",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-project-")
+        const outside = yield* temp("repo-search-outside-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(outside, { ...FILES, "note.md": "standalone file outside the project\n" })
+        const harness = yield* fakes
+        harness.state.active.clear()
+        const assertions: Permission.AssertInput[] = []
+        const missingPath = path.join(outside, "missing")
+        const filePath = path.join(outside, "note.md")
+        const globFor = (dir: string) => path.join(dir, "*").replaceAll("\\", "/")
+
+        yield* withTools({ directory: project, global, fakes: harness, assertions }, ({ registry }) =>
+          Effect.gen(function* () {
+            const missing = yield* executeTool(registry, call({ query: "invoices", path: missingPath }, "call-missing"))
+            expect(missing.status).toBe("error")
+            expect(missing.error?.message).toContain("Search path does not exist")
+
+            const file = yield* executeTool(registry, call({ query: "standalone", path: filePath }, "call-file"))
+            expect(file.status).toBe("error")
+            expect(file.error?.message).toContain("repo_search path must be a directory")
+            expect(harness.watchList).toEqual([])
+            expect(existsSync(indexFile(global))).toBe(false)
+
+            // Oracle: each external check must name its own target boundary, never widen to the parent directory.
+            expect(assertions.map((entry) => [entry.action, entry.resources])).toEqual([
+              ["external_directory", [globFor(missingPath)]],
+              ["repo_search", ["invoices"]],
+              ["external_directory", [globFor(filePath)]],
+              ["repo_search", ["standalone"]],
+            ])
+
+            const valid = yield* executeTool(registry, call({ query: "invoices", path: outside }, "call-valid"))
+            expect(valid.status).toBe("completed")
+            expect(valid.output.results[0]?.path).toBe(path.relative(project, path.join(outside, "docs/billing.md")))
+            expect(assertions.slice(4).map((entry) => [entry.action, entry.resources])).toEqual([
+              ["external_directory", [globFor(outside)]],
+              ["repo_search", ["invoices"]],
+            ])
+          }),
+        )
+      }),
+  )
+
+  it.live("refuses an external_directory denial before repo_search permission or any index work", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-project-")
+      const outside = yield* temp("repo-search-outside-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(outside, FILES)
+      const harness = yield* fakes
+      const assertions: Permission.AssertInput[] = []
+      yield* withTools(
+        {
+          directory: project,
+          global,
+          fakes: harness,
+          permission: {
+            assert: (assertion) =>
+              Effect.sync(() => {
+                assertions.push(assertion)
+              }).pipe(
+                Effect.andThen(
+                  assertion.action === "external_directory"
+                    ? Effect.fail(
+                        new Permission.BlockedError({
+                          rules: [],
+                          permission: "external_directory",
+                          resources: assertion.resources,
+                          reason: "external directory search denied",
+                        }),
+                      )
+                    : Effect.void,
+                ),
+              ),
+          },
+        },
+        ({ registry }) =>
+          Effect.gen(function* () {
+            const refused = yield* executeTool(registry, call({ query: "invoices", path: outside }))
+            expect(refused.status).toBe("error")
+            expect(refused.error?.message).toContain("external directory search denied")
+          }),
+      )
+      expect(assertions.map((entry) => entry.action)).toEqual(["external_directory"])
+      expect(harness.watchList).toEqual([])
+      expect(existsSync(indexFile(global))).toBe(false)
+    }),
+  )
+
+  it.live("renders a failed reconciliation as stale with its reason instead of current or paused, then recovers", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-project-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const harness = yield* fakes
+      harness.state.active.clear()
+      const fault = { armReconcile: false, failNextBorrow: false }
+      const faultyIndex = RepoSearchIndex.node.replace(
+        RepoSearchIndex.node.mapLayer((base) =>
+          Layer.effect(
+            RepoSearchIndex.Service,
+            Effect.map(RepoSearchIndex.Service, (service) =>
+              RepoSearchIndex.Service.of({
+                filename: service.filename,
+                store: Effect.gen(function* () {
+                  if (fault.failNextBorrow) {
+                    fault.failNextBorrow = false
+                    return yield* new RepoSearchIndex.UnavailableError({
+                      reason: "busy",
+                      message: "another process locked the index",
+                    })
+                  }
+                  const store = yield* service.store
+                  return {
+                    ...store,
+                    touch: (root) =>
+                      store.touch(root).pipe(
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            if (!fault.armReconcile) return
+                            fault.armReconcile = false
+                            fault.failNextBorrow = true
+                          }),
+                        ),
+                      ),
+                  }
+                }),
+              }),
+            ),
+          ).pipe(Layer.provide(base)),
+        ),
+      )
+
+      yield* withTools({ directory: project, global, fakes: harness, replacements: [faultyIndex] }, ({ registry }) =>
+        Effect.gen(function* () {
+          const initial = yield* executeTool(registry, call({ query: "invoices" }, "call-1"))
+          expect(initial.status).toBe("completed")
+          expect(initial.output.coverage.state).toBe("current")
+
+          yield* write(project, { "docs/refunds.md": "# Refunds\n\nRefunds are processed within five days.\n" })
+          fault.armReconcile = true
+          const failed = yield* executeTool(registry, call({ query: "invoices" }, "call-2"))
+          expect(failed.status).toBe("completed")
+          expect(failed.output.coverage.state).toBe("stale")
+          expect(failed.output.coverage.watch).toBe("watching")
+          expect(failed.output.coverage.reconcileError).toBe("another process locked the index")
+          expect(failed.output.coverage.paused).toBeUndefined()
+          expect(text(failed)).toContain("The last reconciliation failed (another process locked the index)")
+          expect(text(failed)).not.toContain("No live file watch")
+          expect(text(failed)).not.toContain("Background embedding paused")
+
+          const recovered = yield* executeTool(registry, call({ query: "refunds" }, "call-3"))
+          expect(recovered.status).toBe("completed")
+          expect(recovered.output.coverage.state).toBe("current")
+          expect(recovered.output.coverage.reconcileError).toBeUndefined()
+          expect(recovered.output.results[0]?.path).toBe("docs/refunds.md")
+        }),
+      )
     }),
   )
 })

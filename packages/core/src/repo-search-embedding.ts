@@ -54,6 +54,11 @@ export const layer = (model: Embeddings.EmbeddingModel | undefined = Embeddings.
       const preparing = Semaphore.makeUnsafe(1)
 
       const resolve = Effect.gen(function* () {
+        if (process.env.OPENCODE_NODE_BUNDLE === "1")
+          return {
+            unavailable:
+              "native-onnx embeddings are unsupported in the Node bundle; use the Bun build for native embeddings",
+          } satisfies Resolved
         if (!model) return { unavailable: "no local embedding model is registered" } satisfies Resolved
         const configured = yield* Effect.try({
           try: () => resolveSnapshotDir(model.backend),

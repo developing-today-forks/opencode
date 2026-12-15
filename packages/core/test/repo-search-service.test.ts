@@ -61,6 +61,7 @@ const fakes = (global: string, home?: string) =>
       memory: undefined as string | undefined,
       watch: "ready" as "ready" | "unavailable",
       space: "test-space/service-v1",
+      unavailable: undefined as string | undefined,
       /** When set, document batches signal `entered` and wait on `gate` before returning vectors. */
       gate: undefined as
         | { readonly entered: Deferred.Deferred<void>; readonly gate: Deferred.Deferred<void> }
@@ -85,7 +86,11 @@ const fakes = (global: string, home?: string) =>
       RepoSearchEmbedding.node.replace(
         Layer.succeed(
           RepoSearchEmbedding.Service,
-          RepoSearchEmbedding.Service.of({ resolve: Effect.sync(() => ({ embedder: embedder() })) }),
+          RepoSearchEmbedding.Service.of({
+            resolve: Effect.sync(() =>
+              state.unavailable ? { unavailable: state.unavailable } : { embedder: embedder() },
+            ),
+          }),
         ),
       ),
       RepoSearch.signalsNode.replace(
@@ -188,15 +193,16 @@ const withService = <A, E, R>(
   fake: Fakes,
   body: (service: RepoSearch.Interface) => Effect.Effect<A, E, R>,
   options?: RepoSearch.Options,
+  extra: LayerNode.Replacements = [],
 ) =>
   Effect.gen(function* () {
     return yield* body(yield* RepoSearch.Service)
   }).pipe(
     Effect.provide(
-      AppNodeBuilder.build(
-        LayerNode.group([options ? RepoSearch.configured(options) : RepoSearch.node]),
-        fake.replacements,
-      ),
+      AppNodeBuilder.build(LayerNode.group([options ? RepoSearch.configured(options) : RepoSearch.node]), [
+        ...fake.replacements,
+        ...extra,
+      ]),
     ),
   )
 
@@ -852,6 +858,219 @@ describeLocal("RepoSearch service", () => {
           expect(yield* Queue.size(fake.watches)).toBe(0)
           expect(existsSync(indexFile(global))).toBe(false)
         }),
+      )
+    }),
+  )
+
+  it.effect(
+    "marks a complete watched root stale on reconcile failure without mislabeling embedding as paused, then recovers",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, FILES)
+        const fake = yield* fakes(global)
+        fake.state.active.clear()
+        const fault = { armReconcile: false, failNextBorrow: false }
+        const faultyIndex = RepoSearchIndex.node.replace(
+          RepoSearchIndex.node.mapLayer((base) =>
+            Layer.effect(
+              RepoSearchIndex.Service,
+              Effect.map(RepoSearchIndex.Service, (service) =>
+                RepoSearchIndex.Service.of({
+                  filename: service.filename,
+                  store: Effect.gen(function* () {
+                    if (fault.failNextBorrow) {
+                      fault.failNextBorrow = false
+                      return yield* new RepoSearchIndex.UnavailableError({
+                        reason: "busy",
+                        message: "index lease temporarily busy",
+                      })
+                    }
+                    const store = yield* service.store
+                    return {
+                      ...store,
+                      touch: (root) =>
+                        store.touch(root).pipe(
+                          Effect.tap(() =>
+                            Effect.sync(() => {
+                              if (!fault.armReconcile) return
+                              fault.armReconcile = false
+                              fault.failNextBorrow = true
+                            }),
+                          ),
+                        ),
+                    }
+                  }),
+                }),
+              ),
+            ).pipe(Layer.provide(base)),
+          ),
+        )
+
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              const initial = yield* search(held.claim, project, "invoices")
+              expect(initial.coverage.state).toBe("current")
+
+              yield* write(project, { "docs/refunds.md": "# Refunds\n\nRefunds are processed within five days.\n" })
+              fault.armReconcile = true
+              const failed = yield* search(held.claim, project, "invoices")
+              expect(failed.coverage.state).toBe("stale")
+              expect(failed.coverage.watch).toBe("watching")
+              expect(failed.coverage.paused).toBeUndefined()
+              expect(failed.coverage.reconcileError).toBe("index lease temporarily busy")
+
+              const recovered = yield* search(held.claim, project, "refunds")
+              expect(recovered.coverage.state).toBe("current")
+              expect(recovered.coverage.reconcileError).toBeUndefined()
+              expect(recovered.hits[0]?.path).toBe("docs/refunds.md")
+              yield* Scope.close(held.scope, Exit.void)
+            }),
+          undefined,
+          [faultyIndex],
+        )
+      }),
+  )
+
+  it.effect("forces a fresh pass instead of emitting a negative reused age when the clock steps backwards", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      fake.state.active.clear()
+      const passes = { count: 0, slow: false }
+      const before = Effect.suspend(() => {
+        passes.count++
+        return passes.slow ? TestClock.adjust("200 millis") : Effect.void
+      })
+      yield* TestClock.setTime(100_000)
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            yield* search(held.claim, project, "invoices")
+            passes.slow = true
+            // Measure as a large root at t = 100_200.
+            yield* search(held.claim, project, "invoices")
+            expect(passes.count).toBe(2)
+
+            yield* TestClock.adjust("5 seconds")
+            const reused = yield* search(held.claim, project, "invoices")
+            expect([passes.count, reused.coverage.reused]).toEqual([2, { ageMs: 5_000 }])
+
+            // Clock steps backwards before scannedAt: must re-reconcile and never report a negative age.
+            yield* TestClock.setTime(50_000)
+            const afterStepBack = yield* search(held.claim, project, "invoices")
+            expect([passes.count, afterStepBack.coverage.reused, afterStepBack.coverage.state]).toEqual([
+              3,
+              undefined,
+              "current",
+            ])
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        hooked(before),
+      )
+    }),
+  )
+
+  it.effect(
+    "clears a prior memory pause once a resumed batch is in flight, while keeping a genuinely active pause",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, FILES)
+        const fake = yield* fakes(global)
+        const passes = { slow: false }
+        const before = Effect.suspend(() => (passes.slow ? TestClock.adjust("200 millis") : Effect.void))
+        const lowMemory = "memory floor: 12.0% available; requires at least 30% and 2 GiB"
+        fake.state.memory = lowMemory
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              // Initial scan + slow measurement so later searches can inspect live state without blocking on reconcile.
+              yield* search(held.claim, project, "invoices")
+              yield* take(fake.memoryCalls, 1)
+              passes.slow = true
+              const stillPaused = yield* search(held.claim, project, "invoices")
+              yield* take(fake.memoryCalls, 1)
+              expect(stillPaused.coverage.paused).toBe(lowMemory)
+
+              // Memory recovers and the resumed batch stalls in flight: stale pause must already be cleared.
+              const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
+              fake.state.memory = undefined
+              fake.state.gate = gate
+              yield* Queue.offer(fake.started, SESSION)
+              yield* Deferred.await(gate.entered)
+
+              const inFlight = yield* search(held.claim, project, "invoices")
+              expect(inFlight.coverage.paused).toBeUndefined()
+
+              fake.state.gate = undefined
+              yield* Deferred.succeed(gate.gate, undefined)
+              yield* take(fake.memoryCalls, 2)
+              expect(documents(fake)).toHaveLength(3)
+              yield* Scope.close(held.scope, Exit.void)
+            }),
+          hooked(before),
+        )
+      }),
+  )
+
+  it.effect("clears a missing-model pause once the model returns without erasing a valid low-memory pause", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      const passes = { slow: false }
+      const before = Effect.suspend(() => (passes.slow ? TestClock.adjust("200 millis") : Effect.void))
+      const missingModel = "local embedding model snapshot /models/arctic is missing tokenizer.json"
+      const lowMemory = "memory floor: 15.0% available; requires at least 30% and 2 GiB"
+      fake.state.unavailable = missingModel
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            yield* search(held.claim, project, "invoices")
+            passes.slow = true
+            // Second pass measures the root as large and observes the missing-model pause set by the first cycle.
+            const whileMissing = yield* search(held.claim, project, "invoices")
+            expect(whileMissing.coverage.paused).toBe(missingModel)
+
+            // Snapshot returns; even before a background batch finishes (reused scan), the stale missing-model pause clears.
+            const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
+            fake.state.unavailable = undefined
+            fake.state.gate = gate
+            const restored = yield* search(held.claim, project, "invoices")
+            expect(restored.coverage.paused).toBeUndefined()
+
+            // Release the batch into low-memory admission next: first let current batch finish, then add a new file under low memory.
+            fake.state.gate = undefined
+            yield* Deferred.succeed(gate.gate, undefined)
+            yield* take(fake.memoryCalls, 2)
+
+            const watch = yield* Queue.take(fake.watches)
+            fake.state.memory = lowMemory
+            yield* write(project, { "docs/extra.md": "# Extra\n\nExtra billing notes.\n" })
+            yield* Queue.offer(watch.updates, { path: path.join(project, "docs/extra.md"), type: "create" })
+            yield* take(fake.memoryCalls, 1)
+
+            // Model still resolves on search, so a valid low-memory pause must NOT be erased.
+            const stillLowMemory = yield* search(held.claim, project, "extra")
+            expect(stillLowMemory.coverage.paused).toBe(lowMemory)
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        hooked(before),
       )
     }),
   )
