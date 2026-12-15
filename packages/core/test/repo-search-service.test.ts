@@ -1444,7 +1444,10 @@ describeLocal("RepoSearch service", () => {
               yield* Deferred.succeed(gate, undefined)
               yield* advance(() => finalizerReached)
               expect(secondPath).toBeDefined()
-              const secondMarker = `RACE_FRESH_${secondPath![0]!.toUpperCase()}`
+              const expectedPath = secondPath
+              if (expectedPath === undefined)
+                return yield* Effect.fail(new Error("the second file read was not observed"))
+              const secondMarker = `RACE_FRESH_${expectedPath[0]!.toUpperCase()}`
               // Premise: pass 2 paused before indexing secondPath.
               expect(
                 inspect(global, (db) =>
@@ -1462,7 +1465,7 @@ describeLocal("RepoSearch service", () => {
               const answer = yield* Fiber.join(waiter)
               // Oracle: waiter runs its own complete non-paused follow-up pass (pass 3) and answers current with fresh content.
               expect(answer.coverage.state).toBe("current")
-              expect(answer.hits[0]?.path).toBe(secondPath)
+              expect(answer.hits[0]?.path).toBe(expectedPath)
               expect(passes).toBe(3)
               yield* Scope.close(held.scope, Exit.void)
             }).pipe(
