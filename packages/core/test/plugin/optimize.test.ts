@@ -20,7 +20,6 @@ import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_TRINITY from "../../src/plugin/system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
-import PROMPT_KIMI from "../../src/plugin/system-prompt/kimi.txt"
 
 const it = testEffect(PluginTestLayer)
 const fallback = SessionSystemPrompt.make([])
@@ -120,7 +119,7 @@ describe("OptimizePlugin", () => {
         ["gpt-7", PROMPT_GPT],
         ["gemini-2.5-pro", fallback],
         ["claude-sonnet-4", appended],
-        ["kimi-k2", PROMPT_KIMI],
+        ["kimi-k2", fallback],
         ["trinity", PROMPT_TRINITY],
         ["meta/muse-spark-1.1", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, [])}`],
         ["llama-3.3", fallback],
