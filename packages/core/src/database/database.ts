@@ -1,17 +1,19 @@
 export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
-import { sqliteLayer } from "#sqlite"
+import { retainWal, sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
-import type { SqlClient } from "effect/sql"
+import { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs"
 import { chmod, realpath } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { basename, dirname, isAbsolute, join, resolve } from "path"
+import { DatabaseDamage } from "./damage.js"
 import { DatabaseMigration } from "./migration.js"
 import { DatabaseOwner } from "./owner.js"
+import { DatabasePreflight } from "./preflight.js"
 import { randomUUID } from "node:crypto"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
@@ -47,7 +49,13 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // releasing object's I/O context, where its first storage call is rejected as
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
-// embedders and tests, which must not pick up the user's credentials.
+// embedders and tests, which must not pick up the user's credentials. File-backed databases also retain their WAL
+// on close after SQLite damage so recovery keeps the uncheckpointed frames.
+interface DatabaseFile {
+  readonly filename: string
+  readonly retainWal?: (filename: string) => void
+}
+
 interface BackendCapabilities {
   readonly supportsTuningPragmas: boolean
   readonly supportsForeignKeyToggle: boolean
@@ -55,31 +63,54 @@ interface BackendCapabilities {
 
 const databaseLayer = (
   lock: Effect.Effect<Semaphore.Semaphore>,
-  legacyCredentials = false,
+  file?: DatabaseFile,
   // Every bundled backend (bun, node, turso) supports both; workerd is detected as a Durable Object below.
   capabilities: BackendCapabilities = { supportsTuningPragmas: true, supportsForeignKeyToggle: true },
   owner?: { readonly filename: string; readonly token: string; readonly url?: () => string | undefined },
+  checkSchema = file !== undefined,
 ) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
-      const db = yield* makeDatabase
+      const client = yield* SqlClient.SqlClient
       // An injected Durable Object client may run under a non-workerd module condition in tests.
-      const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+      const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(client)
+      // Fail-stop: after the first corruption or I/O error every statement is rejected, so the server stops
+      // accepting work it can't persist instead of running on as if healthy. See damage.ts.
+      const statementGuard = yield* DatabaseDamage.guard(file?.filename ?? ":memory:", {
+        client,
+        retainWal: file?.retainWal,
+        lockConnection: capabilities.supportsTuningPragmas && !durableObject,
+      })
+      const db = yield* EffectDrizzleSqlite.makeWithDefaults({ guard: statementGuard })
 
       if (capabilities.supportsTuningPragmas && !durableObject) {
-        // Set before journal_mode, so the journal switch waits out a lock a predecessor still holds.
+        // Set before requireSchema and journal_mode so reads and the journal switch wait out a predecessor's lock.
         yield* db.run("PRAGMA busy_timeout = 5000")
+      }
+      // Run requireSchema before PRAGMA journal_mode = WAL, owner-table DDL, or migrations so a refused
+      // rollback-journal file receives zero header writes. Database.layer opens its read-write connection with
+      // disableWAL so this switch is the only one; an injected client may already have switched on open.
+      if (checkSchema && !durableObject) {
+        yield* DatabasePreflight.requireSchema(db, file?.filename ?? ":client:")
+      }
+      if (capabilities.supportsTuningPragmas && !durableObject) {
         yield* db.run("PRAGMA journal_mode = WAL")
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA cache_size = -64000")
       }
       // Durable Object SQLite always enforces foreign keys and rejects the pragma.
       if (capabilities.supportsForeignKeyToggle && !durableObject) yield* db.run("PRAGMA foreign_keys = ON")
-      if (owner && !durableObject)
-        yield* DatabaseOwner.acquire(db, owner.filename, owner.token, owner.url?.()).pipe(Effect.orDie)
+
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(
+        Effect.gen(function* () {
+          if (owner && !durableObject) {
+            yield* DatabaseOwner.acquire(db, owner.filename, owner.token, owner.url?.()).pipe(Effect.orDie)
+          }
+          yield* DatabaseMigration.apply(db, { legacyCredentials: file !== undefined })
+        }),
+      )
 
       return { db }
     }).pipe(Effect.orDie),
@@ -208,7 +239,7 @@ export function layer(
         : undefined
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") {
-        return databaseLayer(Semaphore.make(1), false, capabilities).pipe(
+        return databaseLayer(Semaphore.make(1), undefined, capabilities).pipe(
           Layer.provide(backendLayer({ filename })),
         )
       }
@@ -272,11 +303,12 @@ export function layer(
 
             const buildRw = databaseLayer(
               Semaphore.make(1),
-              true,
+              // TursoDB keeps its own WAL layout, which a bun:sqlite or node:sqlite connection must not open.
+              { filename: canonical, retainWal: turso ? undefined : retainWal },
               capabilities,
               runtime ? { ...runtime, filename: canonical } : undefined,
             ).pipe(
-              Layer.provide(backendLayer({ filename: canonical })),
+              Layer.provide(backendLayer({ filename: canonical, disableWAL: true })),
               // Re-tighten after connection open so sidecars materialized on open (e.g. TursoDB WAL, #2505)
               // are owner-only too; only runs after exclusive creation or validated OpenCode DB open.
               Layer.tap(() => Effect.promise(() => restrictToOwner(canonical))),
@@ -310,11 +342,15 @@ export async function restrictToOwner(filename: string, platform: NodeJS.Platfor
 
 // The database service over an injected SqlClient, for runtimes that receive
 // database storage instead of opening a filesystem path. Any client provided
-// here still goes through the pragma guards and migrations; Global is required
+// here still goes through the pragma guards, requireSchema and migrations; Global is required
 // because migrations may read it (the v1 import). The lock is created per build
 // because every Durable Object builds this layer over its own storage.
 export const layerFromClient: Layer.Layer<Service, never, SqlClient.SqlClient | Global.Service> = databaseLayer(
   Semaphore.make(1),
+  undefined,
+  undefined,
+  undefined,
+  true,
 )
 
 export function configured(options?: Options, runtime?: { readonly url?: () => string | undefined }) {

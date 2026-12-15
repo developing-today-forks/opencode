@@ -226,3 +226,6 @@ export const sqliteLayer = (config: Config): Layer.Layer<SqlClient.SqlClient> =>
 
 // Durable Object SQLite throws a plain Error without SQLite result codes.
 export const resultCode = (_cause: unknown): number | undefined => undefined
+
+// Durable Object storage has no WAL file and no close-time checkpoint to hold back.
+export const retainWal = (_filename: string) => {}

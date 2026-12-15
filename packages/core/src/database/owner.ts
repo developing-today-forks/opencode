@@ -7,6 +7,7 @@ import { sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { Effect, Option, Schema } from "effect"
 import type { Scope } from "effect"
 import type { Database } from "./database.js"
+import { DatabaseDamage } from "./damage.js"
 import { ProcessIdentity } from "@opencode/util/process-identity"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
 
@@ -190,6 +191,8 @@ export const acquire = Effect.fnUntraced(function* (
   // Database is a dependency of all runtime services. Its finalizer runs after
   // their fibers/tools have stopped, never when the listener merely begins draining.
   // Ownership-safe cleanup: remove .owner.json ONLY if it still carries this owner's token.
+  // If the fail-stop damage guard tripped during this run, skip failing shutdown on the
+  // rejected owner-row DELETE so no further writes touch the damaged database.
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => removeSidecarIfOwned(filename, owner.token)).pipe(
       Effect.ensuring(
@@ -197,7 +200,7 @@ export const acquire = Effect.fnUntraced(function* (
           .delete(OwnerTable)
           .where(and(eq(OwnerTable.key, KEY), eq(OwnerTable.value, owner)))
           .run()
-          .pipe(Effect.orDie),
+          .pipe(Effect.catchIf(DatabaseDamage.isDamagedFailure, () => Effect.void), Effect.orDie),
       ),
     ),
   )

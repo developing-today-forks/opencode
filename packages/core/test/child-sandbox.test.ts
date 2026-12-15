@@ -256,21 +256,24 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
 
   test("does not leak an open writable non-stdio file descriptor from server into spawned shell child", async () => {
     const mirror = await makeMirror()
-    // Open a writable descriptor and duplicate it to FD 9 (the highest single-digit POSIX /bin/sh
-    // redirection descriptor) so an unguarded spawn leaks FD 9 directly into `printf X >&9`.
+    // Open a writable descriptor and duplicate it with dup() so we always get a fresh unused FD
+    // with FD_CLOEXEC cleared, never clobbering an already-open or macOS EXC_GUARD-protected FD
+    // (such as a libsqlite3 or kqueue descriptor left open by an earlier test file).
     const rawFd = openSync(mirror.protectedFiles.auth, "r+")
-    // dup2 onto the same descriptor is a no-op that keeps Bun's O_CLOEXEC, so pick a different single-digit target
-    // when the lowest free descriptor happens to be 9 (depends on what earlier test files left open).
-    const highFd = rawFd === 9 ? 8 : 9
     const { dlopen, FFIType } = await import("bun:ffi")
     const lib = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
-      dup2: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      dup: { args: [FFIType.i32], returns: FFIType.i32 },
       fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
     })
-    const duped = lib.symbols.dup2(rawFd, highFd)
-    expect(duped).toBe(highFd)
-    // Precondition: dup2 clears FD_CLOEXEC, so any fork+exec (e.g. PTY/native spawner) would leak highFd.
-    expect(lib.symbols.fcntl(highFd, 1) & 1).toBe(0)
+    const leakedFd = lib.symbols.dup(rawFd)
+    expect(leakedFd).toBeGreaterThanOrEqual(3)
+    expect(leakedFd).not.toBe(rawFd)
+    // Precondition: dup() clears FD_CLOEXEC, so any fork+exec (e.g. PTY/native spawner) would leak leakedFd.
+    expect(lib.symbols.fcntl(leakedFd, 1) & 1).toBe(0)
+    const writeCommand =
+      leakedFd <= 9
+        ? `printf X >&${leakedFd}`
+        : `${JSON.stringify(process.execPath)} -e "require('node:fs').writeSync(${leakedFd}, 'X')"`
     try {
       const before = statSync(mirror.protectedFiles.auth)
       const res = await Effect.runPromise(
@@ -278,7 +281,7 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
           const shell = yield* Shell.Service
           const started = yield* shell.create({
             shell: "/bin/sh",
-            command: `printf X >&${highFd}`,
+            command: writeCommand,
             timeout: 0,
           })
           return yield* shell.result(started)
@@ -288,14 +291,14 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
           Effect.scoped,
         ),
       )
-      // Kernel oracle: Shell.create MUST have marked highFd FD_CLOEXEC via ioctl(FIOCLEX) before spawn.
-      expect(lib.symbols.fcntl(highFd, 1) & 1).toBe(1)
+      // Kernel oracle: Shell.create MUST have marked leakedFd FD_CLOEXEC via ioctl(FIOCLEX) before spawn.
+      expect(lib.symbols.fcntl(leakedFd, 1) & 1).toBe(1)
       expect(res.info.exit).not.toBe(0)
       expect(res.capture?.output ?? "").toMatch(/Bad file descriptor|EBADF/i)
       expect(statSync(mirror.protectedFiles.auth).ino).toBe(before.ino)
       expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SANDBOX-SENTINEL-auth\n")
     } finally {
-      closeSync(highFd)
+      closeSync(leakedFd)
       closeSync(rawFd)
     }
   })

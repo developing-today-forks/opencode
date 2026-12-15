@@ -39,7 +39,13 @@ export type EffectSQLiteRunResult = readonly never[]
 
 export interface EffectSQLiteSessionOptions {
   logger: EffectLoggerShape
+  /** Wraps every statement and transaction; the database service fail-stops on storage damage through it. */
+  guard?: StatementGuard
 }
+
+export type StatementGuard = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SqlError, R>
+
+const unguarded: StatementGuard = (effect) => effect
 
 export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEffectHKT, EffectSQLiteRunResult> {
   static override readonly [entityKind]: string = "EffectSQLiteSession"
@@ -67,14 +73,15 @@ export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEf
   }
 
   private execute(query: Query, params: unknown[], method: SQLiteExecuteMethod | "values") {
+    const guard = this.options.guard ?? unguarded
     const statement = this.client.unsafe(query.sql, params)
-    if (method === "values") return statement.values.pipe(Effect.withTracerEnabled(false))
+    if (method === "values") return guard(statement.values).pipe(Effect.withTracerEnabled(false))
     if (method === "get")
-      return statement.withoutTransform.pipe(
+      return guard(statement.withoutTransform).pipe(
         Effect.map((rows) => rows[0]),
         Effect.withTracerEnabled(false),
       )
-    return statement.withoutTransform.pipe(Effect.withTracerEnabled(false))
+    return guard(statement.withoutTransform).pipe(Effect.withTracerEnabled(false))
   }
 
   // The client's own withTransaction serializes sibling savepoints on the transaction's connection, waits for that
@@ -85,12 +92,16 @@ export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEf
     config?: SQLiteTransactionConfig,
   ): Effect.Effect<A, E | SqlError, R> {
     const body = Effect.suspend(() => transaction(new EffectSQLiteTransaction(this.dialect, this)))
+    // Guarded as a whole too: BEGIN and COMMIT run on the client, not through execute.
+    const guard = this.options.guard ?? unguarded
     if (config?.behavior === undefined || managesTransactionsNatively(this.client)) {
-      return this.client.withTransaction(body)
+      return guard(this.client.withTransaction(body))
     }
-    return this.client
-      .withTransaction(Effect.provideService(body, BeginTransaction, undefined))
-      .pipe(Effect.provideService(BeginTransaction, `BEGIN ${config.behavior.toUpperCase()}`))
+    return guard(
+      this.client
+        .withTransaction(Effect.provideService(body, BeginTransaction, undefined))
+        .pipe(Effect.provideService(BeginTransaction, `BEGIN ${config.behavior.toUpperCase()}`)),
+    )
   }
 }
 

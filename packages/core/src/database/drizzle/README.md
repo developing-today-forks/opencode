@@ -28,6 +28,8 @@ Material local adaptations include:
 - suppressed statement tracing beneath the database operation boundary
 - explicit SQLite transactions and savepoints
 - native transaction delegation for Durable Object SQLite
+- an optional statement guard around every statement and transaction, used by
+  `database/damage.ts` to fail-stop on storage damage
 - deliberate query-builder variance annotations
 
 Preserve these adaptations when comparing or synchronizing upstream code.
