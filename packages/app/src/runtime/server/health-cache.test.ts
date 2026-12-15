@@ -2,8 +2,11 @@ import { describe, expect, setSystemTime, test } from "bun:test"
 import { createHealthProbeCache, maxHealthCacheEntries, probeHealthCached } from "./health-cache"
 import type { ServerProbeResult } from "./health-machine"
 
-// SAFETY: the cache only stores the fetch reference for identity comparison; these fakes are never called.
-const fetcher = (() => Promise.resolve(new Response())) as typeof globalThis.fetch
+// SAFETY: the cache only stores the fetch reference for identity comparison; this fake is never called.
+const fakeFetch = (handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) =>
+  handler as typeof globalThis.fetch
+
+const fetcher = fakeFetch(async () => new Response())
 
 const healthy: ServerProbeResult = { type: "healthy", version: "1.2.3" }
 
