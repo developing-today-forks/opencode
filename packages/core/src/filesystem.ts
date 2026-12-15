@@ -54,6 +54,15 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("FileSyst
   path: RelativePath,
 }) {}
 
+export class ProtectedPathError extends Schema.TaggedError<ProtectedPathError>()("FileSystem.ProtectedPathError", {
+  path: Schema.String,
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `Refusing to modify protected path ${this.path}: ${this.reason}`
+  }
+}
+
 export class DirectoryNotFoundError extends Schema.TaggedError<DirectoryNotFoundError>()(
   "FileSystem.DirectoryNotFoundError",
   {
@@ -133,8 +142,10 @@ export interface Interface {
   /** Fails with `NotFoundError` when the path is missing or is not a directory. */
   readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
   readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
-  /** Writes inside the location or advertised OpenCode temp root; rejects every other target. */
-  readonly write: (input: WriteInput) => Effect.Effect<Write, WriteTooLargeError | NotFoundError | UnavailableError>
+  /** Writes inside the location or advertised OpenCode temp root; rejects protected and out-of-root targets. */
+  readonly write: (
+    input: WriteInput,
+  ) => Effect.Effect<Write, WriteTooLargeError | NotFoundError | ProtectedPathError | UnavailableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem") {}
@@ -297,7 +308,16 @@ const baseLayer = Layer.effect(
           const assertWritableLocal = (candidate: string) =>
             Effect.try({
               try: () => ProtectedPaths.assertWritable(candidate, policy),
-              catch: () => new NotFoundError({ path: RelativePath.make(input.path) }),
+              catch: (error) =>
+                new ProtectedPathError({
+                  path: candidate,
+                  reason:
+                    error instanceof ProtectedPaths.ProtectedPathError
+                      ? error.reason
+                      : error instanceof Error
+                        ? error.message
+                        : String(error),
+                }),
             })
           yield* assertWritableLocal(target)
           const realTarget = yield* realPathOrExistingParent(target)

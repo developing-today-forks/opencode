@@ -597,6 +597,9 @@ function matchesDeviceInodeDeny(resolved: string, policy: Policy): string | unde
   }
   const deniedDirIds = new Map<string, string>()
   for (const dir of policy.deniedDirs) {
+    // Preserve Nix-path exclusion: never follow a symlinked config dir into /nix or ~/.config/nix
+    // and add the Nix store/repo directory's (dev, ino) to deniedDirIds.
+    if (isNixPath(canonical(dir))) continue
     const id = fileIdentity(dir)
     if (id && !deniedDirIds.has(id)) deniedDirIds.set(id, dir)
   }
@@ -716,6 +719,25 @@ function escapePosixEre(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
+function caseInsensitivePosixEre(value: string): string {
+  let out = ""
+  for (const ch of value) {
+    if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) {
+      out += `[${ch.toLowerCase()}${ch.toUpperCase()}]`
+    } else {
+      out += escapePosixEre(ch)
+    }
+  }
+  return out
+}
+
+function caseInsensitiveLeafRegex(file: string): string {
+  const dir = path.dirname(file)
+  const base = path.basename(file)
+  const escapedDir = escapePosixEre(dir)
+  return `^${escapedDir}/${caseInsensitivePosixEre(base)}$`
+}
+
 function formatSbplRegex(pattern: string): string {
   // Seatbelt SBPL #"..." regex literals interpret backslashes as regex escapes directly.
   // Using JSON.stringify would double-escape `\.` into `\\.`, which matches a literal backslash instead of a dot.
@@ -724,7 +746,9 @@ function formatSbplRegex(pattern: string): string {
 
 /**
  * Build macOS Seatbelt SBPL deny-write policy (reads allowed everywhere).
- * Uses POSIX ERE groups `(...)` — never PCRE `(?:...)` which sandbox-exec rejects with exit 71.
+ * Uses POSIX ERE groups `(...)` and per-letter `[aA]` classes (Seatbelt has no `/i` flag)
+ * so both existing and newly-created case-variant leaf filenames (e.g. `OPENCODE.DB-WAL`,
+ * `Opencode-canary.DB`, `AUTH.JSON`) are denied on case-insensitive APFS volumes.
  */
 export function buildMacosSandboxProfile(policy: Policy): string {
   const lines: string[] = ["(version 1)", "(allow default)"]
@@ -734,11 +758,12 @@ export function buildMacosSandboxProfile(policy: Policy): string {
   }
   for (const file of policy.deniedFiles) {
     lines.push(`(deny file-write* (literal ${JSON.stringify(file)}))`)
+    lines.push(`(deny file-write* (regex ${formatSbplRegex(caseInsensitiveLeafRegex(file))}))`)
   }
   for (const root of policy.dataRoots) {
     const escaped = escapePosixEre(root)
-    // POSIX ERE: no non-capturing (?:...) groups; raw SBPL #"..." literal with single backslashes.
-    const pattern = `^${escaped}/(opencode[^/]*\\.db[^/]*|[^/]+\\.(db|sqlite|sqlite3)[^/]*)$`
+    // POSIX ERE: no non-capturing (?:...) groups; case-insensitive per-letter classes for APFS leaf creations.
+    const pattern = `^${escaped}/([oO][pP][eE][nN][cC][oO][dD][eE][^/]*\\.[dD][bB][^/]*|[^/]+\\.([dD][bB]|[sS][qQ][lL][iI][tT][eE]|[sS][qQ][lL][iI][tT][eE]3)[^/]*)$`
     lines.push(`(deny file-write* (regex ${formatSbplRegex(pattern)}))`)
   }
 
@@ -747,9 +772,10 @@ export function buildMacosSandboxProfile(policy: Policy): string {
     lines.push(`(allow file-write* (subpath ${JSON.stringify(dir)}))`)
   }
 
-  // Active DB & siblings always denied after allow rules.
+  // Active DB & siblings always denied after allow rules (both literal and case-insensitive leaf regex).
   for (const file of policy.alwaysDeniedFiles) {
     lines.push(`(deny file-write* (literal ${JSON.stringify(file)}))`)
+    lines.push(`(deny file-write* (regex ${formatSbplRegex(caseInsensitiveLeafRegex(file))}))`)
   }
 
   // Ancestor metadata protection: block rename/unlink/replacement of ancestor dirs
@@ -910,10 +936,19 @@ export function wrapChildCommand(
   program: string,
   args: ReadonlyArray<string>,
   policy: Policy,
-  options?: { readonly platform?: NodeJS.Platform; readonly sandboxExecutable?: string },
+  options?: {
+    readonly platform?: NodeJS.Platform
+    readonly sandboxExecutable?: string
+    readonly cloexecCandidates?: ReadonlyArray<string>
+  },
 ): { readonly command: string; readonly args: string[] } {
-  markNonStdioCloexec()
   const platform = options?.platform ?? process.platform
+  // On macOS tool-child wraps, FD_CLOEXEC hygiene MUST fail closed so a missing FFI library
+  // or unreadable /dev/fd never silently drops inherited-descriptor protection.
+  markNonStdioCloexec({
+    strict: platform === "darwin",
+    candidates: options?.cloexecCandidates,
+  })
   if (platform !== "darwin") {
     return { command: program, args: [...args] }
   }

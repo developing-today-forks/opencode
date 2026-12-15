@@ -145,6 +145,28 @@ describe("Earliest test runner / preload dangerous-env refusal", () => {
     expect(exitCode, `subdir bun test must abort non-zero (stdout=${stdout})`).not.toBe(0)
     expect(stderr).toContain("[test-env-guard] ABORTING")
 
+    // F4 regression: even in a deep nested subdirectory WITHOUT bunfig.toml (e.g. packages/core/test/plugin)
+    // and WITHOUT OPENCODE_DB set, @opencode/util/global must fail closed before capturing real HOME/XDG paths.
+    const nestedDir = path.join(repoRoot, "packages", "core", "test", "plugin")
+    const nestedProc = Bun.spawn([process.execPath, "test", "automation.test.ts"], {
+      cwd: nestedDir,
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: safeTmp,
+        HOME: path.join(safeTmp, "nested-home"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [nestedOut, nestedErr, nestedExit] = await Promise.all([
+      new Response(nestedProc.stdout).text(),
+      new Response(nestedProc.stderr).text(),
+      nestedProc.exited,
+    ])
+    expect(nestedExit, `nested subdir bun test without preload must abort non-zero (stdout=${nestedOut})`).not.toBe(0)
+    expect(nestedErr).toContain("[test-env-guard] ABORTING")
+    expect(nestedErr).toContain("OPENCODE_TEST_HOME")
+
     // Verify every package/service directory containing test files has a bunfig.toml with preload.
     const testFiles = Array.from(
       new Bun.Glob("{packages,services}/**/*.{test,spec}.{ts,tsx,js,mjs}").scanSync({ cwd: repoRoot }),

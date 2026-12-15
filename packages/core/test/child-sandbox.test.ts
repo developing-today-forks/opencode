@@ -178,10 +178,23 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
         expect(captured[0]!.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
         expect(captured[0]!.args[0]).toBe("-p")
         const sbpl = captured[0]!.args[1]!
-        // Must use POSIX ERE (never PCRE `(?:...)`) and raw single-backslash SBPL `\.` (never double-escaped `\\.`).
+        // Must use POSIX ERE (never PCRE `(?:...)`), case-insensitive per-letter classes for APFS
+        // leaf creations (F3), and raw single-backslash SBPL `\.` (never double-escaped `\\.`).
         expect(sbpl).not.toContain("(?:")
-        expect(sbpl).toContain("opencode[^/]*\\.db[^/]*")
-        expect(sbpl).not.toContain("opencode[^/]*\\\\.db")
+        expect(sbpl).toContain("[oO][pP][eE][nN][cC][oO][dD][eE][^/]*\\.[dD][bB][^/]*")
+        expect(sbpl).not.toContain("\\\\.[dD][bB]")
+        // Verify emitted regex actually matches new case-variant leaf filenames (OPENCODE.DB-WAL, Opencode-canary.DB).
+        const dataRegexLine = sbpl
+          .split("\n")
+          .find((line) => line.includes(mirror.data.replaceAll(".", "\\.")) && line.includes("[oO][pP][eE][nN][cC][oO][dD][eE]"))
+        expect(dataRegexLine).toBeTruthy()
+        const extracted = dataRegexLine!.match(/#"(.+)"\)\)$/)?.[1]
+        expect(extracted).toBeTruthy()
+        const compiled = new RegExp(extracted!)
+        expect(compiled.test(path.join(mirror.data, "OPENCODE.DB-WAL"))).toBe(true)
+        expect(compiled.test(path.join(mirror.data, "Opencode-canary.DB"))).toBe(true)
+        expect(compiled.test(path.join(mirror.data, "FOO.SQLITE3-JOURNAL"))).toBe(true)
+        expect(compiled.test(path.join(mirror.data, "worktree", "ok.db"))).toBe(false)
         expect(sbpl).toContain(`(deny file-write-unlink (literal ${JSON.stringify(mirror.data)}))`)
         expect(sbpl).toContain(`(deny file-write-create (literal ${JSON.stringify(mirror.data)}))`)
         expect(sbpl).toContain(`(allow file-write* (subpath ${JSON.stringify(path.join(mirror.openchamber, "chats"))}))`)
@@ -352,6 +365,16 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
         ProtectedPaths.markNonStdioCloexec({
           candidates: ["libc.nonexistent-musl-sim.so.99"],
           strict: true,
+        }),
+      ).toThrow(ProtectedPaths.ChildSandboxError)
+
+      // F1 regression: macOS tool-child wrap (wrapChildCommand) MUST fail closed when FFI/libc
+      // is unavailable rather than silently dropping inherited-descriptor hygiene.
+      const policy = ProtectedPaths.buildPolicy()
+      expect(() =>
+        ProtectedPaths.wrapChildCommand("/bin/echo", ["hi"], policy, {
+          platform: "darwin",
+          cloexecCandidates: ["libc.nonexistent-musl-sim.so.99"],
         }),
       ).toThrow(ProtectedPaths.ChildSandboxError)
 

@@ -537,7 +537,9 @@ describe("Built-in file mutation protected-path guard", () => {
         const outcomes = JSON.parse(result.output.output) as string[]
         expect(outcomes).toHaveLength(3)
         for (const outcome of outcomes) {
-          expect(outcome.startsWith("REFUSED:"), `expected REFUSED, got ${outcome}`).toBe(true)
+          expect(outcome, `expected protected-path refusal, got ${outcome}`).toContain(
+            "Refusing to modify protected path",
+          )
         }
       }),
     )
@@ -570,7 +572,8 @@ describe("Built-in file mutation protected-path guard", () => {
             data: new TextEncoder().encode("CLOBBERED"),
           })
           .pipe(Effect.flip)
-        expect(dbAttempt._tag).toBe("FileSystem.NotFoundError")
+        expect(dbAttempt._tag).toBe("FileSystem.ProtectedPathError")
+        expect(dbAttempt.message).toContain("Refusing to modify protected path")
 
         const authAttempt = yield* fsService
           .write({
@@ -578,7 +581,8 @@ describe("Built-in file mutation protected-path guard", () => {
             data: new TextEncoder().encode("CLOBBERED"),
           })
           .pipe(Effect.flip)
-        expect(authAttempt._tag).toBe("FileSystem.NotFoundError")
+        expect(authAttempt._tag).toBe("FileSystem.ProtectedPathError")
+        expect(authAttempt.message).toContain("Refusing to modify protected path")
 
         // Ordinary sibling path with a not-yet-existing parent folder must still succeed.
         const allowed = yield* fsService.write({
@@ -621,4 +625,38 @@ describe("Built-in file mutation protected-path guard", () => {
     expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SENTINEL-auth\n")
     expect(await fs.readFile(path.join(mirror.home, "notes", "allowed.txt"), "utf8")).toBe("ok\n")
   })
+
+  // Independent oracle (F8): when ~/.config/opencode symlinks into ~/.config/nix/...,
+  // lexical config paths are denied while unrelated files in ~/.config/nix/ stay writable
+  // (matchesDeviceInodeDeny must preserve the isNixPath exclusion).
+  test.skipIf(process.platform === "win32")(
+    "preserves Nix-path exclusion in (dev, ino) check when config dir symlinks into ~/.config/nix (F8)",
+    async () => {
+      const base = process.env.DB_PREVENTION_EVIDENCE_ROOT || os.tmpdir()
+      const root = await fs.realpath(await fs.mkdtemp(path.join(base, "nix-exclusion-")))
+      const home = path.join(root, "home")
+      const nixDir = path.join(home, ".config", "nix", "opencode-cfg")
+      const configLink = path.join(home, ".config", "opencode")
+      await fs.mkdir(nixDir, { recursive: true })
+      await fs.symlink(nixDir, configLink)
+      const sibling = path.join(nixDir, "unrelated.nix")
+      await fs.writeFile(sibling, "{ ok = true; }\n")
+
+      const policy = ProtectedPaths.buildPolicy({
+        home,
+        data: path.join(home, ".local", "share", "opencode"),
+        state: path.join(home, ".local", "state", "opencode"),
+        config: configLink,
+        cache: path.join(home, ".cache", "opencode"),
+        env: {},
+      })
+
+      // Accessing via ~/.config/opencode/... is still refused (lexical deny).
+      expect(() => ProtectedPaths.assertWritable(path.join(configLink, "opencode.json"), policy)).toThrow(
+        ProtectedPaths.ProtectedPathError,
+      )
+      // Accessing the Nix repo directly is NOT denied by (dev, ino) fallback.
+      expect(() => ProtectedPaths.assertWritable(sibling, policy)).not.toThrow()
+    },
+  )
 })
