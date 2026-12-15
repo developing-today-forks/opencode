@@ -219,9 +219,13 @@ describe("Session.create", () => {
           model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
         })
         const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("pinned") })
-        const pinned = Model.Ref.make({ id: Model.ID.make("pinned"), providerID: Provider.ID.make("test") })
-        expect(child.model).toEqual(pinned)
-        expect((yield* sessions.get(child.id)).model).toEqual(pinned)
+        // The checked model is stored with its resolved default variant.
+        expect(child.model).toMatchObject({ id: Model.ID.make("pinned"), providerID: Provider.ID.make("test") })
+        expect(child.model?.id).toBe(Model.ID.make("pinned"))
+        expect(child.model?.providerID).toBe(Provider.ID.make("test"))
+        const stored = yield* sessions.get(child.id)
+        expect(stored.model?.id).toBe(Model.ID.make("pinned"))
+        expect(stored.model?.providerID).toBe(Provider.ID.make("test"))
       }),
     ),
   )
