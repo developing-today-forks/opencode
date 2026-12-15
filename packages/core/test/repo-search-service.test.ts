@@ -191,18 +191,18 @@ type Fakes = Effect.Success<ReturnType<typeof fakes>>
 
 const withService = <A, E, R>(
   fake: Fakes,
-  body: (service: RepoSearch.Interface) => Effect.Effect<A, E, R>,
+  body: (service: RepoSearch.Interface, index: RepoSearchIndex.Interface) => Effect.Effect<A, E, R>,
   options?: RepoSearch.Options,
   extra: LayerNode.Replacements = [],
 ) =>
   Effect.gen(function* () {
-    return yield* body(yield* RepoSearch.Service)
+    return yield* body(yield* RepoSearch.Service, yield* RepoSearchIndex.Service)
   }).pipe(
     Effect.provide(
-      AppNodeBuilder.build(LayerNode.group([options ? RepoSearch.configured(options) : RepoSearch.node]), [
-        ...fake.replacements,
-        ...extra,
-      ]),
+      AppNodeBuilder.build(
+        LayerNode.group([RepoSearchIndex.node, options ? RepoSearch.configured(options) : RepoSearch.node]),
+        [...fake.replacements, ...extra],
+      ),
     ),
   )
 
@@ -228,10 +228,33 @@ const take = <A>(queue: Queue.Queue<A, never>, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => Queue.take(queue))
 
 /**
- * After a fresh root's first search with its Session active, the drain that follows the search's reconciliation
- * checks admission before its one batch and again before finding nothing left.
+ * Waits for `admissions` real memory-admission checks (one per non-empty pending batch; empty drains never invoke
+ * admission), then confirms durable SQLite commit via the real index store's status. Only the polling sleep uses
+ * the live clock so `RepoSearchIndex`'s `RcRef` idle timer stays on `TestClock`.
  */
-const settled = (fake: Fakes) => take(fake.memoryCalls, 2)
+const settled = (index: RepoSearchIndex.Interface, root: string, fake: Fakes, expected = 3, admissions = 1) =>
+  Effect.gen(function* () {
+    if (admissions > 0) yield* take(fake.memoryCalls, admissions)
+    const ref: RepoSearchStore.RootRef = { environment: "local", path: root }
+    const space: RepoSearchStore.Space = { space: fake.state.space, dimensions: 3 }
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const status = yield* Effect.scoped(Effect.flatMap(index.store, (store) => store.status(ref, space))).pipe(
+        Effect.mapError((error) => new Error(error.message)),
+      )
+      const embeddings = status.embeddings
+      if (embeddings && embeddings.embedded >= expected && embeddings.pending === 0 && embeddings.failed === 0) return
+      if (embeddings && embeddings.failed > 0)
+        return yield* Effect.fail(new Error(`background embedding recorded ${embeddings.failed} failed chunks`))
+      if (Date.now() >= deadline)
+        return yield* Effect.fail(
+          new Error(
+            `timed out waiting for ${expected} durable embeddings in ${space.space} (status: ${JSON.stringify(embeddings)})`,
+          ),
+        )
+      yield* TestClock.withLive(Effect.sleep("5 millis"))
+    }
+  })
 
 const documents = (fake: Fakes) =>
   fake.embedCalls.filter((entry) => entry.purpose === "document").flatMap((entry) => entry.inputs)
@@ -246,7 +269,7 @@ describeLocal("RepoSearch service", () => {
       const global = yield* temp("repo-search-global-")
       yield* write(project, FILES)
       const fake = yield* fakes(global)
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           const first = yield* search(held.claim, project, "password hash")
@@ -254,12 +277,14 @@ describeLocal("RepoSearch service", () => {
           const watch = yield* Queue.take(fake.watches)
           expect(watch.path).toBe(project)
           expect(watch.indexedBefore).toBe(false)
-          yield* settled(fake)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake)).toHaveLength(3)
 
           yield* write(project, { "src/queue.ts": "export class JobQueue {\n  drain() {}\n}\n" })
           yield* Queue.offer(watch.updates, { path: path.join(project, "src/queue.ts"), type: "update" })
-          yield* take(fake.memoryCalls, 2)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake).slice(3)).toEqual(["export class JobQueue {\n  drain() {}\n}\n"])
 
           const after = yield* search(held.claim, project, "drain")
@@ -278,7 +303,7 @@ describeLocal("RepoSearch service", () => {
       yield* write(project, FILES)
       const fake = yield* fakes(global)
       fake.state.active.clear()
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           // The search itself still reconciles: it is waiting for the result.
@@ -300,7 +325,8 @@ describeLocal("RepoSearch service", () => {
 
           fake.state.active.add(SESSION)
           yield* Queue.offer(fake.started, SESSION)
-          yield* take(fake.memoryCalls, 2)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake)).toHaveLength(3)
           yield* Scope.close(held.scope, Exit.void)
         }),
@@ -315,7 +341,7 @@ describeLocal("RepoSearch service", () => {
       yield* write(project, FILES)
       const fake = yield* fakes(global)
       fake.state.memory = "memory floor: 12.0% available; requires at least 30% and 2 GiB"
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, project, "invoices")
@@ -331,7 +357,8 @@ describeLocal("RepoSearch service", () => {
           fake.state.memory = undefined
           expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           yield* search(held.claim, project, "invoices")
-          yield* take(fake.memoryCalls, 2)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake)).toHaveLength(3)
           yield* Scope.close(held.scope, Exit.void)
         }),
@@ -345,11 +372,11 @@ describeLocal("RepoSearch service", () => {
       const global = yield* temp("repo-search-global-")
       yield* write(project, FILES)
       const fake = yield* fakes(global)
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, project, "invoices")
-          yield* settled(fake)
+          yield* settled(index, project, fake)
           expect(documents(fake)).toHaveLength(3)
 
           fake.state.space = "test-space/service-v2"
@@ -361,7 +388,8 @@ describeLocal("RepoSearch service", () => {
           expect(switched.coverage.status.embeddings).toEqual({ embedded: 0, pending: 3, failed: 0 })
           fake.state.gate = undefined
           yield* Deferred.succeed(gate.gate, undefined)
-          yield* take(fake.memoryCalls, 2)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake)).toHaveLength(6)
           expect(inspect(global, (db) => db.query("SELECT key FROM space ORDER BY id").all())).toEqual([
             { key: "test-space/service-v1" },
@@ -381,7 +409,7 @@ describeLocal("RepoSearch service", () => {
       const fake = yield* fakes(global)
       const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
       fake.state.gate = gate
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, project, "invoices")
@@ -397,7 +425,8 @@ describeLocal("RepoSearch service", () => {
           const next = yield* claim(service)
           const resumed = yield* search(next.claim, project, "invoices")
           expect(resumed.coverage.status.embeddings).toEqual({ embedded: 0, pending: 3, failed: 0 })
-          yield* settled(fake)
+          yield* settled(index, project, fake)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(documents(fake)).toHaveLength(3)
           yield* Scope.close(next.scope, Exit.void)
         }),
@@ -418,7 +447,7 @@ describeLocal("RepoSearch service", () => {
       const fake = yield* fakes(global)
       const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
       fake.state.gate = gate
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, project, "note")
@@ -427,8 +456,9 @@ describeLocal("RepoSearch service", () => {
           fake.state.space = "test-space/service-v2"
           fake.state.gate = undefined
           yield* Deferred.succeed(gate.gate, undefined)
-          // Admission before each remaining batch: two batches of the new space, then nothing left.
-          yield* take(fake.memoryCalls, 4)
+          // Three real batch admissions total (v1: 8; v2: 8 + 4) and no trailing empty admission check.
+          yield* settled(index, project, fake, 12, 3)
+          expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
           expect(fake.embedCalls.map((call) => [call.space, call.inputs.length])).toEqual([
             ["test-space/service-v1", 8],
             ["test-space/service-v2", 8],
@@ -448,11 +478,11 @@ describeLocal("RepoSearch service", () => {
       yield* write(first, FILES)
       yield* write(second, { "README.md": "Deployment runbook for the staging cluster\n" })
       const fake = yield* fakes(global)
-      yield* withService(fake, (service) =>
+      yield* withService(fake, (service, index) =>
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, first, "invoices")
-          yield* settled(fake)
+          yield* settled(index, first, fake)
           yield* TestClock.adjust("15 days")
           yield* search(held.claim, second, "runbook")
           expect(inspect(global, (db) => db.query("SELECT path FROM root").all())).toEqual([{ path: second }])
@@ -993,7 +1023,7 @@ describeLocal("RepoSearch service", () => {
         fake.state.memory = lowMemory
         yield* withService(
           fake,
-          (service) =>
+          (service, index) =>
             Effect.gen(function* () {
               const held = yield* claim(service)
               // Initial scan + slow measurement so later searches can inspect live state without blocking on reconcile.
@@ -1016,7 +1046,8 @@ describeLocal("RepoSearch service", () => {
 
               fake.state.gate = undefined
               yield* Deferred.succeed(gate.gate, undefined)
-              yield* take(fake.memoryCalls, 2)
+              yield* settled(index, project, fake)
+              expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
               expect(documents(fake)).toHaveLength(3)
               yield* Scope.close(held.scope, Exit.void)
             }),
@@ -1038,7 +1069,7 @@ describeLocal("RepoSearch service", () => {
       fake.state.unavailable = missingModel
       yield* withService(
         fake,
-        (service) =>
+        (service, index) =>
           Effect.gen(function* () {
             const held = yield* claim(service)
             yield* search(held.claim, project, "invoices")
@@ -1057,7 +1088,8 @@ describeLocal("RepoSearch service", () => {
             // Release the batch into low-memory admission next: first let current batch finish, then add a new file under low memory.
             fake.state.gate = undefined
             yield* Deferred.succeed(gate.gate, undefined)
-            yield* take(fake.memoryCalls, 2)
+            yield* settled(index, project, fake)
+            expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
 
             const watch = yield* Queue.take(fake.watches)
             fake.state.memory = lowMemory

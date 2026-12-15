@@ -590,10 +590,12 @@ const make = (sql: SqlClient): Interface => {
         // Only search renews retention; reconcile alone must not keep an unused root alive.
         yield* sql`UPDATE root SET used_at = ${yield* Clock.currentTimeMillis} WHERE id = ${initialRoot.id}`
         const limit = Math.min(Math.max(Math.trunc(input.limit ?? 10), 1), 50)
-        // Resolve the query vector outside the mapping lock so reconcile/prune never block on native inference.
+        // Resolve the query vector before the SQL snapshot so native inference holds no database transaction.
         const query = yield* queryVector(input.embedder, input.query, initialStatus)
 
-        return yield* mapping.withPermit(
+        // A reconciliation holds `mapping` across its whole inventory. A short SQL snapshot instead keeps scores
+        // and snippets consistent while allowing a warming query to read already committed progress mid-scan.
+        return yield* sql.withTransaction(
           Effect.gen(function* () {
             const root = yield* findRoot(input.root)
             const status = yield* statusOf(root, input.embedder)

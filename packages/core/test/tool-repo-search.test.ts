@@ -125,7 +125,7 @@ const fakes = Effect.gen(function* () {
         ),
       ),
   })
-  return { embedCalls, memoryCalls, watches, watchList, state, started, embedding, signals, watcher }
+  return { embedCalls, memoryCalls, watches, watchList, state, started, embedder, embedding, signals, watcher }
 })
 
 type Fakes = Effect.Success<typeof fakes>
@@ -160,6 +160,7 @@ const pluginNode = (hooks: Map<string, Hook>) =>
 
 interface Handles {
   readonly registry: Tool.Interface
+  readonly index: RepoSearchIndex.Interface
   readonly config: Config.TestInterface
   readonly bus: Bus.Interface
   readonly agent: Agent.Interface
@@ -185,6 +186,7 @@ const withTools = <A, E, R>(
     return yield* Effect.gen(function* () {
       return yield* body({
         registry: yield* Tool.Service,
+        index: yield* RepoSearchIndex.Service,
         config: Context.get(configContext, Config.Test),
         bus: yield* Bus.Service,
         agent: yield* Agent.Service,
@@ -192,33 +194,36 @@ const withTools = <A, E, R>(
       })
     }).pipe(
       Effect.provide(
-        AppNodeBuilder.build(LayerNode.group([Tool.node, Bus.node, Agent.node, pluginNode(hooks)]), [
-          Config.node.replace(Layer.succeedContext(configContext)),
-          App.node.replace(App.layer({ channel: "latest" })),
-          Location.node.replace(
-            Layer.succeed(
-              Location.Service,
-              Location.Service.of(location({ directory: AbsolutePath.make(input.directory) })),
+        AppNodeBuilder.build(
+          LayerNode.group([Tool.node, Bus.node, Agent.node, RepoSearchIndex.node, pluginNode(hooks)]),
+          [
+            Config.node.replace(Layer.succeedContext(configContext)),
+            App.node.replace(App.layer({ channel: "latest" })),
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(input.directory) })),
+              ),
             ),
-          ),
-          Permission.node.replace(
-            permissionLayer({
-              assert: (assertion) =>
-                Effect.sync(() => {
-                  input.assertions?.push(assertion)
-                }),
-              ...input.permission,
-            }),
-          ),
-          ...(input.environment
-            ? [Environment.node.replace(Layer.succeed(Environment.Service, input.environment))]
-            : []),
-          Global.node.replace(globalLayer(input.global)),
-          RepoSearchEmbedding.node.replace(Layer.succeed(RepoSearchEmbedding.Service, input.fakes.embedding)),
-          RepoSearch.signalsNode.replace(Layer.succeed(RepoSearch.Signals, input.fakes.signals)),
-          Watcher.node.replace(Layer.succeed(Watcher.Service, input.fakes.watcher)),
-          ...(input.replacements ?? []),
-        ]),
+            Permission.node.replace(
+              permissionLayer({
+                assert: (assertion) =>
+                  Effect.sync(() => {
+                    input.assertions?.push(assertion)
+                  }),
+                ...input.permission,
+              }),
+            ),
+            ...(input.environment
+              ? [Environment.node.replace(Layer.succeed(Environment.Service, input.environment))]
+              : []),
+            Global.node.replace(globalLayer(input.global)),
+            RepoSearchEmbedding.node.replace(Layer.succeed(RepoSearchEmbedding.Service, input.fakes.embedding)),
+            RepoSearch.signalsNode.replace(Layer.succeed(RepoSearch.Signals, input.fakes.signals)),
+            Watcher.node.replace(Layer.succeed(Watcher.Service, input.fakes.watcher)),
+            ...(input.replacements ?? []),
+          ],
+        ),
       ),
     )
   })
@@ -266,6 +271,28 @@ const text = (result: { readonly content?: ReadonlyArray<Tool.Content> }) =>
 const admissions = (fakes: Fakes, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => Queue.take(fakes.memoryCalls), { discard: true })
 
+/** A real batch admission precedes inference; only durable store status proves its vectors were committed. */
+const committed = (index: RepoSearchIndex.Interface, root: string, space: RepoSearchStore.Space) => {
+  const check: Effect.Effect<void, Error> = Effect.scoped(
+    Effect.flatMap(index.store, (store) => store.status({ environment: "local", path: root }, space)),
+  ).pipe(
+    Effect.mapError((error) => new Error(error.message)),
+    Effect.flatMap((status) => {
+      const embeddings = status.embeddings
+      if (embeddings?.embedded === 3 && embeddings.pending === 0 && embeddings.failed === 0) return Effect.void
+      if (embeddings && embeddings.failed > 0)
+        return Effect.fail(new Error(`background embedding recorded ${embeddings.failed} failed chunks`))
+      return Effect.sleep("5 millis").pipe(Effect.andThen(check))
+    }),
+  )
+  return check.pipe(
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.fail(new Error("timed out waiting for three durable document embeddings")),
+    }),
+  )
+}
+
 describeSearch("repo_search tool", () => {
   it.live("executes from a tool snapshot over three fixture files, then ranks with embeddings", () =>
     Effect.gen(function* () {
@@ -276,7 +303,7 @@ describeSearch("repo_search tool", () => {
       // Idle until the first answer, so it is deterministically keyword-only; the Session's start resumes embedding.
       harness.state.active.clear()
       const assertions: Permission.AssertInput[] = []
-      yield* withTools({ directory: project, global, fakes: harness, assertions }, ({ registry }) =>
+      yield* withTools({ directory: project, global, fakes: harness, assertions }, ({ registry, index }) =>
         Effect.gen(function* () {
           const lexical = yield* executeTool(registry, call({ query: "password hash" }))
           expect(lexical.status).toBe("completed")
@@ -291,10 +318,12 @@ describeSearch("repo_search tool", () => {
           expect(text(lexical)).toContain("verifyCredentials")
           expect(assertions.map((assertion) => assertion.action)).toEqual(["repo_search"])
 
-          // The requesting Session starts: one batch, then the admission check that finds nothing left.
+          // The requesting Session starts: one real batch, then durable commit; empty drains do not ask admission.
           harness.state.active.add(sessionID)
           yield* Queue.offer(harness.started, sessionID)
-          yield* admissions(harness, 2)
+          yield* admissions(harness, 1)
+          yield* committed(index, project, harness.embedder)
+          expect(yield* Queue.size(harness.memoryCalls)).toBe(0)
           expect(
             harness.embedCalls.filter((entry) => entry.purpose === "document").flatMap((entry) => entry.inputs),
           ).toHaveLength(3)
