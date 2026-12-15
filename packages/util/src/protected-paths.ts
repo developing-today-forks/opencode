@@ -59,6 +59,7 @@ export const STRIPPED_CHILD_ENV_KEYS = [
 const XDG_KEYS = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] as const
 
 const DB_FILENAME_REGEX = /^(?:opencode[^/]*\.db[^/]*|[^/]+\.(?:db|sqlite|sqlite3)[^/]*)$/i
+const CLOUD_BACKUP_DIR_NAME = "opencode-backup"
 
 export class ProtectedPathError extends Error {
   readonly target: string
@@ -96,6 +97,7 @@ export interface Policy {
   readonly alwaysDeniedFiles: ReadonlyArray<string>
   readonly allowedDirs: ReadonlyArray<string>
   readonly protectedAncestors: ReadonlyArray<string>
+  readonly cloudStorageRoots: ReadonlyArray<string>
 }
 
 interface BunFfiSymbol {
@@ -272,6 +274,29 @@ function isDbFileName(name: string): boolean {
   return DB_FILENAME_REGEX.test(name)
 }
 
+function isCloudStorageBackupPath(candidate: string, cloudStorageRoots: ReadonlyArray<string>): boolean {
+  const normCandidate = normPath(candidate)
+  for (const root of cloudStorageRoots) {
+    const rel = path.relative(normPath(root), normCandidate)
+    if (!rel || path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)) continue
+    const segments = rel.split(path.sep)
+    if (segments.length >= 2 && segments[1]?.toLowerCase() === CLOUD_BACKUP_DIR_NAME) return true
+  }
+  return false
+}
+
+function isCloudStorageBackupAncestor(candidate: string, cloudStorageRoots: ReadonlyArray<string>): boolean {
+  const normCandidate = normPath(candidate)
+  for (const root of cloudStorageRoots) {
+    if (normCandidate === normPath(root) || isStrictAncestor(candidate, root)) return true
+    const rel = path.relative(normPath(root), normCandidate)
+    if (!rel || path.isAbsolute(rel) || rel === ".." || rel.startsWith(`..${path.sep}`)) continue
+    // A single provider folder directly under Library/CloudStorage contains <provider>/opencode-backup.
+    if (rel.split(path.sep).length === 1) return true
+  }
+  return false
+}
+
 function dbSiblings(dbFile: string): string[] {
   return [dbFile, `${dbFile}-wal`, `${dbFile}-shm`, `${dbFile}-journal`, `${dbFile}.owner.json`]
 }
@@ -397,6 +422,7 @@ function isSafeAllowedDir(
     readonly deniedDirs: ReadonlyArray<string>
     readonly deniedFiles: ReadonlyArray<string>
     readonly alwaysDeniedFiles: ReadonlyArray<string>
+    readonly cloudStorageRoots: ReadonlyArray<string>
   },
 ): boolean {
   const lexical = path.resolve(candidate)
@@ -415,6 +441,12 @@ function isSafeAllowedDir(
     // Refuse if equal to, inside, or containing any dataRoot (would reopen DB/protected data).
     for (const root of protectedSets.dataRoots) {
       if (isPathInside(root, form) || isStrictAncestor(form, root)) return false
+    }
+    if (
+      isCloudStorageBackupPath(form, protectedSets.cloudStorageRoots) ||
+      isCloudStorageBackupAncestor(form, protectedSets.cloudStorageRoots)
+    ) {
+      return false
     }
     // Refuse if equal to, inside, or containing any protected file or active DB/sidecar.
     for (const file of [...protectedSets.deniedFiles, ...protectedSets.alwaysDeniedFiles]) {
@@ -553,6 +585,11 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ].flatMap(bothForms),
   )
 
+  // Off-machine cloud backup roots (<home>/Library/CloudStorage/<any single provider>/opencode-backup/).
+  // Never hard-code a provider name and never enumerate CloudStorage (which can trigger File Provider
+  // hydration); only the opencode-backup subtree under any single provider folder is denied.
+  const cloudStorageRoots = unique(homes.flatMap((home) => bothForms(path.join(home, "Library", "CloudStorage"))))
+
   // Explicit allowlist under OpenChamber config/data dirs for Chat session folders.
   // Every candidate is validated so a symlinked or misconfigured chats dir can NEVER reopen
   // any protected file, directory, or ancestor containing protected paths.
@@ -563,7 +600,7 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ]),
     ...(env.OPENCHAMBER_DATA_DIR ? [env.OPENCHAMBER_DATA_DIR] : []),
   ])
-  const protectedSets = { dataRoots, deniedDirs, deniedFiles, alwaysDeniedFiles }
+  const protectedSets = { dataRoots, deniedDirs, deniedFiles, alwaysDeniedFiles, cloudStorageRoots }
   const allowedCandidates: Array<{ readonly dir: string; readonly parent?: string }> = [
     ...allowedChatParents.map((parent) => ({ dir: path.join(parent, "chats"), parent })),
     ...(env.OPENCHAMBER_CHATS_DIR ? [{ dir: env.OPENCHAMBER_CHATS_DIR }] : []),
@@ -598,6 +635,7 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     alwaysDeniedFiles,
     allowedDirs,
     protectedAncestors,
+    cloudStorageRoots,
   }
 }
 
@@ -605,6 +643,9 @@ function matchesDirectDeny(candidate: string, policy: Policy): string | undefine
   const normalized = normPath(candidate)
   for (const file of policy.alwaysDeniedFiles) {
     if (normalized === normPath(file)) return "active database or sidecar file"
+  }
+  if (isCloudStorageBackupPath(candidate, policy.cloudStorageRoots)) {
+    return "off-machine cloud backup directory (Library/CloudStorage/*/opencode-backup)"
   }
   const parentNormalized = normPath(path.dirname(candidate))
   const baseName = path.basename(candidate)
@@ -792,7 +833,12 @@ export function stripChildEnv(
     if (stripped.has(upper)) continue
     if (xdgSet.has(upper)) {
       const canon = canonical(value)
-      if (protectedXdgTargets.some((root) => isPathInside(root, canon))) continue
+      if (
+        protectedXdgTargets.some((root) => isPathInside(root, canon)) ||
+        isCloudStorageBackupPath(canon, resolvedPolicy.cloudStorageRoots)
+      ) {
+        continue
+      }
     }
     output[key] = value
   }
@@ -820,6 +866,25 @@ function caseInsensitiveLeafRegex(file: string): string {
   const base = path.basename(file)
   const escapedDir = escapePosixEre(dir)
   return `^${escapedDir}/${caseInsensitivePosixEre(base)}$`
+}
+
+function cloudStorageRootRegex(root: string): string {
+  const base = path.basename(root)
+  const parent = path.dirname(root)
+  if (base.toLowerCase() === "cloudstorage" && path.basename(parent).toLowerCase() === "library") {
+    const grandParent = path.dirname(parent)
+    const prefix = grandParent === path.sep ? "" : escapePosixEre(grandParent)
+    return `${prefix}/${caseInsensitivePosixEre("Library")}/${caseInsensitivePosixEre("CloudStorage")}`
+  }
+  return escapePosixEre(root)
+}
+
+function cloudBackupSubtreeRegex(root: string): string {
+  return `^${cloudStorageRootRegex(root)}/[^/]+/${caseInsensitivePosixEre(CLOUD_BACKUP_DIR_NAME)}(/|$)`
+}
+
+function cloudBackupEntryRegex(root: string): string {
+  return `^${cloudStorageRootRegex(root)}/[^/]+/${caseInsensitivePosixEre(CLOUD_BACKUP_DIR_NAME)}$`
 }
 
 function formatSbplRegex(pattern: string): string {
@@ -870,11 +935,24 @@ export function buildMacosSandboxProfile(policy: Policy): string {
     lines.push(`(deny file-write* (regex ${formatSbplRegex(caseInsensitiveLeafRegex(file))}))`)
   }
 
+  // Off-machine cloud backup subtrees (<home>/Library/CloudStorage/<any single dir>/opencode-backup/).
+  // Single-component wildcard keeps sibling cloud folders writable while protecting all backup
+  // contents (litestream/, full/, db/, state/) without hard-coding any provider name.
+  for (const root of policy.cloudStorageRoots) {
+    lines.push(`(deny file-write* (regex ${formatSbplRegex(cloudBackupSubtreeRegex(root))}))`)
+  }
+
   // 4. Lock allowlist folder entries themselves (e.g. chats/) against unlink/rename/symlink swaps
-  // while still permitting file creation/writes inside them, and lock all protected ancestors.
+  // while still permitting file creation/writes inside them, and lock all protected ancestors
+  // and cloud opencode-backup directory entries against rename/unlink/replacement.
   for (const locked of unique([...policy.allowedDirs, ...policy.protectedAncestors])) {
     lines.push(`(deny file-write-unlink (literal ${JSON.stringify(locked)}))`)
     lines.push(`(deny file-write-create (literal ${JSON.stringify(locked)}))`)
+  }
+  for (const root of policy.cloudStorageRoots) {
+    const entryRegex = formatSbplRegex(cloudBackupEntryRegex(root))
+    lines.push(`(deny file-write-unlink (regex ${entryRegex}))`)
+    lines.push(`(deny file-write-create (regex ${entryRegex}))`)
   }
 
   lines.push("")

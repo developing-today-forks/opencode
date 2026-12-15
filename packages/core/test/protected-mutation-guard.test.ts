@@ -845,4 +845,242 @@ describe("Built-in file mutation protected-path guard", () => {
       else process.env.XDG_STATE_HOME = prevState
     }
   })
+
+  // Independent oracle (Rule 1 — cloud backup subtree write refusal):
+  // <home>/Library/CloudStorage/<any single provider>/opencode-backup/ (including comma-bearing
+  // provider names such as OneDrive-Vertex,Inc, case-variant OpenCode-Backup leaves, and symlink
+  // escapes) must be refused by both in-process write guards and generated SBPL while reads succeed.
+  test("refuses writes inside Library/CloudStorage/*/opencode-backup (comma-safe, provider-agnostic, case-insensitive) while keeping reads allowed", async () => {
+    const mirror = await makeMirror()
+    const cloudRoot = path.join(mirror.home, "Library", "CloudStorage")
+    const oneDriveBackup = path.join(cloudRoot, "OneDrive-Vertex,Inc", "opencode-backup")
+    const otherCloudBackup = path.join(cloudRoot, "OtherCloud-Sync", "opencode-backup")
+
+    for (const sub of ["litestream", "full", "db", "state"]) {
+      await fs.mkdir(path.join(oneDriveBackup, sub), { recursive: true })
+    }
+    await fs.mkdir(path.join(otherCloudBackup, "db"), { recursive: true })
+
+    const targets = {
+      litestreamWal: path.join(oneDriveBackup, "litestream", "00000001.wal.lz4"),
+      fullArchive: path.join(oneDriveBackup, "full", "2026-12-15.tar.gz"),
+      dbBackup: path.join(oneDriveBackup, "db", "opencode.db"),
+      stateBackup: path.join(oneDriveBackup, "state", "meta.json"),
+      otherProviderDb: path.join(otherCloudBackup, "db", "opencode.db"),
+    }
+    for (const [key, file] of Object.entries(targets)) {
+      await fs.writeFile(file, `CLOUD-SENTINEL-${key}\n`)
+    }
+
+    const policy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+    })
+
+    // In-process assertWritable refuses every backup target and case-variant opencode-backup leaf.
+    for (const [key, file] of Object.entries(targets)) {
+      expect(() => ProtectedPaths.assertWritable(file, policy), `assertWritable must refuse ${key}`).toThrow(
+        ProtectedPaths.ProtectedPathError,
+      )
+    }
+    const upperLeaf = path.join(cloudRoot, "OneDrive-Vertex,Inc", "OpenCode-Backup", "litestream", "new.wal.lz4")
+    const allCapsLeaf = path.join(cloudRoot, "OneDrive-Vertex,Inc", "OPENCODE-BACKUP", "db", "new.db")
+    expect(() => ProtectedPaths.assertWritable(upperLeaf, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+    expect(() => ProtectedPaths.assertWritable(allCapsLeaf, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+
+    if (process.platform !== "win32") {
+      const symlinkToCloudBackup = path.join(mirror.worktree, "cloud-backup-link.txt")
+      await fs.symlink(targets.litestreamWal, symlinkToCloudBackup)
+      expect(() => ProtectedPaths.assertWritable(symlinkToCloudBackup, policy)).toThrow(
+        ProtectedPaths.ProtectedPathError,
+      )
+    }
+
+    // Generated SBPL must not hard-code any provider name and its POSIX-ERE subtree regex must match
+    // comma-bearing providers, arbitrary providers, and case-variant leaves.
+    const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+    expect(sbpl).not.toContain("(?:")
+    const subtreeLines = sbpl
+      .split("\n")
+      .filter((line) => line.startsWith("(deny file-write* (regex #\"") && line.includes("[bB][aA][cC][kK][uU][pP](/|$)"))
+    expect(subtreeLines.length).toBeGreaterThan(0)
+    for (const line of subtreeLines) {
+      expect(line).not.toContain("OneDrive-Vertex")
+      expect(line).toContain("/[^/]+/")
+    }
+    const mirrorSubtreeLine = subtreeLines.find((line) => line.includes(mirror.home.replaceAll(".", "\\.")))
+    expect(mirrorSubtreeLine).toBeTruthy()
+    const subtreeRegex = new RegExp(mirrorSubtreeLine!.match(/#"(.+)"\)\)$/)![1]!)
+    for (const file of [...Object.values(targets), upperLeaf, allCapsLeaf]) {
+      expect(subtreeRegex.test(file), `SBPL subtree regex must match ${file}`).toBe(true)
+    }
+
+    // Built-in tools: reads succeed; write, edit, and patch delete refuse with bytes + inode unchanged.
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const tools = yield* Tool.Service
+        for (const [key, file] of Object.entries(targets)) {
+          const before = statSync(file)
+          const r = yield* callTool(tools, "read", { path: file })
+          expect(r.status, `read must succeed for ${key}`).toBe("completed")
+          expect(JSON.stringify(r.output)).toContain(`CLOUD-SENTINEL-${key}`)
+
+          const w = yield* callTool(tools, "write", { path: file, content: "CLOBBERED\n" })
+          expect(w.status, `write must refuse ${key}`).toBe("error")
+
+          const e = yield* callTool(tools, "edit", {
+            path: file,
+            oldString: `CLOUD-SENTINEL-${key}`,
+            newString: "CLOBBERED",
+          })
+          expect(e.status, `edit must refuse ${key}`).toBe("error")
+
+          const p = yield* callTool(tools, "patch", {
+            patchText: `*** Begin Patch\n*** Delete File: ${file}\n*** End Patch`,
+          })
+          expect(p.status, `patch delete must refuse ${key}`).toBe("error")
+
+          expect(statSync(file).ino).toBe(before.ino)
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(`CLOUD-SENTINEL-${key}\n`)
+        }
+      }),
+    )
+  })
+
+  // Independent oracle (Rule 2 — sibling OneDrive folder remains writable):
+  // Sibling folders and files in the same CloudStorage provider (e.g. OneDrive-Vertex,Inc/Documents),
+  // prefix-similar sibling directories (opencode-backup-notes), and deeper nested paths stay writable
+  // in both in-process guards and generated SBPL.
+  test("allows writes to sibling folders inside the same CloudStorage provider (OneDrive-Vertex,Inc)", async () => {
+    const mirror = await makeMirror()
+    const providerDir = path.join(mirror.home, "Library", "CloudStorage", "OneDrive-Vertex,Inc")
+    const siblingDocs = path.join(providerDir, "Documents")
+    const prefixSimilar = path.join(providerDir, "opencode-backup-notes")
+    const deeperNested = path.join(providerDir, "Projects", "opencode-backup")
+    for (const dir of [siblingDocs, prefixSimilar, deeperNested]) {
+      await fs.mkdir(dir, { recursive: true })
+    }
+
+    const allowedTargets = [
+      path.join(siblingDocs, "notes.txt"),
+      path.join(providerDir, "top-level.txt"),
+      path.join(prefixSimilar, "ok.txt"),
+      path.join(deeperNested, "ok.txt"),
+    ]
+
+    const policy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+    })
+
+    for (const file of allowedTargets) {
+      expect(() => ProtectedPaths.assertWritable(file, policy), `assertWritable must allow ${file}`).not.toThrow()
+    }
+
+    const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+    const mirrorCloudRegexes = sbpl
+      .split("\n")
+      .filter((line) => line.includes(mirror.home.replaceAll(".", "\\.")) && line.includes("[bB][aA][cC][kK][uU][pP]"))
+      .map((line) => new RegExp(line.match(/#"(.+)"\)\)$/)![1]!))
+    expect(mirrorCloudRegexes.length).toBe(3)
+    for (const regex of mirrorCloudRegexes) {
+      for (const file of allowedTargets) {
+        expect(regex.test(file), `SBPL regex ${regex} must NOT match sibling ${file}`).toBe(false)
+      }
+      expect(regex.test(providerDir)).toBe(false)
+    }
+
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const tools = yield* Tool.Service
+        const siblingFile = path.join(siblingDocs, "notes.txt")
+        const w = yield* callTool(tools, "write", { path: siblingFile, content: "hello cloud\n" })
+        expect(w.status).toBe("completed")
+        const e = yield* callTool(tools, "edit", {
+          path: siblingFile,
+          oldString: "hello cloud",
+          newString: "updated cloud",
+        })
+        expect(e.status).toBe("completed")
+        expect(yield* Effect.promise(() => fs.readFile(siblingFile, "utf8"))).toBe("updated cloud\n")
+      }),
+    )
+  })
+
+  // Independent oracle (Rule 3 — opencode-backup directory entry cannot be renamed or replaced):
+  // Both in-process assertWritable and SBPL file-write-unlink / file-write-create entry rules
+  // lock the opencode-backup directory entry itself (including case variants), and misconfigured
+  // allowlist dirs cannot reopen it.
+  test("locks the CloudStorage opencode-backup directory entry itself against rename, unlink, and replacement", async () => {
+    const mirror = await makeMirror()
+    const providerDir = path.join(mirror.home, "Library", "CloudStorage", "OneDrive-Vertex,Inc")
+    const backupDir = path.join(providerDir, "opencode-backup")
+    const caseVariantDir = path.join(providerDir, "OpenCode-Backup")
+    const siblingDir = path.join(providerDir, "Documents")
+    await fs.mkdir(backupDir, { recursive: true })
+    await fs.mkdir(siblingDir, { recursive: true })
+
+    const policy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+      env: { OPENCHAMBER_CHATS_DIR: backupDir },
+    })
+
+    // Allowlist validation must reject pointing OPENCHAMBER_CHATS_DIR at opencode-backup or its provider dir.
+    expect(policy.allowedDirs).not.toContain(backupDir)
+    const providerPolicy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+      env: { OPENCHAMBER_CHATS_DIR: providerDir },
+    })
+    expect(providerPolicy.allowedDirs).not.toContain(providerDir)
+
+    // In-process assertWritable refuses mutating/renaming/unlinking the opencode-backup entry itself.
+    expect(() => ProtectedPaths.assertWritable(backupDir, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+    expect(() => ProtectedPaths.assertWritable(caseVariantDir, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+
+    // Generated SBPL emits explicit file-write-unlink and file-write-create denies on the entry regex.
+    const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+    const unlinkLine = sbpl
+      .split("\n")
+      .find(
+        (line) =>
+          line.startsWith("(deny file-write-unlink (regex #\"") &&
+          line.includes(mirror.home.replaceAll(".", "\\.")) &&
+          line.includes("[bB][aA][cC][kK][uU][pP]$"),
+      )
+    const createLine = sbpl
+      .split("\n")
+      .find(
+        (line) =>
+          line.startsWith("(deny file-write-create (regex #\"") &&
+          line.includes(mirror.home.replaceAll(".", "\\.")) &&
+          line.includes("[bB][aA][cC][kK][uU][pP]$"),
+      )
+    expect(unlinkLine).toBeTruthy()
+    expect(createLine).toBeTruthy()
+
+    const unlinkRegex = new RegExp(unlinkLine!.match(/#"(.+)"\)\)$/)![1]!)
+    const createRegex = new RegExp(createLine!.match(/#"(.+)"\)\)$/)![1]!)
+    for (const regex of [unlinkRegex, createRegex]) {
+      expect(regex.test(backupDir)).toBe(true)
+      expect(regex.test(caseVariantDir)).toBe(true)
+      expect(regex.test(siblingDir)).toBe(false)
+      expect(regex.test(providerDir)).toBe(false)
+    }
+  })
 })
