@@ -14,6 +14,11 @@ export interface Entry {
   readonly path: string
   readonly size: number
   readonly mtime: number
+  /**
+   * Opaque object identity and change token, such as device, inode and change time. With equal size and
+   * mtime, a different token still means the file changed (an atomic replacement can keep both).
+   */
+  readonly change?: string
 }
 
 export class ScanError extends Schema.TaggedError<ScanError>()("RepoSearchSource.ScanError", {
@@ -263,7 +268,7 @@ const inventory = (root: string, rg: string, spawner: ChildProcessSpawner["Servi
           { onHalt: (carry) => (carry.length > 0 ? [carry] : []) },
         ),
         Stream.mapEffect((bytes) => entry(root, bytes)),
-        Stream.filter((value): value is Entry => value !== undefined),
+        Stream.filter((value) => value !== undefined),
         Stream.concat(Stream.drain(Stream.fromEffect(finish))),
       )
     }),
@@ -288,7 +293,7 @@ const entry = (root: string, bytes: Uint8Array) =>
     if (!eligiblePath(relative)) return undefined
     const stat = yield* Effect.tryPromise({
       try: () =>
-        fs.lstat(path.join(root, relative)).then(
+        fs.lstat(path.join(root, relative), { bigint: true }).then(
           (value) => value,
           (error: NodeJS.ErrnoException) => {
             if (error.code === "ENOENT") return undefined
@@ -298,18 +303,17 @@ const entry = (root: string, bytes: Uint8Array) =>
       catch: (cause) => new ScanError({ message: `cannot inspect ${relative}: ${String(cause)}` }),
     })
     if (!stat?.isFile()) return undefined
-    return { path: relative, size: stat.size, mtime: stat.mtimeMs } satisfies Entry
+    return {
+      path: relative,
+      size: Number(stat.size),
+      mtime: Number(stat.mtimeNs) / 1e6,
+      change: `${stat.dev}:${stat.ino}:${stat.ctimeNs}`,
+    } satisfies Entry
   })
 
 async function* readFile(root: string, relative: string) {
-  const absolute = path.join(root, relative)
-  if (!eligiblePath(relative)) throw new Error("path is not eligible")
-  const parent = await fs.realpath(path.dirname(absolute))
-  if (parent !== root && !parent.startsWith(root + path.sep)) throw new Error("path escapes the root")
-  // No-follow plus non-blocking: a swapped-in symlink fails, and a swapped-in FIFO cannot block the scan.
-  const handle = await fs.open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  const handle = await openContained(root, relative)
   try {
-    if (!(await handle.stat()).isFile()) throw new Error("not a regular file")
     for (;;) {
       const buffer = new Uint8Array(READ_BYTES)
       const read = await handle.read(buffer, 0, READ_BYTES, null)
@@ -319,4 +323,41 @@ async function* readFile(root: string, relative: string) {
   } finally {
     await handle.close()
   }
+}
+
+/** Test-only pauses around the open, so a path swap can be placed deterministically inside the race window. */
+export interface Interpose {
+  readonly beforeOpen?: () => Promise<void>
+  readonly afterOpen?: () => Promise<void>
+}
+
+/**
+ * Opens a root-relative regular file only if the whole path is canonical inside the root, before and after
+ * the open, and the path still names the opened object. A parent swapped for a symlink and back while
+ * opening is refused before any byte is read, as in Environment's checked local read.
+ */
+export const openContained = async (root: string, relative: string, interpose?: Interpose) => {
+  if (!eligiblePath(relative)) throw new Error("path is not eligible")
+  const absolute = path.join(root, relative)
+  await requireCanonical(absolute)
+  await interpose?.beforeOpen?.()
+  // No-follow plus non-blocking: a final symlink fails, and a swapped-in FIFO cannot block the scan.
+  const handle = await fs.open(absolute, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    await interpose?.afterOpen?.()
+    const opened = await handle.stat()
+    if (!opened.isFile()) throw new Error("not a regular file")
+    await requireCanonical(absolute)
+    const named = await fs.lstat(absolute)
+    if (named.dev !== opened.dev || named.ino !== opened.ino) throw new Error("file was replaced while opening")
+    return handle
+  } catch (cause) {
+    await handle.close()
+    throw cause
+  }
+}
+
+// The root is canonical, so a path that canonicalizes to itself is contained and has no symlink component.
+const requireCanonical = async (absolute: string) => {
+  if ((await fs.realpath(absolute)) !== absolute) throw new Error("path is not canonical inside the root")
 }

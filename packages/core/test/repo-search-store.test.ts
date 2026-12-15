@@ -3,7 +3,7 @@ import { describe, expect } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Stream } from "effect"
+import { Effect, Fiber, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -442,6 +442,73 @@ describeLocal("repository index over a local fixture", () => {
     }),
   )
 
+  it.live("an atomic replacement that keeps size and mtime is still a changed file", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      const file = path.join(root, "file.md")
+      yield* write(root, { "file.md": "alpha old\n" })
+      yield* Effect.promise(() => fs.utimes(file, new Date(0), new Date(0)))
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const source = yield* local(root)
+      yield* store.reconcile(source)
+      const previous = yield* Effect.promise(() => fs.stat(file))
+      yield* write(root, { ".swap": "bravo new\n" })
+      yield* Effect.promise(async () => {
+        await fs.utimes(path.join(root, ".swap"), new Date(0), new Date(0))
+        await fs.rename(path.join(root, ".swap"), file)
+      })
+      const current = yield* Effect.promise(() => fs.stat(file))
+      // The premise: size and mtime alone cannot see this change; only the object identity differs.
+      expect([current.size, current.mtimeMs]).toEqual([previous.size, previous.mtimeMs])
+      expect(current.ino).not.toBe(previous.ino)
+      expect(yield* store.reconcile(source)).toMatchObject({ hashed: 1, chunked: 1, unchanged: 0 })
+      const found = yield* store.search({ root: ref(source), query: "bravo" })
+      expect(found.hits.map((hit) => [hit.path, hit.text])).toEqual([["file.md", "bravo new\n"]])
+      expect((yield* store.search({ root: ref(source), query: "alpha" })).hits).toEqual([])
+    }),
+  )
+
+  describe.skipIf(process.platform === "win32")("contained reads", () => {
+    it.live("refuses a parent swapped to an outside symlink while opening, before reading a byte", () =>
+      Effect.gen(function* () {
+        const dir = yield* temp
+        const root = path.join(dir, "repo")
+        yield* write(root, { "docs/file.md": "inside text\n" })
+        yield* write(dir, { "outside/file.md": "SENTINEL_OUTSIDE_4411\n" })
+        const canonical = yield* Effect.promise(() => fs.realpath(root))
+        const docs = path.join(canonical, "docs")
+        // Deterministic race: swap the parent for a symlink right before open, and swap it back right after.
+        const swapped = Effect.tryPromise(() =>
+          RepoSearchSource.openContained(canonical, "docs/file.md", {
+            beforeOpen: async () => {
+              await fs.rename(docs, `${docs}.real`)
+              await fs.symlink(path.join(dir, "outside"), docs)
+            },
+            afterOpen: async () => {
+              await fs.rm(docs)
+              await fs.rename(`${docs}.real`, docs)
+            },
+          }).then(async (handle) => {
+            const text = (await handle.readFile()).toString("utf8")
+            await handle.close()
+            return text
+          }),
+        )
+        const refused = yield* swapped.pipe(Effect.flip)
+        expect(String(refused.cause)).toContain("replaced while opening")
+        // Without the swap the same open serves the contained file.
+        const source = yield* local(root)
+        const text = yield* Stream.runCollect(source.read("docs/file.md"))
+        expect(Buffer.concat(text).toString("utf8")).toBe("inside text\n")
+        yield* Effect.promise(() => fs.rm(docs, { recursive: true }))
+        yield* Effect.promise(() => fs.symlink(path.join(dir, "outside"), docs))
+        const escaped = yield* Stream.runCollect(source.read("docs/file.md")).pipe(Effect.flip)
+        expect(escaped.message).toContain("not canonical")
+      }),
+    )
+  })
+
   describe.skipIf(!posixUser)("permission errors", () => {
     it.live("an unreadable directory makes the scan partial and keeps its files", () =>
       Effect.gen(function* () {
@@ -573,6 +640,62 @@ describe("repository index over an injected source", () => {
     }),
   )
 
+  it.live("normalizes over every file in the root, so the 401st lexical and 101st dense file can win", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const lexical = "q1 q2 q3 q4 q5 q6 q7 q8 q9"
+      const broad = "t1 t2 t3 t4 t5 t6 t7 t8 t9"
+      const answer = "q1 q2 q3 q4 q5 q6 q7 q8 t9"
+      const files = memory("/virtual/repo", {
+        ...Object.fromEntries(
+          Array.from({ length: 400 }, (_, index) => [`a${String(index).padStart(3, "0")}.md`, lexical]),
+        ),
+        ...Object.fromEntries(
+          Array.from({ length: 100 }, (_, index) => [`b${String(index).padStart(3, "0")}.md`, broad]),
+        ),
+        "z000.md": answer,
+      })
+      const model = recording((text, purpose) =>
+        purpose === "query" || text === broad ? [1, 0] : text === answer ? [0.9, Math.sqrt(0.19)] : [0, 1],
+      )
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      yield* store.reconcile(files.source)
+      yield* store.embed({ root: ref(files.source), embedder: model.embedder })
+      const result = yield* store.search({
+        root: ref(files.source),
+        query: lexical,
+        embedder: model.embedder,
+        limit: 3,
+      })
+      // Oracle: equal-length bodies and equal FTS5 term weights give z 8/9 of a's BM25, so z blends to
+      // .75 * 8/9 + .25 * .9; the 400 lexical leaders score .75 and the 100 dense-only files .25.
+      // Vectors are stored as float32, so the document's .9 component is Math.fround(.9).
+      expect(result.hits.map((hit) => hit.path)).toEqual(["z000.md", "a000.md", "a001.md"])
+      const expected = [0.75 * (8 / 9) + 0.25 * Math.fround(0.9), 0.75, 0.75]
+      result.hits.forEach((hit, index) => expect(hit.score).toBeCloseTo(expected[index]!, 9))
+    }),
+  )
+
+  it.live("an interrupted reconcile never keeps an earlier complete status", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const files = memory("/virtual/repo", { "one.md": "one marker\n", "two.md": "two marker\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      expect((yield* store.reconcile(files.source)).status.scan).toBe("complete")
+      const interrupted = {
+        ...files.source,
+        inventory: Stream.concat(Stream.take(files.source.inventory, 1), Stream.fromEffect(Effect.interrupt)),
+      }
+      yield* Fiber.await(yield* store.reconcile(interrupted).pipe(Effect.forkChild({ startImmediately: true })))
+      expect(yield* store.status(ref(files.source))).toMatchObject({
+        scan: "partial",
+        scanError: "reconcile did not finish",
+        files: 2,
+      })
+      expect((yield* store.reconcile(files.source)).status).toMatchObject({ scan: "complete", files: 2 })
+    }),
+  )
+
   it.live("a file without a vector contributes nothing on the semantic channel", () =>
     Effect.gen(function* () {
       const dir = yield* temp
@@ -633,6 +756,23 @@ describe("repository index over an injected source", () => {
       const short = yield* store.embed({ root: ref(second.source), embedder: recording(() => [1]).embedder })
       expect(short.status.embeddings).toEqual({ embedded: 0, pending: 0, failed: 1 })
       expect(tableCounts(path.join(dir, "index.sqlite")).vectors).toBe(0)
+    }),
+  )
+
+  it.effect("reconcile alone does not renew fourteen-day retention; search does", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const reconciled = memory("/virtual/reconciled", { "one.md": "one marker\n" })
+      const searched = memory("/virtual/searched", { "two.md": "two marker\n" })
+      yield* store.reconcile(reconciled.source)
+      yield* store.reconcile(searched.source)
+      yield* TestClock.adjust(13 * DAY)
+      yield* store.reconcile(reconciled.source)
+      yield* store.search({ root: ref(searched.source), query: "marker" })
+      yield* TestClock.adjust(2 * DAY)
+      const pruned = yield* store.prune({ state: () => Effect.succeed("present") })
+      expect(pruned.roots).toEqual([ref(reconciled.source)])
     }),
   )
 
