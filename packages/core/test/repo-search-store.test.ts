@@ -1549,6 +1549,41 @@ describe("repository index over an injected source", () => {
     )
   }
 
+  it.effect("reconcile pause preserves the last known unreadable coverage until a complete pass replaces it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/pause-unreadable", { "a.md": "alpha steady\n", "blocked.md": "blocked old\n" })
+      yield* store.reconcile(files.source)
+      files.set("blocked.md", "blocked fresh but unreadable\n")
+      const unreadable: RepoSearchSource.Source = {
+        ...files.source,
+        read: (relative) =>
+          relative === "blocked.md"
+            ? Stream.fail(new RepoSearchSource.ReadError({ path: relative, message: "fixture read denied" }))
+            : files.source.read(relative),
+      }
+      const previous = yield* store.reconcile(unreadable)
+      expect(previous.status).toMatchObject({ scan: "complete", unreadable: 1, files: 2 })
+
+      const flag = { paused: false }
+      const source: RepoSearchSource.Source = {
+        ...unreadable,
+        inventory: oneByOne([{ path: "a.md", size: Buffer.byteLength("alpha steady\n"), mtime: 0 }], () => {
+          flag.paused = true
+        }),
+      }
+      const paused = yield* store.reconcile(source, { pause: Effect.sync(() => (flag.paused ? "idle" : undefined)) })
+      // No new file read failed in this partial pass, but the previously unreadable content is still served stale.
+      expect(paused).toMatchObject({ paused: "idle", unreadable: 0, removed: 0 })
+      expect(paused.status).toMatchObject({ scan: "partial", unreadable: 1, files: 2 })
+      expect((yield* store.search({ root: ref(files.source), query: "old" })).hits[0]?.text).toBe("blocked old\n")
+
+      const recovered = yield* store.reconcile(files.source)
+      expect(recovered.status).toMatchObject({ scan: "complete", unreadable: 0, files: 2 })
+    }),
+  )
+
   it.effect("reconcile pre-work pause never subscribes inventory and leaves a complete root untouched", () =>
     Effect.gen(function* () {
       const dir = yield* temp

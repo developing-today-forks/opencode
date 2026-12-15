@@ -509,7 +509,8 @@ const make = (sql: SqlClient): Interface => {
           ),
         )
         if (paused !== undefined)
-          yield* sql`UPDATE root SET scan = 'partial', scan_error = ${partial}, unreadable = ${counts.unreadable}
+          // A partial pass cannot prove older unreadable files recovered; retain the known coverage lower bound.
+          yield* sql`UPDATE root SET scan = 'partial', scan_error = ${partial}, unreadable = max(unreadable, ${counts.unreadable})
             WHERE id = ${rootID}`
         else if (partial !== undefined)
           yield* sql`UPDATE root SET scan = 'partial', scan_error = ${partial}, unreadable = ${counts.unreadable},
