@@ -151,7 +151,9 @@ const validate = (request: MediaProtocol.Addressed<Request>, model: Capabilities
   if (
     request.timestamps === undefined ||
     request.timestamps === "none" ||
-    model.timestamps.includes(request.timestamps)
+    (request.timestamps === "segment+word"
+      ? model.timestamps.includes("segment") && model.timestamps.includes("word")
+      : model.timestamps.includes(request.timestamps))
   )
     return Effect.void
   return Effect.fail(route.unsupported("media.timestamps", `${id} does not return ${request.timestamps} timestamps`))
@@ -192,7 +194,12 @@ const fromRequest = Effect.fn("OpenAITranscription.fromRequest")(function* (requ
       languages: model.languageField === "languages" && request.language !== undefined ? [request.language] : undefined,
       prompt: request.prompt,
       response_format: responseFormat,
-      timestamp_granularities: responseFormat === "verbose_json" ? [request.timestamps] : undefined,
+      timestamp_granularities:
+        responseFormat === "verbose_json"
+          ? request.timestamps === "segment+word"
+            ? ["segment", "word"]
+            : [request.timestamps]
+          : undefined,
       // Diarizing audio longer than 30 seconds requires a chunking strategy.
       chunking_strategy: model.diarize ? "auto" : undefined,
       stream: streamsEvents(request) ? true : undefined,

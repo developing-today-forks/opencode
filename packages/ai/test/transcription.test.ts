@@ -361,6 +361,40 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("requests Deepgram utterances for combined segment+word timestamps and returns both (#3104)", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const words = [
+        { word: "Hello", start: 0, end: 0.4, confidence: 0.9, punctuated_word: "Hello" },
+        { word: "there.", start: 0.4, end: 1, confidence: 0.8, punctuated_word: "there." },
+      ]
+      const response = yield* Transcription.generate({ model: deepgram, audio, timestamps: "segment+word" }).pipe(
+        Effect.provide(
+          layer((request) =>
+            observe(calls, request).pipe(
+              Effect.as(
+                json(request, {
+                  metadata: { request_id: "dg_2", duration: 1 },
+                  results: {
+                    channels: [{ alternatives: [{ transcript: "Hello there.", words }] }],
+                    utterances: [{ start: 0, end: 1, transcript: "Hello there.", words }],
+                  },
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(new URL(calls[0].url).searchParams.get("utterances")).toBe("true")
+      expect(response.segments).toEqual([{ text: "Hello there.", startSeconds: 0, endSeconds: 1 }])
+      expect(response.words).toEqual([
+        { text: "Hello", startSeconds: 0, endSeconds: 0.4, confidence: 0.9 },
+        { text: "there.", startSeconds: 0.4, endSeconds: 1, confidence: 0.8 },
+      ])
+    }),
+  )
+
   it.effect("does not double Deepgram's versioned baseURL", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []

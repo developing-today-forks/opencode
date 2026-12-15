@@ -88,7 +88,10 @@ const query = (request: Request) =>
         detect_language: request.language === undefined ? true : undefined,
         // `diarize=true` is deprecated in favor of choosing a diarization model.
         diarize_model: request.diarize === true ? "latest" : undefined,
-        utterances: request.diarize === true || request.timestamps === "segment" ? true : undefined,
+        utterances:
+          request.diarize === true || request.timestamps === "segment" || request.timestamps === "segment+word"
+            ? true
+            : undefined,
       },
       request.native,
     ) ?? {},
