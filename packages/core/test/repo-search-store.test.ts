@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Fiber, Scheduler, Sink, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Option, Scheduler, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -1629,6 +1629,139 @@ describe("repository index over an injected source", () => {
       ).toEqual(beforeRoot)
     }),
   )
+
+  it.effect("a stalled rg stdout pull after a NUL-aligned record fails as partial without sweeping unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first kestrel\n", "two.md": "second kestrel\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0"),
+      })
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: 2 })
+
+      const secondPullEntered = yield* Deferred.make<void>()
+      const stalledStdout = Stream.make(new TextEncoder().encode("one.md\0")).pipe(
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(secondPullEntered, undefined).pipe(Effect.andThen(Effect.never))),
+        ),
+      )
+      const stalled = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(stalledStdout),
+      })
+
+      const fiber = yield* store.reconcile(stalled).pipe(Effect.forkChild)
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          // Wait until the second upstream pull is actually parked, then advance TestClock past the per-pull bound.
+          yield* Deferred.await(secondPullEntered)
+          yield* TestClock.adjust(RepoSearchSource.INVENTORY_PULL_TIMEOUT)
+          yield* TestClock.adjust("1 second")
+          const completed = yield* TestClock.withLive(Effect.timeoutOption(Fiber.await(fiber), "500 millis"))
+          expect(Option.isSome(completed)).toBe(true)
+          if (Option.isNone(completed)) return
+          expect(Exit.isSuccess(completed.value)).toBe(true)
+          if (!Exit.isSuccess(completed.value)) return
+          const partial = completed.value.value
+          expect(partial.removed).toBe(0)
+          expect(partial.status).toMatchObject({ scan: "partial", files: 2 })
+          expect(partial.status.scanError).toContain("stalled")
+          const kept = yield* store.search({ root: ref(initial), query: "kestrel" })
+          expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+        }),
+        Fiber.interrupt(fiber),
+      )
+    }),
+  )
+
+  it.effect("stdout EOF with stalled rg completion fails as partial without sweeping unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first ibis\n", "two.md": "second ibis\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0"),
+      })
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: 2 })
+      const waiting = yield* Deferred.make<void>()
+      const stalled = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(
+          Stream.make(new TextEncoder().encode("one.md\0")),
+          // A real handle waits for inherited stderr to close even when stdout has reached EOF.
+          Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+      })
+      const fiber = yield* store.reconcile(stalled).pipe(Effect.forkChild)
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(waiting)
+        yield* TestClock.adjust(RepoSearchSource.INVENTORY_PULL_TIMEOUT)
+        yield* TestClock.adjust("1 second")
+        const completed = yield* TestClock.withLive(Effect.timeoutOption(Fiber.join(fiber), "500 millis"))
+        expect(Option.isSome(completed)).toBe(true)
+        if (Option.isNone(completed)) return
+        expect(completed.value.removed).toBe(0)
+        expect(completed.value.status).toMatchObject({ scan: "partial", files: 2 })
+        expect(completed.value.status.scanError).toContain("stalled waiting for exit")
+        const kept = yield* store.search({ root: ref(initial), query: "ibis" })
+        expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+      }).pipe(Effect.ensuring(Fiber.interrupt(fiber)))
+    }),
+  )
+
+  it.effect("a slow downstream file read exceeding the per-pull timeout still completes the inventory", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first osprey\n", "two.md": "second osprey\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const encoder = new TextEncoder()
+      const readCompleted = yield* Deferred.make<void>()
+      const multiChunkStdout = Stream.make(encoder.encode("one.md\0")).pipe(
+        Stream.concat(
+          Stream.fromEffect(Deferred.await(readCompleted).pipe(Effect.as(encoder.encode("two.md\0")))),
+        ),
+      )
+      const base = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(multiChunkStdout),
+      })
+      let held = false
+      const slowConsumer: RepoSearchSource.Source = {
+        ...base,
+        read: (relative) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              if (!held && relative === "one.md") {
+                held = true
+                // Hold downstream file reading longer than the 30s upstream per-pull timeout (2x+).
+                yield* TestClock.adjust("65 seconds")
+                yield* TestClock.withLive(Effect.sleep("10 millis"))
+                yield* Deferred.succeed(readCompleted, undefined)
+              }
+              return base.read(relative)
+            }),
+          ),
+      }
+
+      const result = yield* store.reconcile(slowConsumer)
+      expect(held).toBe(true)
+      expect(result.status).toMatchObject({ scan: "complete", files: 2 })
+      expect(result.status.scanError).toBeUndefined()
+      const found = yield* store.search({ root: ref(base), query: "osprey" })
+      expect(found.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+    }),
+  )
 })
 
 const oneByOne = <A>(items: ReadonlyArray<A>, before?: (item: A, index: number) => void): Stream.Stream<A> =>
@@ -1656,21 +1789,26 @@ const fileDocIDs = (file: string) =>
     ).map((row) => [row.path, row.document_id]),
   )
 
-const fakeRgSpawner = (stdout: string) =>
+const fakeRgStreamSpawner = (
+  stdout: Stream.Stream<Uint8Array>,
+  exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+) =>
   ChildProcessSpawner.make(() =>
     Effect.succeed(
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         stdin: Sink.drain,
-        stdout: Stream.make(new TextEncoder().encode(stdout)),
+        stdout,
         stderr: Stream.empty,
         all: Stream.empty,
         getInputFd: () => Sink.drain,
         getOutputFd: () => Stream.empty,
         isRunning: Effect.succeed(false),
-        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        exitCode,
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
       }),
     ),
   )
+
+const fakeRgSpawner = (stdout: string) => fakeRgStreamSpawner(Stream.make(new TextEncoder().encode(stdout)))

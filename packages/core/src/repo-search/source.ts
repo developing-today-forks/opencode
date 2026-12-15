@@ -258,6 +258,8 @@ export const eligiblePath = (relative: string) => {
 // Hidden files are code too; .git internals are not. Ignore files apply even outside a Git checkout.
 const RG_ARGS = ["--files", "--null", "--hidden", "--no-require-git", "--no-config", "--glob", "!.git"]
 const READ_BYTES = 64 * 1024
+/** Conservative per-upstream-pull no-progress bound (never a total-scan or downstream-hashing deadline). */
+export const INVENTORY_PULL_TIMEOUT = "30 seconds"
 
 /** The host filesystem: an rg inventory honoring ignore files, and no-follow reads confined to the canonical root. */
 export const local = Effect.fn("RepoSearchSource.local")(function* (input: {
@@ -296,8 +298,8 @@ const inventory = (root: string, rg: string, spawner: ChildProcessSpawner["Servi
   Stream.unwrap(
     Effect.gen(function* () {
       const scanError = (cause: unknown) => new ScanError({ message: `ripgrep inventory failed: ${String(cause)}` })
-      // Ripgrep emits a finite file inventory and leaves no descendant holding stdout; keep draining after exit so
-      // slow per-file indexing cannot silently truncate paths under the spawner's default post-exit deadline.
+      // Keep draining finite inventories after exit so slow indexing cannot truncate paths under the default
+      // post-exit deadline. A PATH wrapper may leave inherited pipes open; no-progress bounds below fail closed.
       const handle = yield* spawner
         .spawn(ChildProcess.make(rg, RG_ARGS, { cwd: root, extendEnv: true, stdin: "ignore" }))
         .pipe(Effect.provideService(CrossSpawnSpawner.PostExitDrainMs, false), Effect.mapError(scanError))
@@ -308,14 +310,40 @@ const inventory = (root: string, rg: string, spawner: ChildProcessSpawner["Servi
       )
       let trailing = false
       const finish = Effect.gen(function* () {
-        const code = yield* handle.exitCode.pipe(Effect.mapError(scanError))
+        const code = yield* handle.exitCode.pipe(
+          Effect.mapError(scanError),
+          Effect.timeoutOrElse({
+            duration: INVENTORY_PULL_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new ScanError({
+                  message: `ripgrep inventory stalled waiting for exit after ${INVENTORY_PULL_TIMEOUT}`,
+                }),
+              ),
+          }),
+        )
         // 1 means no files; 2 means some directory or ignore file could not be read.
         if (code !== 0 && code !== 1)
           return yield* new ScanError({ message: `ripgrep exited ${code}: ${yield* Fiber.join(stderr)}` })
         if (trailing) return yield* new ScanError({ message: "ripgrep inventory ended with an incomplete path" })
       })
-      return handle.stdout.pipe(
-        Stream.mapError(scanError),
+      // Time only a demanded pull. Stream.timeoutOrElse prefetches and can charge downstream hashing time
+      // against a pending next read, truncating an otherwise healthy inventory.
+      return Stream.transformPull(handle.stdout.pipe(Stream.mapError(scanError)), (pull) =>
+        Effect.succeed(
+          pull.pipe(
+            Effect.timeoutOrElse({
+              duration: INVENTORY_PULL_TIMEOUT,
+              orElse: () =>
+                Effect.fail(
+                  new ScanError({
+                    message: `ripgrep inventory stalled without output for ${INVENTORY_PULL_TIMEOUT}`,
+                  }),
+                ),
+            }),
+          ),
+        ),
+      ).pipe(
         Stream.mapAccum(
           () => new Uint8Array(0),
           (carry, piece) => {

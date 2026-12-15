@@ -3,7 +3,7 @@ import { describe, expect } from "bun:test"
 import { existsSync, readdirSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Scope, Stream } from "effect"
+import { Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Embeddings } from "@opencode/core/embeddings"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -16,7 +16,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { tmpdir } from "./fixture/tmpdir"
-import { advance } from "./lib/clock"
+import { advance, drain } from "./lib/clock"
 import { it } from "./lib/effect"
 
 const describeLocal = Bun.which("rg") || existsSync(path.join(Global.Path.bin, "rg")) ? describe : describe.skip
@@ -69,13 +69,16 @@ const fakes = (global: string, home?: string) =>
       gate: undefined as
         | { readonly entered: Deferred.Deferred<void>; readonly gate: Deferred.Deferred<void> }
         | undefined,
+      queryGate: undefined as
+        | { readonly entered: Deferred.Deferred<void>; readonly gate: Deferred.Deferred<void> }
+        | undefined,
     }
     const embedder = (space = state.space): RepoSearchStore.Embedder => ({
       space,
       dimensions: 3,
       embed: (inputs, purpose) =>
         Effect.gen(function* () {
-          const gate = purpose === "document" ? state.gate : undefined
+          const gate = purpose === "document" ? state.gate : state.queryGate
           if (gate) {
             yield* Deferred.succeed(gate.entered, undefined)
             yield* Deferred.await(gate.gate)
@@ -632,6 +635,246 @@ describeLocal("RepoSearch service", () => {
           hooked(before),
         )
       }),
+  )
+
+  it.effect("drops current and reused coverage when a watch invalidates a reused query in flight", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      const passes = { count: 0, slow: false }
+      const before = Effect.suspend(() => {
+        passes.count++
+        return passes.slow ? TestClock.adjust("200 millis") : Effect.void
+      })
+      yield* withService(
+        fake,
+        (service, index) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            yield* search(held.claim, project, "invoices")
+            yield* settled(index, project, fake)
+            fake.state.active.clear()
+            yield* Queue.clear(fake.activeCalls)
+            passes.slow = true
+            yield* search(held.claim, project, "invoices")
+            yield* take(fake.activeCalls, 1)
+            const control = yield* search(held.claim, project, "invoices")
+            expect([passes.count, control.coverage.state, control.coverage.reused]).toEqual([
+              2,
+              "current",
+              { ageMs: 0 },
+            ])
+            yield* take(fake.activeCalls, 1)
+
+            const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
+            fake.state.queryGate = gate
+            const pending = yield* search(held.claim, project, "invoices").pipe(Effect.forkChild)
+            yield* Deferred.await(gate.entered)
+            expect(passes.count).toBe(2)
+            const watch = yield* Queue.take(fake.watches)
+            yield* write(project, { "docs/billing.md": "# Refunds\n\nRefunds are processed on request.\n" })
+            yield* Queue.clear(fake.activeCalls)
+            yield* Queue.offer(watch.updates, { path: path.join(project, "docs/billing.md"), type: "update" })
+            yield* take(fake.activeCalls, 1)
+            yield* Deferred.succeed(gate.gate, undefined)
+            const invalidated = yield* Fiber.join(pending)
+            // Oracle: a watched change after the reuse decision makes the old answer's freshness unknown.
+            expect(invalidated.coverage.state).toBe("stale")
+            expect(invalidated.coverage.reused).toBeUndefined()
+            expect(passes.count).toBe(2)
+
+            fake.state.queryGate = undefined
+            const fresh = yield* search(held.claim, project, "refunds")
+            expect(fresh.coverage.state).toBe("current")
+            expect(fresh.coverage.reused).toBeUndefined()
+            expect(fresh.hits[0]?.path).toBe("docs/billing.md")
+            expect(passes.count).toBe(3)
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        hooked(before),
+      )
+    }),
+  )
+
+  it.effect("invalidates a large root on an ambiguous directory event with an excluded-looking filename", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const moved = yield* temp("repo-search-moved-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, { ...FILES, "app.env.production/notes.md": "Distinct walrus notes\n" })
+      const fake = yield* fakes(global)
+      fake.state.active.clear()
+      const passes = { count: 0, slow: false }
+      const before = Effect.suspend(() => {
+        passes.count++
+        return passes.slow ? TestClock.adjust("200 millis") : Effect.void
+      })
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            yield* search(held.claim, project, "walrus")
+            passes.slow = true
+            yield* search(held.claim, project, "walrus")
+            const control = yield* search(held.claim, project, "walrus")
+            expect([passes.count, control.hits[0]?.path, control.coverage.reused]).toEqual([
+              2,
+              "app.env.production/notes.md",
+              { ageMs: 0 },
+            ])
+            yield* Effect.promise(() => fs.rename(path.join(project, "app.env.production"), path.join(moved, "notes")))
+            const watch = yield* Queue.take(fake.watches)
+            // The Node backend can name only the moved directory, not the eligible file underneath it.
+            yield* Queue.offer(watch.updates, { path: path.join(project, "app.env.production"), type: "update" })
+            yield* drain
+            const removed = yield* search(held.claim, project, "walrus")
+            expect(removed.hits).toEqual([])
+            expect(removed.coverage.reused).toBeUndefined()
+            expect(removed.coverage.state).toBe("current")
+            expect(passes.count).toBe(3)
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        hooked(before),
+      )
+    }),
+  )
+
+  it.effect(
+    "keeps missing-root recovery within one monotonic budget when wall time rolls back during a reused query",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, FILES)
+        const fake = yield* fakes(global)
+        fake.state.active.clear()
+        fake.state.unavailable = "no model"
+        const base = yield* Clock.Clock
+        const fault = { armed: false, wallOffset: 0 }
+        const clock: Clock.Clock = {
+          ...base,
+          currentTimeMillisUnsafe: () => base.currentTimeMillisUnsafe() + fault.wallOffset,
+          currentTimeMillis: Effect.map(base.currentTimeMillis, (now) => now + fault.wallOffset),
+          currentTimeNanosUnsafe: () => base.currentTimeNanosUnsafe() + BigInt(fault.wallOffset) * 1_000_000n,
+          currentTimeNanos: Effect.map(base.currentTimeNanos, (now) => now + BigInt(fault.wallOffset) * 1_000_000n),
+        }
+        const prunedDuringQuery = RepoSearchIndex.node.replace(
+          RepoSearchIndex.node.mapLayer((layer) =>
+            Layer.effect(
+              RepoSearchIndex.Service,
+              Effect.map(RepoSearchIndex.Service, (index) =>
+                RepoSearchIndex.Service.of({
+                  filename: index.filename,
+                  store: Effect.map(index.store, (store) => ({
+                    ...store,
+                    search: (input) =>
+                      Effect.gen(function* () {
+                        if (fault.armed) {
+                          fault.armed = false
+                          yield* TestClock.adjust("2 seconds")
+                          fault.wallOffset = -60_000
+                          const db = new Database(indexFile(global))
+                          db.run("DELETE FROM file")
+                          db.run("DELETE FROM root")
+                          db.close()
+                        }
+                        return yield* store.search(input)
+                      }),
+                  })),
+                }),
+              ),
+            ).pipe(Layer.provide(layer)),
+          ),
+        )
+        const passes = { count: 0, slow: false, hold: false }
+        const entered = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const before = Effect.suspend(() => {
+          passes.count++
+          if (passes.hold) return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+          return passes.slow ? TestClock.adjust("200 millis") : Effect.void
+        })
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              yield* search(held.claim, project, "invoices")
+              passes.slow = true
+              yield* search(held.claim, project, "invoices")
+              const control = yield* search(held.claim, project, "invoices")
+              expect([passes.count, control.coverage.reused]).toEqual([2, { ageMs: 0 }])
+              passes.hold = true
+              fault.armed = true
+              const started = yield* Clock.monotonicTimeNanos
+              const pending = yield* search(held.claim, project, "invoices").pipe(Effect.forkChild)
+              yield* Deferred.await(entered)
+              expect(fault.wallOffset).toBe(-60_000)
+              yield* TestClock.adjust("3 seconds")
+              const completed = yield* TestClock.withLive(Effect.timeoutOption(Fiber.join(pending), "500 millis"))
+              // Oracle: 2s in the query leaves only 3s for recovery, regardless of Unix time correction.
+              expect(Option.isSome(completed)).toBe(true)
+              if (Option.isNone(completed)) return
+              expect((yield* Clock.monotonicTimeNanos) - started).toBe(5_000_000_000n)
+              expect(completed.value.coverage.state).toBe("warming")
+              expect(completed.value.coverage.reused).toBeUndefined()
+              expect(passes.count).toBe(3)
+              yield* Scope.close(held.scope, Exit.void)
+            }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined))),
+          hooked(before),
+          [prunedDuringQuery],
+        ).pipe(Effect.provideService(Clock.Clock, clock))
+      }),
+  )
+
+  it.effect("reports partial content coverage for unreadable files in a complete enumeration, then recovers", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      fake.state.active.clear()
+      const fault = { unreadable: false }
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            const initial = yield* search(held.claim, project, "invoices")
+            expect(initial.coverage.state).toBe("current")
+            yield* write(project, { "docs/billing.md": "# Refunds\n\nRefunds are processed on request.\n" })
+            fault.unreadable = true
+            const partial = yield* search(held.claim, project, "invoices")
+            // Oracle: traversal completed, but retained old content cannot be advertised as fully current.
+            expect(partial.coverage).toMatchObject({
+              state: "partial",
+              status: { scan: "complete", files: 3, unreadable: 1 },
+            })
+            expect(partial.coverage.status.scanError).toBeUndefined()
+            expect(partial.hits[0]?.path).toBe("docs/billing.md")
+            fault.unreadable = false
+            const recovered = yield* search(held.claim, project, "refunds")
+            expect(recovered.coverage).toMatchObject({ state: "current", status: { scan: "complete", unreadable: 0 } })
+            expect(recovered.hits[0]?.path).toBe("docs/billing.md")
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        {
+          source: (input) =>
+            RepoSearchSource.local(input).pipe(
+              Effect.map((source) => ({
+                ...source,
+                read: (relative) =>
+                  fault.unreadable && relative === "docs/billing.md"
+                    ? Stream.fail(new RepoSearchSource.ReadError({ path: relative, message: "fixture read refused" }))
+                    : source.read(relative),
+              })),
+            ),
+        },
+      )
+    }),
   )
 
   it.effect(

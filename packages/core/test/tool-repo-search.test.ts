@@ -690,6 +690,48 @@ describeSearch("repo_search tool", () => {
     }),
   )
 
+  it.live("describes unreadable-only partial coverage without inventing a failed enumeration", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-project-")
+      const global = yield* temp("repo-search-global-")
+      const harness = yield* fakes
+      const result: RepoSearch.Result = {
+        root: project,
+        method: "lexical",
+        hits: [],
+        coverage: {
+          state: "partial",
+          watch: "watching",
+          status: { scan: "complete", files: 3, chunks: 3, unreadable: 1 },
+        },
+      }
+      yield* withTools(
+        {
+          directory: project,
+          global,
+          fakes: harness,
+          replacements: [
+            RepoSearch.node.replace(
+              Layer.succeed(RepoSearch.Service, {
+                claim: Effect.succeed({ search: () => Effect.succeed(result) }),
+              }),
+            ),
+          ],
+        },
+        ({ registry }) =>
+          Effect.gen(function* () {
+            const answer = yield* executeTool(registry, call({ query: "invoices" }))
+            expect(answer.status).toBe("completed")
+            expect(answer.output.coverage).toMatchObject({ state: "partial", scan: "complete", unreadable: 1 })
+            expect(text(answer)).toContain("Index partial")
+            expect(text(answer)).toContain("1 files could not be read")
+            expect(text(answer)).not.toContain("last scan was partial")
+            expect(text(answer)).not.toContain("unknown error")
+          }),
+      )
+    }),
+  )
+
   it.live("adds its guidance to every final prompt only when the tool is offered", () =>
     Effect.gen(function* () {
       const project = yield* temp("repo-search-project-")

@@ -78,7 +78,7 @@ const DESCRIPTION = [
   "Search a local directory's docs and code by meaning and keywords, ranked 75% BM25 and 25% local Snowflake Arctic embeddings.",
   "Use it to find where something is implemented, configured or documented when you do not know exact names; use grep for exact text and glob for file names.",
   "`path` chooses the directory to search, which is indexed as its own root; it is not a filter on a larger root's results.",
-  "Returns ranked file and line snippets, the ranking method used, and index coverage: current, warming (still indexing; results cover files indexed so far), partial (the scan could not read everything) or stale (no live file watch or the last reconciliation failed).",
+  "Returns ranked file and line snippets, the ranking method used, and index coverage: current, warming (still indexing; results cover files indexed so far), partial (the scan could not read everything) or stale (freshness is unknown).",
   "Snippets are excerpts; confirm exact claims with read or grep.",
 ].join(" ")
 
@@ -282,7 +282,7 @@ const notes = (result: RepoSearch.Result) => {
     ...(result.coverage.state === "warming"
       ? ["Indexing is still running; results cover only the files indexed so far."]
       : []),
-    ...(result.coverage.state === "partial"
+    ...(result.coverage.state === "partial" && status.scan === "partial"
       ? [
           `The last scan was partial (${status.scanError ?? "unknown error"}); some files may be missing or out of date.`,
         ]

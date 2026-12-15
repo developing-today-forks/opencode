@@ -65,12 +65,17 @@ previous complete scan as current.
 
 Lexical scanning checks activity before each entry and between read pieces in both hashing and
 ingestion. A foreground caller without an active Session may make progress while its timed wait is
-open; missing-root recovery shares the same five-second deadline. Once no foreground waiter or
+open; missing-root recovery shares the same monotonic five-second deadline. Once no foreground waiter or
 requesting Session remains active, scanning records a resumable partial pause, rolls back an
 unfinished file, retains completed files and unseen old mappings, and does no pruning or embedding.
 A new search or Session-start event resumes the dirty root by stat without rehashing committed files.
 Expected snapshot-inspection failures likewise stay typed pauses or lexical fallbacks, not defects
 that terminate the root worker.
+
+A watched change during a reused query removes the reuse claim and degrades freshness, even if a
+background pass has already cleared the dirty marker. Directory-only watch events invalidate eligible
+descendants regardless of whether the directory name looks like an excluded file. Complete traversal
+with unreadable files is partial content coverage; the raw traversal status remains `complete`.
 
 ## Retrieval and resource bounds
 
@@ -103,6 +108,10 @@ This is admission control, not a hard post-allocation memory guarantee.
 
 `LOCAL_EMBED_SNAPSHOT` can select an existing local Arctic snapshot. Search does not download one;
 a missing or unusable snapshot produces explicitly labeled lexical-only results instead.
+The verified package is immutable and its int8 graph is self-contained. Fingerprinting covers the
+configured graph, tokenizer files and the conventional `${graph}_data` companion, not arbitrary ONNX
+external-data manifests (#3234). Mutable internal-link ABA during loading (#3233) and suspended
+split-profile lease takeover (#3235) remain explicit follow-ups, not guarantees of this default slice.
 
 ## Agent surface and disable
 

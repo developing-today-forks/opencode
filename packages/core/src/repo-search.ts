@@ -44,8 +44,8 @@ export class SearchError extends Schema.TaggedError<SearchError>()("RepoSearch.S
 export interface Coverage {
   /**
    * `current`: a complete scan under a live watch. `warming`: the scan or reconciliation is still running.
-   * `partial`: the last scan could not traverse everything. `stale`: freshness is unknown (no live watch or the
-   * last reconciliation failed).
+   * `partial`: the last scan could not traverse or read everything. `stale`: freshness is unknown (a change during
+   * a reused query, no live watch or the last reconciliation failed).
    */
   readonly state: "current" | "warming" | "partial" | "stale"
   readonly watch: "watching" | "unavailable" | "lost"
@@ -131,6 +131,8 @@ interface Root {
   watch: Coverage["watch"]
   /** Something may have changed since the last reconciliation started. */
   dirty: boolean
+  /** Watch invalidations, including those a background reconciliation clears while a query is in flight. */
+  invalidation: number
   /** Resolved when the reconciliation after the current one finishes; a search waiting on it forces that run. */
   next: Deferred.Deferred<void> | undefined
   /** Resolved when the running reconciliation finishes. */
@@ -281,7 +283,7 @@ export const layerWith = (options: Options = {}) =>
       const wake = (root: Root) => void Queue.offerUnsafe(root.wake, undefined)
 
       /** Waits for the reconciliation a dirty root needs, or one already running; true when it outlasted the wait. */
-      const settle = (root: Root, deadline: number) =>
+      const settle = (root: Root, deadline: bigint) =>
         Effect.gen(function* () {
           const waiting = root.dirty ? (root.next ??= Deferred.makeUnsafe<void>()) : root.current
           if (!waiting) return false
@@ -291,9 +293,11 @@ export const layerWith = (options: Options = {}) =>
               wake(root)
             }),
             () =>
-              Clock.currentTimeMillis.pipe(
+              Clock.monotonicTimeNanos.pipe(
                 Effect.flatMap((now) =>
-                  Deferred.await(waiting).pipe(Effect.timeoutOption(Math.max(0, deadline - now))),
+                  Deferred.await(waiting).pipe(
+                    Effect.timeoutOption(Duration.nanos(deadline > now ? deadline - now : 0n)),
+                  ),
                 ),
                 Effect.map(Option.isNone),
               ),
@@ -321,6 +325,7 @@ export const layerWith = (options: Options = {}) =>
               wake: yield* Queue.sliding<void>(1),
               watch: "unavailable",
               dirty: true,
+              invalidation: 0,
               next: undefined,
               current: undefined,
               waiters: 0,
@@ -348,6 +353,7 @@ export const layerWith = (options: Options = {}) =>
                       // The store reconciles whole roots by stat and hashes only changed files, so a boolean is the
                       // bounded dirty set: any number of changes collapses into one reconciliation.
                       root.dirty = true
+                      root.invalidation++
                       wake(root)
                     }),
                   ),
@@ -356,6 +362,7 @@ export const layerWith = (options: Options = {}) =>
                   Effect.sync(() => {
                     root.watch = root.watch === "watching" ? "lost" : "unavailable"
                     root.dirty = true
+                    root.invalidation++
                     Deferred.doneUnsafe(ready, Effect.void)
                   }),
                 ),
@@ -419,6 +426,7 @@ export const layerWith = (options: Options = {}) =>
               ? now - root.scannedAt
               : undefined
           const reused = age !== undefined && age >= 0 && age <= SCAN_REUSE_MS ? age : undefined
+          const invalidation = root.invalidation
           if (reused === undefined) root.dirty = true
           const query = withStore((store) =>
             Effect.gen(function* () {
@@ -431,8 +439,8 @@ export const layerWith = (options: Options = {}) =>
             }),
           )
           const reconciling = root.dirty || root.current !== undefined
-          // A missing-root rebuild shares this deadline instead of adding another five-second foreground wait.
-          const deadline = now + Duration.toMillis(RECONCILE_WAIT)
+          // Share a monotonic deadline across recovery; wall-clock corrections only affect reported scan age.
+          const deadline = (yield* Clock.monotonicTimeNanos) + Duration.toNanosUnsafe(RECONCILE_WAIT)
           let warming = yield* settle(root, deadline)
           let answer = yield* query
           // A root pruned or deleted since its last scan has no rows: rebuild it rather than answer empty.
@@ -448,13 +456,14 @@ export const layerWith = (options: Options = {}) =>
           if ("embedder" in resolved && root.paused?.kind === "model") root.paused = undefined
           // The worker embeds after the reconciliation this search requested; otherwise resume pending embedding now.
           if (!reconciling) wake(root)
+          const invalidated = reused !== undefined && root.invalidation !== invalidation
           const state: Coverage["state"] = warming
             ? "warming"
-            : root.reconcileError !== undefined
+            : root.reconcileError !== undefined || invalidated
               ? "stale"
               : result.status.scan === "never"
                 ? "warming"
-                : result.status.scan === "partial"
+                : result.status.scan === "partial" || result.status.unreadable > 0
                   ? "partial"
                   : root.watch !== "watching"
                     ? "stale"
@@ -471,7 +480,7 @@ export const layerWith = (options: Options = {}) =>
               status: result.status,
               ...(root.reconcileError ? { reconcileError: root.reconcileError } : {}),
               ...(root.paused && root.paused.kind !== "idle" ? { paused: root.paused.message } : {}),
-              ...(reused !== undefined && !warming && !missing ? { reused: { ageMs: reused } } : {}),
+              ...(reused !== undefined && !warming && !missing && !invalidated ? { reused: { ageMs: reused } } : {}),
             },
           } satisfies Result
         })
@@ -507,7 +516,8 @@ const relevant = (root: string, file: string) => {
   const relative = path.relative(root, file)
   if (relative === "") return true
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return false
-  return RepoSearchSource.eligiblePath(relative.replaceAll(path.sep, "/"))
+  // Node's backend can report only a directory name. Apply subtree exclusions, not final-filename rules.
+  return RepoSearchSource.eligiblePath(`${relative.replaceAll(path.sep, "/")}/_`)
 }
 
 interface Guard {

@@ -557,17 +557,20 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     command: ChildProcess.StandardCommand,
     proc: NodeChildProcess.ChildProcess,
     closed: ExitSignal,
+    exited: ExitSignal,
     stopOutput: Deferred.Deferred<void>,
     terminating: Deferred.Deferred<void>,
     opts: ChildProcess.KillOptions | undefined,
   ) => {
+    // Observe bounded post-exit drain completion (stopOutput) only after actual child exit, so graceful SIGTERM
+    // kill settles when a detached descendant holds stdio while still waiting/escalating while the child is alive.
+    const settled = Effect.raceFirst(
+      Deferred.await(closed),
+      Deferred.await(stopOutput).pipe(Effect.andThen(Deferred.await(exited))),
+    )
     const terminate = (signal: NodeJS.Signals) =>
       Effect.catch(killGroup(command, proc, signal), () => killOne(command, proc, signal)).pipe(
-        Effect.andThen(
-          signal === "SIGKILL"
-            ? Effect.raceFirst(Deferred.await(closed), Deferred.await(stopOutput))
-            : Deferred.await(closed),
-        ),
+        Effect.andThen(settled),
         Effect.asVoid,
       )
     const attempt = Effect.andThen(Deferred.succeed(terminating, undefined), terminate(opts?.killSignal ?? "SIGTERM"))
@@ -635,7 +638,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
                   }
                 }
                 yield* Effect.ignore(
-                  stop(command, proc, closed, stopOutput, terminating, {
+                  stop(command, proc, closed, exited, stopOutput, terminating, {
                     killSignal: command.options.killSignal,
                     forceKillAfter: command.options.forceKillAfter ?? RELEASE_FORCE_KILL_AFTER,
                   }),
@@ -679,7 +682,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               // Node reports a signal whenever the exit code is null.
               return Effect.fail(toPlatformError("exitCode", new KilledBySignal(signal!), command))
             }),
-            kill: (opts?: ChildProcess.KillOptions) => stop(command, proc, closed, stopOutput, terminating, opts),
+            kill: (opts?: ChildProcess.KillOptions) =>
+              stop(command, proc, closed, exited, stopOutput, terminating, opts),
             unref: Effect.sync(() => {
               if (ref) {
                 proc.unref()
