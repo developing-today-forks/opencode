@@ -61,6 +61,11 @@ pub enum Request {
         group_id: String,
         output_path: PathBuf,
         metadata: PipeMetadata,
+        /// Stable idempotency key chosen by the client before the first attempt (#3169).
+        /// A retry carrying the same key returns the original process instead of
+        /// spawning a duplicate. Absent for clients that predate the key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
     },
     List {
         mode: ProcessMode,

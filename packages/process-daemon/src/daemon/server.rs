@@ -617,6 +617,7 @@ fn dispatch(
             group_id,
             output_path,
             metadata,
+            request_id,
         } => Response::Created {
             process: service.create_pipe(CreatePipe {
                 program,
@@ -626,6 +627,7 @@ fn dispatch(
                 group_id,
                 output_path,
                 metadata,
+                request_id,
             })?,
         },
         Request::List { mode } => Response::Processes {
@@ -1075,6 +1077,7 @@ mod tests {
                 group_id: "test".into(),
                 output_path,
                 metadata: Default::default(),
+                request_id: None,
             },
         ) {
             Response::Created { process } => process,
@@ -1093,6 +1096,41 @@ mod tests {
         )
         .unwrap();
         stream
+    }
+
+    #[test]
+    fn create_pipe_retry_with_same_request_id_does_not_duplicate() {
+        // #3169: a create_pipe that completes after the client timed out must be
+        // reconciled by its request id, not spawned again on retry.
+        let daemon = TestDaemon::start(Duration::from_secs(60), TEST_HANDOFF, NO_SAFETY_NET);
+        std::fs::create_dir_all(&daemon.root).unwrap();
+        let output_path = daemon.root.join("dedupe.out");
+        let request = |daemon: &TestDaemon| {
+            match daemon.send(
+                &mut daemon.connect(),
+                Request::CreatePipe {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "sleep 5".into()],
+                    cwd: "/".into(),
+                    env: Default::default(),
+                    group_id: "test".into(),
+                    output_path: output_path.clone(),
+                    metadata: Default::default(),
+                    request_id: Some("retry-key-3169".into()),
+                },
+            ) {
+                Response::Created { process } => process,
+                response => panic!("create_pipe: {response:?}"),
+            }
+        };
+        let first = request(&daemon);
+        let second = request(&daemon);
+        assert_eq!(first.id, second.id);
+        let listed = match daemon.send(&mut daemon.connect(), Request::List { mode: crate::service::ProcessMode::Pipe }) {
+            Response::Processes { processes } => processes,
+            response => panic!("list: {response:?}"),
+        };
+        assert_eq!(listed.len(), 1);
     }
 
     #[test]
