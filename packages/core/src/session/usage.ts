@@ -104,7 +104,9 @@ export const hasTokens = (usage: Usage | undefined): usage is Usage =>
 export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]): Money.USD | undefined => {
   const reported = reportedCost(usage)
   if (reported !== undefined) return reported
-  if (!hasTokens(usage)) return
+  // Output-only usage cannot establish the fresh-input charge. A measured zero
+  // is evidence; an omitted bucket is not. Reported USD above needs no tokens.
+  if (!hasTokens(usage) || usage.nonCachedInputTokens === undefined) return
   const billed = tokens(usage)
   const context = usage.contextTokens === undefined ? undefined : safe(usage.contextTokens)
   if (!selectCost(costs, billed, context)) return

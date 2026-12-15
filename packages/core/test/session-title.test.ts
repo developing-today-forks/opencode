@@ -279,7 +279,7 @@ it.effect("generates a title from the sole user message and renames the session"
     const attempts = yield* db.select().from(RouteAttemptTable).all()
     // Same independent USD/M golden as the title receipt; no missing auxiliary cost.
     expect(attempts).toHaveLength(1)
-    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233)
+    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233, 10)
   }),
 )
 

@@ -15,6 +15,9 @@ const costs = [
 test("ledger cost keeps missing usage/prices unknown and explicit reported zero known", () => {
   expect(SessionUsage.ledgerCost(undefined, costs)).toBeUndefined()
   expect(SessionUsage.ledgerCost(new Usage({}), costs)).toBeUndefined()
+  // Output-only usage cannot establish the fresh-input charge; explicit input zero can.
+  expect(SessionUsage.ledgerCost(new Usage({ outputTokens: 10 }), costs)).toBeUndefined()
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 0, outputTokens: 10 }), costs)).toBe(Money.USD.make(0.00002))
   expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000 }), [])).toBeUndefined()
   expect(SessionUsage.ledgerCost(new Usage({ cost: 0 }), [])).toBe(Money.USD.zero)
   expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0.25 }), costs)).toBe(Money.USD.make(0.25))

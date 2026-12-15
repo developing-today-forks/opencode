@@ -367,7 +367,7 @@ it.effect(
       expect(result.cost).toBeCloseTo(0.000088)
       // Independent golden: 60 input + 10 output + 30 read + 10 write at fixture USD/M rates.
       expect(attempts).toHaveLength(1)
-      expect(attempts[0]?.cost_usd).toBeCloseTo(0.000088)
+      expect(attempts[0]?.cost_usd).toBeCloseTo(0.000088, 10)
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")

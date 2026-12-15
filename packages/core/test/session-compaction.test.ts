@@ -750,7 +750,7 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("display-only-output")
     // Oracle: independent USD/M golden for this fixture also reaches the auxiliary attempt.
     expect(attempts).toHaveLength(1)
-    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233)
+    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233, 10)
     // The compaction message carries its own request usage so clients can show what compacting cost.
     expect(yield* store.context(sessionID)).toMatchObject([
       {

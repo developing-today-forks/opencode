@@ -2333,7 +2333,9 @@ export type RouteAttemptStatsOutput = {
     readonly tokensReasoning: number
     readonly tokensCacheRead: number
     readonly tokensCacheWrite: number
-    readonly costUsd: number
+    readonly costUsd: number | null
+    readonly knownCostUsd: number
+    readonly unknownCostRequests: number
     readonly cacheSavingsUsd: number
     readonly sessions: number
     readonly first: number | null
