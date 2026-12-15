@@ -1,18 +1,19 @@
 export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
-import { sqliteLayer } from "#sqlite"
+import { retainWal, sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { closeSync, existsSync, openSync } from "node:fs"
 import { chmod } from "node:fs/promises"
 import { isAbsolute, join } from "path"
+import { DatabaseDamage } from "./damage.js"
 import { DatabaseMigration } from "./migration.js"
+import { DatabasePreflight } from "./preflight.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
-const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
-type DatabaseShape = Effect.Success<typeof makeDatabase>
+type DatabaseShape = Effect.Success<ReturnType<typeof EffectDrizzleSqlite.makeWithDefaults>>
 
 export interface Interface {
   db: DatabaseShape
@@ -31,7 +32,13 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // releasing object's I/O context, where its first storage call is rejected as
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
-// embedders and tests, which must not pick up the user's credentials.
+// embedders and tests, which must not pick up the user's credentials. Such a file also must not lose its schema to a
+// fresh bootstrap, and its WAL is retained when the database turns out damaged.
+interface DatabaseFile {
+  readonly filename: string
+  readonly retainWal?: (filename: string) => void
+}
+
 interface BackendCapabilities {
   readonly supportsTuningPragmas: boolean
   readonly supportsForeignKeyToggle: boolean
@@ -39,14 +46,18 @@ interface BackendCapabilities {
 
 const databaseLayer = (
   lock: Effect.Effect<Semaphore.Semaphore>,
-  legacyCredentials = false,
+  file?: DatabaseFile,
   // Every bundled backend (bun, node, turso) supports both; workerd is detected as a Durable Object below.
   capabilities: BackendCapabilities = { supportsTuningPragmas: true, supportsForeignKeyToggle: true },
 ) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
-      const db = yield* makeDatabase
+      // Fail-stop: after the first corruption or I/O error every statement is rejected, so the server stops
+      // accepting work it can't persist instead of running on as if healthy. See damage.ts.
+      const db = yield* EffectDrizzleSqlite.makeWithDefaults({
+        guard: DatabaseDamage.guard(file?.filename ?? ":memory:", file?.retainWal),
+      })
       // An injected Durable Object client may run under a non-workerd module condition in tests.
       const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
 
@@ -60,7 +71,12 @@ const databaseLayer = (
       // Durable Object SQLite always enforces foreign keys and rejects the pragma.
       if (capabilities.supportsForeignKeyToggle && !durableObject) yield* db.run("PRAGMA foreign_keys = ON")
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(
+        Effect.gen(function* () {
+          if (file) yield* DatabasePreflight.requireSchema(db, file.filename)
+          yield* DatabaseMigration.apply(db, { legacyCredentials: file !== undefined })
+        }),
+      )
 
       return { db }
     }).pipe(Effect.orDie),
@@ -92,7 +108,8 @@ export function layer(options: Options = { path: ":memory:" }) {
       const provide = (filename: string) =>
         databaseLayer(
           filename === ":memory:" ? Semaphore.make(1) : Effect.succeed(lockFor(filename)),
-          filename !== ":memory:",
+          // TursoDB keeps its own WAL layout, which a bun:sqlite or node:sqlite connection must not open.
+          filename === ":memory:" ? undefined : { filename, retainWal: turso ? undefined : retainWal },
           turso
             ? {
                 supportsTuningPragmas: turso.supportsTuningPragmas,
@@ -103,6 +120,8 @@ export function layer(options: Options = { path: ":memory:" }) {
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
       const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
+      // Before anything opens, creates or chmods the file, so a refusal leaves it exactly as found.
+      yield* Effect.promise(() => DatabasePreflight.check(file))
       yield* Effect.promise(() => restrictToOwner(file))
       // TursoDB materializes its WAL file on open, after the pre-open chmod
       // above, with the process umask instead of the database's mode (#2505).
