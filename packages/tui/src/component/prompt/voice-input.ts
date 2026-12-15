@@ -138,6 +138,34 @@ export async function loadVoiceFile(
   return { bytes }
 }
 
+/** The stopped-recording path (§6.1): the same pre-read cap check as
+ * /voice-file, under the recording's fixed name/media type. A capture
+ * from a fallback recorder (e.g. arecord at CD quality) can exceed the
+ * upload cap several times over, so the on-disk size is validated
+ * before the file is buffered; `io.read` is invoked only once the size
+ * check passes. The caller owns polling for the finalized WAV and
+ * removing the temporary file. */
+export async function loadVoiceRecording(
+  registration: TranscriptionModelRegistration,
+  file: string,
+  io: {
+    stat: (path: string) => Promise<{ size: number }>
+    read: (path: string) => Promise<Uint8Array>
+  },
+): Promise<{ bytes: Uint8Array } | { problem: string }> {
+  const info = await io.stat(file).catch(() => undefined)
+  if (!info) return { problem: `Could not read ${file}. Check the path and try again.` }
+  const problem = validateVoiceAudio(registration, {
+    name: "microphone recording (wav)",
+    mediaType: "audio/wav",
+    size: info.size,
+  })
+  if (problem) return { problem }
+  const bytes = await io.read(file).catch(() => undefined)
+  if (!bytes) return { problem: `Could not read ${file}. Check the path and try again.` }
+  return { bytes }
+}
+
 /** The §5.3 pre-submit surfacing: whether the audio leaves this machine
  * for the resolved registration, and whose retention policy then
  * applies. Shown in the review state before any submission happens. */

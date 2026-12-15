@@ -10,6 +10,7 @@ import {
   submitVoiceTranscriptionStream,
   VOICE_RESPONSE_MAX_BYTES,
   loadVoiceFile,
+  loadVoiceRecording,
   validateVoiceAudio,
   voiceMediaType,
   voicePrivacyNotice,
@@ -112,6 +113,31 @@ describe("/voice-file loading (§5.1/§5.2 pre-read cap check)", () => {
     })
     expect("problem" in loaded && loaded.problem).toContain("Could not read")
     expect(reads).toBe(0)
+  })
+})
+
+describe("stopped-recording loading (§6.1 pre-read cap check)", () => {
+  test("an oversized recording is rejected from its stat size before read is ever called", async () => {
+    let reads = 0
+    // A full-length arecord capture at CD quality is ~101 MiB, over four
+    // times the default registration's 25 MiB upload cap.
+    const loaded = await loadVoiceRecording(registration, "/tmp/opencode-voice.wav", {
+      stat: async () => ({ size: 105_840_000 }),
+      read: async () => {
+        reads++
+        return new Uint8Array(105_840_000)
+      },
+    })
+    expect("problem" in loaded && loaded.problem).toContain("25 MiB")
+    expect(reads).toBe(0)
+  })
+
+  test("a recording under the cap is read and returned", async () => {
+    const loaded = await loadVoiceRecording(registration, "/tmp/opencode-voice.wav", {
+      stat: async () => ({ size: 4 }),
+      read: async () => new Uint8Array([1, 2, 3, 4]),
+    })
+    expect("bytes" in loaded && loaded.bytes).toEqual(new Uint8Array([1, 2, 3, 4]))
   })
 })
 
