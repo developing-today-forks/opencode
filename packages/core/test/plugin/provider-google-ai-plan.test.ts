@@ -430,6 +430,63 @@ it.effect("bounds error-body inspection with a status-only fallback on oversized
   }),
 )
 
+it.effect("falls back on a body read error and survives a rejecting body cancel (#3191)", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const respond = (response: Response) =>
+      hooks
+        .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
+        .pipe(
+          Effect.flatMap((event) =>
+            Effect.promise(async () => ({
+              status: event.response.status,
+              retryAfter: event.response.headers.get("retry-after"),
+              body: await event.response.text(),
+            })),
+          ),
+        )
+
+    // The body stream fails mid-read: the hook still replaces the response
+    // with the status-only fallback instead of dying or classifying.
+    const unreadable = yield* respond(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new Error("connection reset while reading"))
+          },
+          cancel() {
+            return Promise.reject(new Error("cancel failed"))
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json", "Retry-After": "42" } },
+      ),
+    )
+    expect(unreadable).toMatchObject({ status: 429, retryAfter: "42" })
+    expect(unreadable.body).toContain("Google request failed (429).")
+
+    // A classifiable body whose cancel rejects: the rewrite still lands.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            JSON.stringify({ error: { message: "User location is not supported for the API use." } }),
+          ),
+        )
+        controller.close()
+      },
+      cancel() {
+        return Promise.reject(new Error("cancel failed"))
+      },
+    })
+    const rewritten = yield* respond(
+      new Response(stream, { status: 400, headers: { "content-type": "application/json" } }),
+    )
+    expect(rewritten.status).toBe(402)
+    expect(rewritten.body).toContain("isn't available in your region")
+  }),
+)
+
 it.effect("retries transient errors twice, 2s then 4s", () =>
   Effect.gen(function* () {
     yield* fixture
