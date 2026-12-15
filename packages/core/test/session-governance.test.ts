@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Option } from "effect"
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises"
 import os from "os"
 import path from "path"
@@ -337,6 +337,71 @@ describe("Markdown-defined agents in governance (#1107)", () => {
     },
     60_000,
   )
+
+  test(
+    "child creation reads an uninitialized location's agent default instead of the parent's model",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-cold-"))
+      try {
+        await mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
+        await writeFile(path.join(root, "opencode.json"), "{}")
+        await writeFile(
+          path.join(root, ".opencode", "agents", "pinned.md"),
+          ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
+        )
+        const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
+        const parent = SessionSchema.Info.make({
+          id: SessionSchema.ID.make("ses_cold_parent"),
+          projectID: Project.ID.global,
+          model: model("parent"),
+          cost: Money.USD.zero,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+          location: ref,
+        })
+        const result = await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const locations = yield* LocationServiceMap.Service
+              // Nothing boots the location first: this is the cold path.
+              const passive = yield* GovernanceConfig.load(locations, ref)
+              const initialized = yield* GovernanceConfig.load(locations, ref, { initialize: true })
+              const checked = (entries: readonly Entry[]) =>
+                ModelGovernance.checkedModel(entries, { parent, agent: Agent.ID.make("pinned") })
+              return { passive: checked(passive.entries), initialized: checked(initialized.entries) }
+            }).pipe(
+              Effect.provide(
+                buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels]),
+              ),
+            ),
+          ),
+        )
+        // The passive read of a cold location sees no agents, so the parent's
+        // model stands in for the agent's default: the bug child creation hit.
+        expect(result.passive?.id).toBe(Model.ID.make("parent"))
+        expect(result.initialized?.id).toBe(Model.ID.make("pinned"))
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+    60_000,
+  )
+
+  test("a crash while initializing falls back to the passive read instead of failing creation", async () => {
+    const ref = Location.Ref.make({ directory: AbsolutePath.make("/crashing") })
+    const result = await Effect.runPromise(
+      GovernanceConfig.load(
+        {
+          contextEffect: () => Effect.die(new Error("boot crashed")),
+          contextEffectOption: () => Effect.succeed(Option.none()),
+        },
+        ref,
+        { initialize: true },
+      ),
+    )
+    expect(result.entries).toEqual([])
+    expect(result.catalog).toBeUndefined()
+  })
 
   test("a Markdown-defined agent is governed through directory expansion", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-"))
