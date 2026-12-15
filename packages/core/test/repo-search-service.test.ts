@@ -3,12 +3,13 @@ import { describe, expect } from "bun:test"
 import { existsSync, readdirSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Queue, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { RepoSearch } from "@opencode/core/repo-search"
 import { RepoSearchEmbedding } from "@opencode/core/repo-search-embedding"
 import { RepoSearchIndex } from "@opencode/core/repo-search-index"
+import { RepoSearchSource } from "@opencode/core/repo-search/source"
 import { RepoSearchStore } from "@opencode/core/repo-search/store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -46,7 +47,11 @@ interface FakeWatch {
 
 const fakes = (global: string, home?: string) =>
   Effect.gen(function* () {
-    const embedCalls: Array<{ readonly inputs: ReadonlyArray<string>; readonly purpose: string }> = []
+    const embedCalls: Array<{
+      readonly inputs: ReadonlyArray<string>
+      readonly purpose: string
+      readonly space: string
+    }> = []
     const memoryCalls = yield* Queue.unbounded<void>()
     const activeCalls = yield* Queue.unbounded<void>()
     const watches = yield* Queue.unbounded<FakeWatch>()
@@ -61,8 +66,8 @@ const fakes = (global: string, home?: string) =>
         | { readonly entered: Deferred.Deferred<void>; readonly gate: Deferred.Deferred<void> }
         | undefined,
     }
-    const embedder = (): RepoSearchStore.Embedder => ({
-      space: state.space,
+    const embedder = (space = state.space): RepoSearchStore.Embedder => ({
+      space,
       dimensions: 3,
       embed: (inputs, purpose) =>
         Effect.gen(function* () {
@@ -71,7 +76,7 @@ const fakes = (global: string, home?: string) =>
             yield* Deferred.succeed(gate.entered, undefined)
             yield* Deferred.await(gate.gate)
           }
-          embedCalls.push({ inputs: [...inputs], purpose })
+          embedCalls.push({ inputs: [...inputs], purpose, space })
           return inputs.map(vectorFor)
         }),
     })
@@ -179,10 +184,32 @@ const write = (root: string, files: Record<string, string>) =>
 
 type Fakes = Effect.Success<ReturnType<typeof fakes>>
 
-const withService = <A, E, R>(fake: Fakes, body: (service: RepoSearch.Interface) => Effect.Effect<A, E, R>) =>
+const withService = <A, E, R>(
+  fake: Fakes,
+  body: (service: RepoSearch.Interface) => Effect.Effect<A, E, R>,
+  options?: RepoSearch.Options,
+) =>
   Effect.gen(function* () {
     return yield* body(yield* RepoSearch.Service)
-  }).pipe(Effect.provide(AppNodeBuilder.build(LayerNode.group([RepoSearch.node]), fake.replacements)))
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(
+        LayerNode.group([options ? RepoSearch.configured(options) : RepoSearch.node]),
+        fake.replacements,
+      ),
+    ),
+  )
+
+/**
+ * The real local source with a test hook run each time its inventory starts, such as holding it on a deferred or
+ * advancing the test clock to stand in for a slow stat pass.
+ */
+const hooked = (before: Effect.Effect<void>): RepoSearch.Options => ({
+  source: (input) =>
+    RepoSearchSource.local(input).pipe(
+      Effect.map((source) => ({ ...source, inventory: Stream.unwrap(Effect.as(before, source.inventory)) })),
+    ),
+})
 
 /** A claim in its own closeable scope, as a Location holds one. */
 const claim = (service: RepoSearch.Interface) =>
@@ -195,10 +222,10 @@ const take = <A>(queue: Queue.Queue<A, never>, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => Queue.take(queue))
 
 /**
- * After a fresh root's first search with its Session active: the drain behind the reconciliation checks admission
- * before its one batch and after it, and the drain the search's own wake started checks once and finds nothing left.
+ * After a fresh root's first search with its Session active, the drain that follows the search's reconciliation
+ * checks admission before its one batch and again before finding nothing left.
  */
-const settled = (fake: Fakes) => take(fake.memoryCalls, 3)
+const settled = (fake: Fakes) => take(fake.memoryCalls, 2)
 
 const documents = (fake: Fakes) =>
   fake.embedCalls.filter((entry) => entry.purpose === "document").flatMap((entry) => entry.inputs)
@@ -251,8 +278,8 @@ describeLocal("RepoSearch service", () => {
           // The search itself still reconciles: it is waiting for the result.
           const first = yield* search(held.claim, project, "invoices")
           expect(first.hits.map((hit) => hit.path)).toEqual(["docs/billing.md"])
-          // One activity check after the reconcile and one for the wake after the search; both find nobody active.
-          yield* take(fake.activeCalls, 2)
+          // One activity check after the search's reconciliation finds nobody active.
+          yield* take(fake.activeCalls, 1)
           expect(fake.embedCalls).toEqual([])
           expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
 
@@ -286,8 +313,8 @@ describeLocal("RepoSearch service", () => {
         Effect.gen(function* () {
           const held = yield* claim(service)
           yield* search(held.claim, project, "invoices")
-          // The drain after reconciling and the one the search woke each stop at the first admission check.
-          yield* take(fake.memoryCalls, 2)
+          // The drain after the search's reconciliation stops at its first admission check.
+          yield* take(fake.memoryCalls, 1)
           const paused = yield* search(held.claim, project, "invoices")
           yield* take(fake.memoryCalls, 1)
           expect(fake.embedCalls).toEqual([])
@@ -320,9 +347,14 @@ describeLocal("RepoSearch service", () => {
           expect(documents(fake)).toHaveLength(3)
 
           fake.state.space = "test-space/service-v2"
+          // Hold the first new-space batch so this search observes the switch before anything is re-embedded.
+          const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
+          fake.state.gate = gate
           const switched = yield* search(held.claim, project, "invoices")
           expect(switched.method).toBe("lexical")
           expect(switched.coverage.status.embeddings).toEqual({ embedded: 0, pending: 3, failed: 0 })
+          fake.state.gate = undefined
+          yield* Deferred.succeed(gate.gate, undefined)
           yield* take(fake.memoryCalls, 2)
           expect(documents(fake)).toHaveLength(6)
           expect(inspect(global, (db) => db.query("SELECT key FROM space ORDER BY id").all())).toEqual([
@@ -362,6 +394,278 @@ describeLocal("RepoSearch service", () => {
           yield* settled(fake)
           expect(documents(fake)).toHaveLength(3)
           yield* Scope.close(next.scope, Exit.void)
+        }),
+      )
+    }),
+  )
+
+  it.effect("re-resolves the model before every batch, so a drain never continues under a superseded space", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(
+        project,
+        Object.fromEntries(
+          Array.from({ length: 12 }, (_, index) => [`docs/note-${index}.md`, `Distinct note ${index}\n`]),
+        ),
+      )
+      const fake = yield* fakes(global)
+      const gate = { entered: yield* Deferred.make<void>(), gate: yield* Deferred.make<void>() }
+      fake.state.gate = gate
+      yield* withService(fake, (service) =>
+        Effect.gen(function* () {
+          const held = yield* claim(service)
+          yield* search(held.claim, project, "note")
+          yield* Deferred.await(gate.entered)
+          // The snapshot is replaced while the first batch (8 of 12 inputs) is in flight.
+          fake.state.space = "test-space/service-v2"
+          fake.state.gate = undefined
+          yield* Deferred.succeed(gate.gate, undefined)
+          // Admission before each remaining batch: two batches of the new space, then nothing left.
+          yield* take(fake.memoryCalls, 4)
+          expect(fake.embedCalls.map((call) => [call.space, call.inputs.length])).toEqual([
+            ["test-space/service-v1", 8],
+            ["test-space/service-v2", 8],
+            ["test-space/service-v2", 4],
+          ])
+          yield* Scope.close(held.scope, Exit.void)
+        }),
+      )
+    }),
+  )
+
+  it.effect("rebuilds a held root that retention pruned after another root's reconciliation", () =>
+    Effect.gen(function* () {
+      const first = yield* temp("repo-search-svc-")
+      const second = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(first, FILES)
+      yield* write(second, { "README.md": "Deployment runbook for the staging cluster\n" })
+      const fake = yield* fakes(global)
+      yield* withService(fake, (service) =>
+        Effect.gen(function* () {
+          const held = yield* claim(service)
+          yield* search(held.claim, first, "invoices")
+          yield* settled(fake)
+          yield* TestClock.adjust("15 days")
+          yield* search(held.claim, second, "runbook")
+          expect(inspect(global, (db) => db.query("SELECT path FROM root").all())).toEqual([{ path: second }])
+          const again = yield* search(held.claim, first, "invoices")
+          expect({
+            first: again.hits[0]?.path,
+            state: again.coverage.state,
+            files: again.coverage.status.files,
+          }).toEqual({ first: "docs/billing.md", state: "current", files: 3 })
+          yield* Scope.close(held.scope, Exit.void)
+        }),
+      )
+    }),
+  )
+
+  it.effect("sees a Git info/exclude change on the next search, which no root watch reports", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, { "visible.md": "visible walrus\n", "other.md": "other notes\n" })
+      const init = Bun.spawnSync(["git", "init", "--quiet", project])
+      expect(init.exitCode).toBe(0)
+      const fake = yield* fakes(global)
+      fake.state.active.clear()
+      yield* withService(fake, (service) =>
+        Effect.gen(function* () {
+          const held = yield* claim(service)
+          expect((yield* search(held.claim, project, "walrus")).hits.map((hit) => hit.path)).toEqual(["visible.md"])
+          yield* write(project, { ".git/info/exclude": "visible.md\n" })
+          const after = yield* search(held.claim, project, "walrus")
+          expect({ hits: after.hits.map((hit) => hit.path), state: after.coverage.state }).toEqual({
+            hits: [],
+            state: "current",
+          })
+          yield* Scope.close(held.scope, Exit.void)
+        }),
+      )
+    }),
+  )
+
+  it.effect("answers as warming once a reconciliation outlasts the wait, then current when it finishes", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      fake.state.active.clear()
+      const entered = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const hold = { first: true }
+      const before = Effect.suspend(() => {
+        if (!hold.first) return Effect.void
+        hold.first = false
+        return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+      })
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            const pending = yield* search(held.claim, project, "invoices").pipe(Effect.forkChild)
+            // The search registered its wait before the worker started this inventory.
+            yield* Deferred.await(entered)
+            yield* TestClock.adjust(RepoSearch.RECONCILE_WAIT)
+            const warming = yield* Fiber.join(pending)
+            expect({ state: warming.coverage.state, hits: warming.hits }).toEqual({ state: "warming", hits: [] })
+            yield* Deferred.succeed(gate, undefined)
+            const current = yield* search(held.claim, project, "invoices")
+            expect({ state: current.coverage.state, first: current.hits[0]?.path }).toEqual({
+              state: "current",
+              first: "docs/billing.md",
+            })
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        hooked(before),
+      )
+    }),
+  )
+
+  it.effect(
+    "reuses a large root's complete scan for 30 seconds, labels its age, and lets a watch event override it",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, FILES)
+        const fake = yield* fakes(global)
+        fake.state.active.clear()
+        const passes = { count: 0, slow: false }
+        // Stands in for a large root: each name and stat pass takes 200 ms of (test) time.
+        const before = Effect.suspend(() => {
+          passes.count++
+          return passes.slow ? TestClock.adjust("200 millis") : Effect.void
+        })
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              yield* search(held.claim, project, "invoices")
+              passes.slow = true
+              // A pass that hashed nothing measures the root as large.
+              const measured = yield* search(held.claim, project, "invoices")
+              expect([passes.count, measured.coverage.reused]).toEqual([2, undefined])
+
+              yield* TestClock.adjust("10 seconds")
+              const reused = yield* search(held.claim, project, "invoices")
+              expect([passes.count, reused.coverage.reused, reused.coverage.state]).toEqual([
+                2,
+                { ageMs: 10_000 },
+                "current",
+              ])
+
+              const watch = yield* Queue.take(fake.watches)
+              yield* Queue.offer(watch.updates, { path: path.join(project, "src/queue.ts"), type: "update" })
+              yield* take(fake.activeCalls, 1)
+              const invalidated = yield* search(held.claim, project, "invoices")
+              expect([passes.count, invalidated.coverage.reused]).toEqual([3, undefined])
+
+              yield* TestClock.adjust("31 seconds")
+              const expired = yield* search(held.claim, project, "invoices")
+              expect([passes.count, expired.coverage.reused]).toEqual([4, undefined])
+
+              // Inside the reuse window, a root whose rows are gone from the index is rebuilt, not answered empty.
+              const db = new Database(indexFile(global))
+              db.run("DELETE FROM file")
+              db.run("DELETE FROM root")
+              db.close()
+              const rebuilt = yield* search(held.claim, project, "invoices")
+              expect([
+                passes.count,
+                rebuilt.coverage.status.files,
+                rebuilt.hits[0]?.path,
+                rebuilt.coverage.reused,
+              ]).toEqual([5, 3, "docs/billing.md", undefined])
+              yield* Scope.close(held.scope, Exit.void)
+            }),
+          hooked(before),
+        )
+      }),
+  )
+
+  it.effect(
+    "indexes every file of a large root on the first pass",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        const count = 2_500
+        yield* write(
+          project,
+          Object.fromEntries(
+            Array.from({ length: count }, (_, index) => [
+              `pkg-${index % 50}/src/module-${index}.ts`,
+              `export const value${index} = "module ${index} of the large fixture"\n`,
+            ]),
+          ),
+        )
+        const fake = yield* fakes(global)
+        fake.state.active.clear()
+        yield* withService(fake, (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            const first = yield* search(held.claim, project, "module 2499")
+            expect({
+              scan: first.coverage.status.scan,
+              files: first.coverage.status.files,
+              state: first.coverage.state,
+            }).toEqual({ scan: "complete", files: count, state: "current" })
+            expect(inspect(global, (db) => db.query("SELECT count(*) AS n FROM file").get())).toEqual({ n: count })
+            yield* Scope.close(held.scope, Exit.void)
+          }),
+        )
+      }),
+    60_000,
+  )
+
+  it.effect("refuses credential directories as roots and never ingests credential trees or environment files", () =>
+    Effect.gen(function* () {
+      const global = yield* temp("repo-search-global-")
+      const home = yield* temp("repo-search-home-")
+      // Synthetic secrets only.
+      yield* write(home, {
+        ".docker/config.json": '{"auths":{"registry.example":{"auth":"SYNTHETIC_SECRET_DOCKER"}}}\n',
+        ".config/gh/hosts.yml": "github.com:\n    oauth_token: SYNTHETIC_SECRET_GH\n",
+        ".config/tool/settings.json": '{"theme":"dark settings"}\n',
+        "repo/app.env.production": "DATABASE_PASSWORD=SYNTHETIC_SECRET_ENV\n",
+        "repo/config/.env.local": "TOKEN=SYNTHETIC_SECRET_LOCAL\n",
+        "repo/app.env.example": "DATABASE_PASSWORD=example settings\n",
+        "repo/src/env.ts": "export const settings = process.env\n",
+        "repo/deploy/.docker/config.json": '{"auths":{"x":{"auth":"SYNTHETIC_SECRET_NESTED"}}}\n',
+      })
+      const fake = yield* fakes(global, home)
+      fake.state.active.clear()
+      yield* withService(fake, (service) =>
+        Effect.gen(function* () {
+          const held = yield* claim(service)
+          const refused = yield* Effect.forEach(
+            [path.join(home, ".docker"), path.join(home, ".config", "gh")],
+            (root) => search(held.claim, root, "SYNTHETIC_SECRET_DOCKER").pipe(Effect.flip),
+          )
+          expect(refused.map((error) => [error.reason, error.message.includes("credential directory")])).toEqual([
+            ["rejected", true],
+            ["rejected", true],
+          ])
+          // A parent of a credential tree is searchable without it.
+          const config = yield* search(held.claim, path.join(home, ".config"), "settings")
+          expect(config.hits.map((hit) => hit.path)).toEqual(["tool/settings.json"])
+          const repo = yield* search(held.claim, path.join(home, "repo"), "settings")
+          expect(repo.hits.map((hit) => hit.path).sort()).toEqual(["app.env.example", "src/env.ts"])
+          expect(
+            inspect(global, (db) => ({
+              files: (db.query("SELECT path FROM file ORDER BY path").all() as Array<{ path: string }>).map(
+                (row) => row.path,
+              ),
+              secrets: db.query("SELECT count(*) AS n FROM chunk_fts WHERE body LIKE '%SYNTHETIC_SECRET%'").get(),
+            })),
+          ).toEqual({ files: ["app.env.example", "src/env.ts", "tool/settings.json"], secrets: { n: 0 } })
+          yield* Scope.close(held.scope, Exit.void)
         }),
       )
     }),

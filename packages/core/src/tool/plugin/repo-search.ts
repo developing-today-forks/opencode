@@ -19,6 +19,8 @@ export const name = "repo_search"
 export const MAX_QUERY_LENGTH = 1_000
 /** Code units of chunk text shown per result; a chunk is at most 2,000 bytes. */
 export const SNIPPET_LENGTH = 800
+/** Code units kept of a scan error, ranking reason or pause reason, in content and machine output alike. */
+export const DETAIL_LENGTH = 300
 
 export const Input = Schema.Struct({
   query: Schema.String.check(
@@ -54,6 +56,8 @@ export const Output = Schema.Struct({
     unreadable: Count,
     embeddings: Schema.optionalKey(Schema.Struct({ embedded: Count, pending: Count, failed: Count })),
     paused: Schema.optionalKey(Schema.String),
+    /** A large directory answered from a complete scan this old, without another pass. */
+    reusedScanAgeMs: Schema.optionalKey(Count),
   }),
   results: Schema.Array(
     Schema.Struct({
@@ -127,7 +131,9 @@ export const Plugin = {
             text: SessionSystemPrompt.withToolGuidance(system.text, Object.keys(event.tools)),
           }
       })
+    // Compaction reuses the normal request's prefix, so it gets the same guidance.
     yield* ctx.session.hook("context", guide)
+    yield* ctx.session.hook("compaction", guide)
     yield* ctx.session.hook("generate", guide)
 
     yield* ctx.tool
@@ -169,7 +175,8 @@ export const Plugin = {
               })
               return render(
                 result,
-                (hit) => ToolSearch.resultPath(target, result.root, hit, location.directory),
+                // Relative to the path as selected, so a symlinked selection keeps Location-relative paths.
+                (hit) => ToolSearch.resultPath(target, target.absolute, hit, location.directory),
                 Config.latest(yield* config.entries(), "tool_output")?.max_bytes ?? ToolOutput.MAX_BYTES,
               )
             }).pipe(
@@ -185,19 +192,34 @@ export const Plugin = {
   }),
 }
 
-/** Shows whole results up to the output byte limit; the machine output carries exactly the shown results. */
+/**
+ * Shows whole results up to the output byte limit; the machine output carries exactly the shown results. Details
+ * are clipped and the header is cut to the limit too, so no error text can push the content past it.
+ */
 const render = (result: RepoSearch.Result, locate: (path: string) => ToolSearch.ResultPath, maxBytes: number) => {
-  const status = result.coverage.status
+  const scanError = clip(result.coverage.status.scanError)
+  const status = scanError === undefined ? result.coverage.status : { ...result.coverage.status, scanError }
+  const reason = clip(result.reason)
+  const paused = clip(result.coverage.paused)
   const embeddings = status.embeddings
-  const header = [
-    `Searched ${result.root}: ${result.hits.length} ${result.hits.length === 1 ? "result" : "results"}, ${result.method} ranking.`,
-    `Index ${result.coverage.state}: ${status.files} files, ${status.chunks} chunks${embeddings ? `, ${embeddings.embedded} embedded, ${embeddings.pending} pending, ${embeddings.failed} failed` : ""}; watch ${result.coverage.watch}.`,
-    ...notes(result),
-  ]
+  const detailed = {
+    ...result,
+    ...(reason ? { reason } : {}),
+    coverage: { ...result.coverage, status, ...(paused ? { paused } : {}) },
+  }
   const footer = "Snippets are excerpts; confirm exact claims with read or grep."
-  const lines = [...header]
+  const header = clipBytes(
+    [
+      `Searched ${result.root}: ${result.hits.length} ${result.hits.length === 1 ? "result" : "results"}, ${result.method} ranking.`,
+      `Index ${result.coverage.state}: ${status.files} files, ${status.chunks} chunks${embeddings ? `, ${embeddings.embedded} embedded, ${embeddings.pending} pending, ${embeddings.failed} failed` : ""}; watch ${result.coverage.watch}.`,
+      ...notes(detailed),
+    ].join("\n"),
+    maxBytes - Buffer.byteLength(footer) - 2,
+  )
+  const lines = [header]
   const shown: Array<Output["results"][number]> = []
-  let bytes = [...header, footer].reduce((total, line) => total + Buffer.byteLength(line) + 1, 0) + 200
+  // Room for the omission notice, so a cut list still ends inside the limit.
+  let bytes = Buffer.byteLength(header) + Buffer.byteLength(footer) + 2 + 120
   for (const hit of result.hits) {
     const where = locate(hit.path)
     const snippet = TextBoundary.head(hit.text, SNIPPET_LENGTH)
@@ -222,7 +244,7 @@ const render = (result: RepoSearch.Result, locate: (path: string) => ToolSearch.
   const output: Output = {
     root: result.root,
     method: result.method,
-    ...(result.reason ? { reason: result.reason } : {}),
+    ...(reason ? { reason } : {}),
     coverage: {
       state: result.coverage.state,
       watch: result.coverage.watch,
@@ -232,14 +254,15 @@ const render = (result: RepoSearch.Result, locate: (path: string) => ToolSearch.
       chunks: status.chunks,
       unreadable: status.unreadable,
       ...(embeddings ? { embeddings } : {}),
-      ...(result.coverage.paused ? { paused: result.coverage.paused } : {}),
+      ...(paused ? { paused } : {}),
+      ...(result.coverage.reused ? { reusedScanAgeMs: Math.round(result.coverage.reused.ageMs) } : {}),
     },
     results: shown,
     omitted,
   }
   return {
     output,
-    content: lines.join("\n"),
+    content: clipBytes(lines.join("\n"), maxBytes),
     metadata: { results: shown.length, omitted, method: result.method, coverage: result.coverage.state },
   }
 }
@@ -262,5 +285,22 @@ const notes = (result: RepoSearch.Result) => {
     ...(result.method === "lexical" && result.reason ? [`Lexical ranking only: ${result.reason}.`] : []),
     ...(result.method === "partial-hybrid" ? ["Some files are not embedded yet and rank by keywords only."] : []),
     ...(result.coverage.paused ? [`Background embedding paused: ${result.coverage.paused}.`] : []),
+    ...(result.coverage.reused
+      ? [
+          `Answered from a complete scan ${Math.round(result.coverage.reused.ageMs / 1000)}s old because this directory is large; changes since then may be missing.`,
+        ]
+      : []),
   ]
+}
+
+const clip = (text: string | undefined) =>
+  text === undefined || text.length <= DETAIL_LENGTH ? text : `${TextBoundary.head(text, DETAIL_LENGTH)}...`
+
+/** The longest prefix of `text` within `bytes` UTF-8 bytes, never splitting a character. */
+const clipBytes = (text: string, bytes: number) => {
+  let cut = TextBoundary.head(text, Math.max(0, bytes))
+  // Shrink in proportion to the overshoot; each step removes at least one code unit.
+  for (let size = Buffer.byteLength(cut); size > bytes; size = Buffer.byteLength(cut))
+    cut = TextBoundary.head(cut, Math.min(cut.length - 1, Math.floor((cut.length * bytes) / size)))
+  return cut
 }

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
@@ -560,6 +560,12 @@ describeLocal("repository index over a local fixture", () => {
         ".gitignore": "ignored/\n",
         ".env.example": "EXAMPLE_ONLY=1\n",
         ".env": "SENTINEL_ENV_4411=1\n",
+        "app.env.production": "SENTINEL_ENVPROD_4411=1\n",
+        "config/.env.local": "SENTINEL_ENVLOCAL_4411=1\n",
+        "app.env.example": "EXAMPLE_TOO=1\n",
+        "src/env.ts": "export const env = process.env\n",
+        "deploy/.docker/config.json": '{"auth":"SENTINEL_DOCKER_4411"}\n',
+        ".config/gh/hosts.yml": "oauth_token: SENTINEL_GH_4411\n",
         "keys/id_rsa": "SENTINEL_KEY_4411\n",
         "certs/server.pem": "SENTINEL_PEM_4411\n",
         "node_modules/pkg/index.js": "SENTINEL_DEP_4411\n",
@@ -589,7 +595,14 @@ describeLocal("repository index over a local fixture", () => {
           "SELECT count(*) AS n FROM chunk_fts WHERE body LIKE '%SENTINEL%' OR path LIKE '%SENTINEL%'",
         ),
       }))
-      expect(stored.paths).toEqual([".env.example", ".gitignore", "data/big.json", "docs/unicode.md"])
+      expect(stored.paths).toEqual([
+        ".env.example",
+        ".gitignore",
+        "app.env.example",
+        "data/big.json",
+        "docs/unicode.md",
+        "src/env.ts",
+      ])
       expect(stored.sentinels).toBe(0)
       expect(model.inputs().filter((input) => input.includes("SENTINEL"))).toEqual([])
       const reread = inspect(database, (db) =>
@@ -612,6 +625,42 @@ describeLocal("repository index over a local fixture", () => {
       expect(tail.hits[0]?.text).toContain('"tail":"ZEBRA_TAIL_7781"')
     }),
   )
+})
+
+describe("credential and environment file policy", () => {
+  // Oracle: a literal table of synthetic paths and the decision the documented policy requires for each.
+  test("refuses credential trees as, inside or below a root, and environment files except explicit templates", () => {
+    const home = path.join(path.sep, "home", "user")
+    expect(
+      [
+        path.join(home, ".docker"),
+        path.join(home, ".docker", "config.json"),
+        path.join(home, ".config", "gh"),
+        path.join(home, ".config", "gh", "hosts.yml"),
+        path.join(home, "repo", "deploy", ".kube", "config"),
+        path.join(home, ".config"),
+        path.join(home, ".config", "tool", "settings.json"),
+        path.join(home, "repo", "gh", "hosts.yml"),
+      ].map((absolute) => RepoSearchSource.credentialPath(absolute)),
+    ).toEqual([true, true, true, true, true, false, false, false])
+    expect(
+      [
+        ".env",
+        ".env.local",
+        "config/.env.production",
+        "app.env",
+        "app.env.production",
+        "app.env.example",
+        ".env.sample",
+        "ops/.env.template",
+        "src/env.ts",
+        "src/environment.ts",
+        ".config/gh/hosts.yml",
+        "deploy/.docker/config.json",
+        "docs/gh.md",
+      ].map((relative) => RepoSearchSource.eligiblePath(relative)),
+    ).toEqual([false, false, false, false, false, true, true, true, true, true, false, false, true])
+  })
 })
 
 describe("index file ownership", () => {

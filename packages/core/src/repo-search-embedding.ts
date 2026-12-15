@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Semaphore } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Embeddings } from "./embeddings.js"
 import { resolveSnapshotDir } from "./embeddings-native.js"
@@ -15,6 +15,8 @@ import type { RepoSearchStore } from "./repo-search/store.js"
 export const DIMENSIONS = 768
 /** Arctic retrieval queries carry this exact prefix; corpus documents are embedded as raw chunk text. */
 export const QUERY_PREFIX = "query: "
+/** Starts the error of a call refused because the snapshot changed after it was fingerprinted. */
+export const SNAPSHOT_CHANGED = "local embedding model snapshot changed"
 // Part of every vector-space identity: changing how inputs are prepared must never reuse old vectors.
 const PREPROCESSING = "documents=raw;queries=query-prefix;v1"
 const DEFAULT_GRAPH = "onnx/model_int8.onnx"
@@ -32,9 +34,14 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/RepoSearchEmbedding") {}
 
 /**
- * Adapts the shared Embeddings broker to the index. The space identity is the model ref, a digest of the
- * tokenizer and graph files, the width, the chunker version and the preprocessing version, and it is also the
- * broker's worker identity: a replaced snapshot at the same path becomes a new space and a reloaded worker.
+ * Adapts the shared Embeddings broker to the index.
+ *
+ * The vector space is the model ref, a content digest of the files the native loader reads, the width, the chunker
+ * version and the preprocessing version: identical bytes give the same space, so restored files reuse vectors.
+ * Each prepared embedder is pinned to the canonical snapshot directory it fingerprinted (later environment changes
+ * cannot redirect it) and to the file identities it saw. A call is refused, and its output discarded, when those
+ * identities differ before or after inference. The broker's worker identity adds that file generation to the
+ * space, so a worker loaded from different files at the same path is never reused.
  */
 export const layer = (model: Embeddings.EmbeddingModel | undefined = Embeddings.DEFAULT_EMBEDDING_MODEL) =>
   Layer.effect(
@@ -43,45 +50,67 @@ export const layer = (model: Embeddings.EmbeddingModel | undefined = Embeddings.
       const embeddings = yield* Embeddings.Service
       // Each canonical file's last digest and the identity it was computed for; an unchanged file is not hashed again.
       const digests = new Map<string, { readonly identity: string; readonly digest: string }>()
+      // A first search and a background drain must not hash a large graph twice at once.
+      const preparing = Semaphore.makeUnsafe(1)
 
       const resolve = Effect.gen(function* () {
         if (!model) return { unavailable: "no local embedding model is registered" } satisfies Resolved
-        const directory = yield* Effect.try({
+        const configured = yield* Effect.try({
           try: () => resolveSnapshotDir(model.backend),
           catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
         }).pipe(Effect.result)
-        if (directory._tag === "Failure")
-          return { unavailable: `local embedding model unavailable: ${directory.failure}` } satisfies Resolved
-        const fingerprint = yield* Effect.tryPromise({
-          try: () => fingerprintSnapshot(directory.success, model.backend.onnxFile ?? DEFAULT_GRAPH, digests),
-          catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-        }).pipe(Effect.result)
-        if (fingerprint._tag === "Failure")
-          return { unavailable: `local embedding model snapshot unreadable: ${fingerprint.failure}` } satisfies Resolved
-        if (typeof fingerprint.success !== "string") return fingerprint.success
+        if (configured._tag === "Failure")
+          return { unavailable: `local embedding model unavailable: ${configured.failure}` } satisfies Resolved
+        const graph = model.backend.onnxFile ?? DEFAULT_GRAPH
+        const prepared = yield* preparing
+          .withPermit(
+            Effect.tryPromise({
+              try: () => prepare(configured.success, graph, digests),
+              catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+            }),
+          )
+          .pipe(Effect.result)
+        if (prepared._tag === "Failure")
+          return { unavailable: `local embedding model snapshot unreadable: ${prepared.failure}` } satisfies Resolved
+        if ("unavailable" in prepared.success) return prepared.success
+        const snapshot = prepared.success
         const space = [
           model.ref,
-          `snapshot=${fingerprint.success}`,
+          `snapshot=${snapshot.digest}`,
           `dimensions=${DIMENSIONS}`,
           `chunker=${RepoSearchChunk.VERSION}`,
           PREPROCESSING,
         ].join("|")
+        const pinned: Embeddings.EmbeddingModel = {
+          ...model,
+          backend: { ...model.backend, snapshotEnv: undefined, snapshotDir: snapshot.directory, onnxFile: graph },
+        }
+        const unchanged = Effect.promise(() => currentGeneration(snapshot.directory, graph)).pipe(
+          Effect.flatMap((current) =>
+            current === snapshot.generation
+              ? Effect.void
+              : Effect.fail({ message: `${SNAPSHOT_CHANGED} at ${snapshot.directory}; it is fingerprinted again` }),
+          ),
+        )
         const embedder: RepoSearchStore.Embedder = {
           space,
           dimensions: DIMENSIONS,
           embed: (inputs, purpose) =>
-            embeddings
-              .embed({
-                model,
-                inputs: purpose === "query" ? inputs.map((input) => `${QUERY_PREFIX}${input}`) : inputs,
-                dimensions: DIMENSIONS,
-                priority: purpose === "query" ? "interactive" : "background",
-                identity: space,
-              })
-              .pipe(
-                Effect.map((result) => result.vectors),
-                Effect.mapError((error) => ({ message: error.message })),
-              ),
+            Effect.gen(function* () {
+              yield* unchanged
+              const result = yield* embeddings
+                .embed({
+                  model: pinned,
+                  inputs: purpose === "query" ? inputs.map((input) => `${QUERY_PREFIX}${input}`) : inputs,
+                  dimensions: DIMENSIONS,
+                  priority: purpose === "query" ? "interactive" : "background",
+                  identity: `${space}|generation=${hash(snapshot.generation)}`,
+                })
+                .pipe(Effect.mapError((error) => ({ message: error.message })))
+              // Files replaced while the worker loaded or ran: these vectors may not belong to this space.
+              yield* unchanged
+              return result.vectors
+            }),
         }
         return { embedder } satisfies Resolved
       })
@@ -98,46 +127,75 @@ export const node = makeGlobalNode({
 })
 
 /** Files `loadModel` in embeddings-native.ts reads: the tokenizer files transformers.js loads and the ONNX graph. */
-async function fingerprintSnapshot(
-  directory: string,
-  graph: string,
-  digests: Map<string, { readonly identity: string; readonly digest: string }>,
-) {
-  const required = ["tokenizer.json", graph]
-  const optional = ["tokenizer_config.json", `${graph}_data`]
-  const entries = await Promise.all(
-    [...required, ...optional].map(async (name) => {
-      const file = path.join(directory, name)
-      const real = await fs.realpath(file).catch((error: NodeJS.ErrnoException) => {
+const files = (graph: string) => ({
+  required: ["tokenizer.json", graph],
+  optional: ["tokenizer_config.json", `${graph}_data`],
+})
+
+/** Each loaded file's canonical path and object identity, or its absence. */
+async function observe(directory: string, graph: string) {
+  const names = files(graph)
+  return Promise.all(
+    [...names.required, ...names.optional].map(async (name) => {
+      const real = await fs.realpath(path.join(directory, name)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
         throw error
       })
-      if (!real) return { name, digest: undefined }
-      const stat = await fs.stat(real, { bigint: true })
-      if (!stat.isFile()) return { name, digest: undefined }
-      const identity = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
-      const cached = digests.get(real)
-      if (cached?.identity === identity) return { name, digest: cached.digest }
-      const digest = await sha256File(real)
-      digests.set(real, { identity, digest })
-      return { name, digest }
+      const stat = real ? await fs.stat(real, { bigint: true }) : undefined
+      if (!real || !stat?.isFile()) return { name }
+      return { name, real, identity: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` }
     }),
   )
-  const missing = entries.filter((entry) => required.includes(entry.name) && entry.digest === undefined)
+}
+
+/** One string naming a file generation: equal only while every loaded file is the same object, unmodified. */
+const generationOf = (observed: Awaited<ReturnType<typeof observe>>) =>
+  JSON.stringify(observed.map((entry) => [entry.name, entry.real ?? null, entry.identity ?? null]))
+
+const currentGeneration = (directory: string, graph: string) => observe(directory, graph).then(generationOf)
+
+type Prepared =
+  | { readonly unavailable: string }
+  | { readonly directory: string; readonly generation: string; readonly digest: string }
+
+async function prepare(
+  configured: string,
+  graph: string,
+  digests: Map<string, { readonly identity: string; readonly digest: string }>,
+): Promise<Prepared> {
+  const directory = await fs.realpath(configured).catch(() => path.resolve(configured))
+  const observed = await observe(directory, graph)
+  const missing = observed.filter((entry) => files(graph).required.includes(entry.name) && !entry.real)
   if (missing.length > 0)
     return {
-      unavailable: `local embedding model snapshot ${directory} is missing ${missing.map((entry) => entry.name).join(", ")}`,
-    } satisfies Resolved
-  return createHash("sha256")
-    .update(JSON.stringify(entries.map((entry) => [entry.name, entry.digest ?? null])))
-    .digest("hex")
+      unavailable: `local embedding model snapshot ${configured} is missing ${missing.map((entry) => entry.name).join(", ")}`,
+    }
+  const contents = await Promise.all(
+    observed.map(async (entry) => {
+      if (!entry.real || !entry.identity) return [entry.name, null]
+      const cached = digests.get(entry.real)
+      if (cached?.identity === entry.identity) return [entry.name, cached.digest]
+      const digest = await sha256File(entry.real)
+      digests.set(entry.real, { identity: entry.identity, digest })
+      return [entry.name, digest]
+    }),
+  )
+  const generation = generationOf(observed)
+  // A file replaced while it was read has no trustworthy digest; the next resolve fingerprints it again.
+  if ((await currentGeneration(directory, graph)) !== generation) {
+    for (const entry of observed) if (entry.real) digests.delete(entry.real)
+    return { unavailable: `${SNAPSHOT_CHANGED} while it was fingerprinted` }
+  }
+  return { directory, generation, digest: hash(JSON.stringify(contents)) }
 }
+
+const hash = (text: string) => createHash("sha256").update(text).digest("hex")
 
 const sha256File = (file: string) =>
   new Promise<string>((resolve, reject) => {
-    const hash = createHash("sha256")
+    const digest = createHash("sha256")
     createReadStream(file)
-      .on("data", (piece) => hash.update(piece))
+      .on("data", (piece) => digest.update(piece))
       .on("error", reject)
-      .on("end", () => resolve(hash.digest("hex")))
+      .on("end", () => resolve(digest.digest("hex")))
   })

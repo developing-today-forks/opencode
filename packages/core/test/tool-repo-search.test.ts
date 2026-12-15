@@ -270,6 +270,8 @@ describeSearch("repo_search tool", () => {
       const global = yield* temp("repo-search-global-")
       yield* write(project, FILES)
       const harness = yield* fakes
+      // Idle until the first answer, so it is deterministically keyword-only; the Session's start resumes embedding.
+      harness.state.active.clear()
       const assertions: Permission.AssertInput[] = []
       yield* withTools({ directory: project, global, fakes: harness, assertions }, ({ registry }) =>
         Effect.gen(function* () {
@@ -286,8 +288,9 @@ describeSearch("repo_search tool", () => {
           expect(text(lexical)).toContain("verifyCredentials")
           expect(assertions.map((assertion) => assertion.action)).toEqual(["repo_search"])
 
-          // The search woke background embedding for the active requesting Session: one batch, then the check
-          // that found nothing left.
+          // The requesting Session starts: one batch, then the admission check that finds nothing left.
+          harness.state.active.add(sessionID)
+          yield* Queue.offer(harness.started, sessionID)
           yield* admissions(harness, 2)
           expect(
             harness.embedCalls.filter((entry) => entry.purpose === "document").flatMap((entry) => entry.inputs),
@@ -539,6 +542,60 @@ describeSearch("repo_search tool", () => {
     }),
   )
 
+  it.live("keeps result paths relative to the Location when it is reached through a symlink", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const project = yield* temp("repo-search-project-")
+      const links = yield* temp("repo-search-links-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const alias = path.join(links, "alias")
+      yield* Effect.promise(() => fs.symlink(project, alias))
+      const harness = yield* fakes
+      harness.state.active.clear()
+      yield* withTools({ directory: alias, global, fakes: harness }, ({ registry }) =>
+        Effect.gen(function* () {
+          const result = yield* executeTool(registry, call({ query: "password hash" }))
+          expect(result.output.results.map((entry: { path: string }) => entry.path)).toEqual(["src/auth.ts"])
+        }),
+      )
+    }),
+  )
+
+  it.live("keeps content within a tiny output limit even with a long scan error", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32" || process.getuid?.() === 0) return
+      const project = yield* temp("repo-search-project-")
+      const global = yield* temp("repo-search-global-")
+      const deep = Array.from({ length: 12 }, (_, index) => `unreadable-directory-${index}`).join("/")
+      yield* write(project, { ...FILES, [`${deep}/notes.md`]: "hidden notes\n" })
+      yield* Effect.acquireRelease(
+        Effect.promise(() => fs.chmod(path.join(project, deep), 0o000)),
+        () => Effect.promise(() => fs.chmod(path.join(project, deep), 0o755)),
+      )
+      const harness = yield* fakes
+      harness.state.active.clear()
+      const limit = 160
+      yield* withTools(
+        {
+          directory: project,
+          global,
+          fakes: harness,
+          entries: [new Document({ type: "document", info: new Info({ tool_output: { max_bytes: limit } }) })],
+        },
+        ({ registry }) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(registry, call({ query: "password hash" }))
+            expect(result.status).toBe("completed")
+            expect(result.output.coverage.state).toBe("partial")
+            expect(result.output.coverage.scanError.length).toBeLessThanOrEqual(RepoSearchTool.DETAIL_LENGTH + 3)
+            expect(Buffer.byteLength(text(result))).toBeLessThanOrEqual(limit)
+            expect(result.output.results).toEqual([])
+          }),
+      )
+    }),
+  )
+
   it.live("adds its guidance to every final prompt only when the tool is offered", () =>
     Effect.gen(function* () {
       const project = yield* temp("repo-search-project-")
@@ -547,7 +604,7 @@ describeSearch("repo_search tool", () => {
       yield* withTools({ directory: project, global, fakes: harness }, ({ registry, hooks }) =>
         Effect.gen(function* () {
           const tools = Object.fromEntries((yield* registry.snapshot()).definitions.map((tool) => [tool.name, {}]))
-          for (const name of ["context", "generate"]) {
+          for (const name of ["context", "compaction", "generate"]) {
             // A custom agent prompt (such as Explore's) and a family prompt without the guidance placeholder.
             const event = { system: [{ text: "You are a file search specialist." }], tools }
             yield* hooks.get(name)!(event)

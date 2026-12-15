@@ -2,7 +2,7 @@ export * as RepoSearch from "./repo-search.js"
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Context, Deferred, Effect, Layer, Option, Queue, RcMap, Schema, Scope, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Layer, Option, Queue, RcMap, Schema, Scope, Stream } from "effect"
 import type { SqlError } from "effect/sql/SqlError"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -23,8 +23,12 @@ import { SessionExecution } from "./session/execution.js"
 
 export const MAX_LIMIT = 50
 export const DEFAULT_LIMIT = 10
-/** A cold, changed or unwatched root's search waits this long for reconciliation, then answers as warming. */
+/** A search waits this long for its reconciliation, then answers from what is indexed so far, as warming. */
 export const RECONCILE_WAIT = "5 seconds"
+/** A pure name and stat pass slower than this marks a root as large. */
+export const SLOW_SCAN_MS = 150
+/** How long a large root's complete scan may answer later searches, unless a watch event invalidated it. */
+export const SCAN_REUSE_MS = 30_000
 /** The most recent requesting Sessions a root remembers; any of them being active lets background work run. */
 const MAX_REQUESTERS = 32
 const ENVIRONMENT = "local"
@@ -47,6 +51,8 @@ export interface Coverage {
   readonly status: RepoSearchStore.Status
   /** Why background embedding is not running, when it stopped with work left. */
   readonly paused?: string
+  /** Set when a large root's recent complete scan answered without another pass: how old that scan is. */
+  readonly reused?: { readonly ageMs: number }
 }
 
 export interface Result {
@@ -122,247 +128,316 @@ interface Root {
   /** Resolved when the running reconciliation finishes. */
   current: Deferred.Deferred<void> | undefined
   paused: string | undefined
+  /** The last pure stat pass was slower than SLOW_SCAN_MS. */
+  slow: boolean
+  /** When the last complete reconciliation finished. */
+  scannedAt: number | undefined
 }
 
-export const layer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const index = yield* RepoSearchIndex.Service
-    const embedding = yield* RepoSearchEmbedding.Service
-    const signals = yield* Signals
-    const watcher = yield* Watcher.Service
-    const binary = yield* RipgrepBinary.Service
-    const spawner = yield* ChildProcessSpawner
-    const global = yield* Global.Service
-    const guard = yield* Effect.promise(() => rootGuard(global))
-    const live = new Map<string, Root>()
+export interface Options {
+  /** Opens a root's source. Tests wrap the real local source to hold or time its inventory. */
+  readonly source?: (
+    input: Parameters<typeof RepoSearchSource.local>[0],
+  ) => Effect.Effect<RepoSearchSource.Source, RepoSearchSource.ScanError>
+}
 
-    const withStore = <A>(use: (store: RepoSearchStore.Interface) => Effect.Effect<A, SqlError>) =>
-      Effect.scoped(Effect.flatMap(index.store, use)).pipe(
-        Effect.mapError((error) =>
-          error._tag === "RepoSearchIndex.UnavailableError"
-            ? new SearchError({ reason: error.reason === "busy" ? "busy" : "unavailable", message: error.message })
-            : new SearchError({ reason: "index", message: `repository index error: ${error.message}` }),
-        ),
-      )
+export const layerWith = (options: Options = {}) =>
+  Layer.effect(
+    Service,
+    Effect.gen(function* () {
+      const openSource = options.source ?? RepoSearchSource.local
+      const index = yield* RepoSearchIndex.Service
+      const embedding = yield* RepoSearchEmbedding.Service
+      const signals = yield* Signals
+      const watcher = yield* Watcher.Service
+      const binary = yield* RipgrepBinary.Service
+      const spawner = yield* ChildProcessSpawner
+      const global = yield* Global.Service
+      const guard = yield* Effect.promise(() => rootGuard(global))
+      const live = new Map<string, Root>()
 
-    const requested = (root: Root) =>
-      Effect.map(signals.active, (active) => [...root.requesters].some((session) => active.has(session)))
-
-    // Only `missing` deletes a root's mapping; this server answers for local roots only.
-    const rootState = (ref: RepoSearchStore.RootRef) =>
-      ref.environment === ENVIRONMENT ? RepoSearchSource.rootState(ref.path) : Effect.succeed("unknown" as const)
-
-    const reconcile = (root: Root) =>
-      Effect.gen(function* () {
-        const done = root.next ?? Deferred.makeUnsafe<void>()
-        root.current = done
-        root.next = undefined
-        root.dirty = false
-        yield* withStore((store) =>
-          store.reconcile(root.source).pipe(Effect.andThen(store.prune({ state: rootState }))),
-        ).pipe(
-          Effect.tapError(() => Effect.sync(() => (root.dirty = true))),
-          Effect.ensuring(
-            Effect.sync(() => {
-              root.current = undefined
-              Deferred.doneUnsafe(done, Effect.void)
-            }),
+      const withStore = <A>(use: (store: RepoSearchStore.Interface) => Effect.Effect<A, SqlError>) =>
+        Effect.scoped(Effect.flatMap(index.store, use)).pipe(
+          Effect.mapError((error) =>
+            error._tag === "RepoSearchIndex.UnavailableError"
+              ? new SearchError({ reason: error.reason === "busy" ? "busy" : "unavailable", message: error.message })
+              : new SearchError({ reason: "index", message: `repository index error: ${error.message}` }),
           ),
         )
-      })
 
-    // One cycle per wakeup: reconcile while dirty, then embed while a requesting Session is active. It ends when
-    // nothing is left or a pause applies; only a later search, change or Session start wakes it again.
-    const cycle = (root: Root) =>
-      Effect.gen(function* () {
-        for (;;) {
-          if (root.dirty) {
-            if (root.next === undefined && !(yield* requested(root))) return void (root.paused = IDLE)
-            yield* reconcile(root)
-            continue
-          }
-          if (!(yield* requested(root))) return void (root.paused = IDLE)
-          const resolved = yield* embedding.resolve
-          if ("unavailable" in resolved) return void (root.paused = resolved.unavailable)
-          const result = yield* withStore((store) =>
-            store.embed({
-              root: root.ref,
-              embedder: resolved.embedder,
-              pause: Effect.gen(function* () {
-                if (root.dirty) return RECONCILE_REQUESTED
-                if (!(yield* requested(root))) return IDLE
-                return yield* signals.memory
-              }),
-            }),
-          )
-          if (result.paused === RECONCILE_REQUESTED) continue
-          return void (root.paused = result.paused)
-        }
-      }).pipe(
-        Effect.catch((error) => Effect.sync(() => void (root.paused = error.message))),
-        Effect.withSpan("RepoSearch.cycle"),
-      )
+      const requested = (root: Root) =>
+        Effect.map(signals.active, (active) => [...root.requesters].some((session) => active.has(session)))
 
-    const wake = (root: Root) => void Queue.offerUnsafe(root.wake, undefined)
+      // Only `missing` deletes a root's mapping; this server answers for local roots only.
+      const rootState = (ref: RepoSearchStore.RootRef) =>
+        ref.environment === ENVIRONMENT ? RepoSearchSource.rootState(ref.path) : Effect.succeed("unknown" as const)
 
-    const roots = yield* RcMap.make({
-      lookup: (key: string) =>
+      const reconcile = (root: Root) =>
         Effect.gen(function* () {
-          const directory = key.slice(ENVIRONMENT.length + 1)
-          const rg = yield* binary.filepath.pipe(
-            Effect.mapError(
-              (error) =>
-                new SearchError({ reason: "unavailable", message: `ripgrep is unavailable: ${error.message}` }),
+          const done = root.next ?? Deferred.makeUnsafe<void>()
+          root.current = done
+          root.next = undefined
+          root.dirty = false
+          yield* withStore((store) =>
+            Effect.gen(function* () {
+              const started = yield* Clock.currentTimeMillis
+              const result = yield* store.reconcile(root.source)
+              const finished = yield* Clock.currentTimeMillis
+              // Only a pass that hashed nothing measures the root's size; hashing changed files is not repeated.
+              if (result.hashed === 0) root.slow = finished - started > SLOW_SCAN_MS
+              root.scannedAt = result.status.scan === "complete" ? finished : undefined
+              // Prune after reconciling, so replaced documents leave the shared lexical statistics before queries.
+              yield* store.prune({ state: rootState })
+            }),
+          ).pipe(
+            Effect.tapError(() => Effect.sync(() => (root.dirty = true))),
+            Effect.ensuring(
+              Effect.sync(() => {
+                root.current = undefined
+                Deferred.doneUnsafe(done, Effect.void)
+              }),
             ),
           )
-          const source = yield* RepoSearchSource.local({ root: directory, rg, spawner, environment: ENVIRONMENT }).pipe(
-            Effect.mapError((error) => new SearchError({ reason: "rejected", message: error.message })),
-          )
-          const root: Root = {
-            ref: { environment: source.environment, path: source.root },
-            source,
-            requesters: new Set(),
-            wake: yield* Queue.sliding<void>(1),
-            watch: "unavailable",
-            dirty: true,
-            next: undefined,
-            current: undefined,
-            paused: undefined,
-          }
-          // Watch before the first enumeration, so a change during it is not lost. Readiness also resolves when
-          // the watch cannot start or ends, so activation never hangs on it.
-          const ready = yield* Deferred.make<void>()
-          yield* watcher
-            .subscribe(
-              { path: source.root, type: "directory", ignore: [".git", "node_modules"] },
-              Effect.sync(() => {
-                root.watch = "watching"
-                Deferred.doneUnsafe(ready, Effect.void)
+        })
+
+      // One cycle per wakeup: reconcile while dirty, then embed while a requesting Session is active. It ends when
+      // nothing is left or a pause applies; only a later search, change or Session start wakes it again.
+      const cycle = (root: Root) =>
+        Effect.gen(function* () {
+          let refingerprinted = false
+          for (;;) {
+            if (root.dirty) {
+              if (root.next === undefined && !(yield* requested(root))) return void (root.paused = IDLE)
+              yield* reconcile(root)
+              continue
+            }
+            if (!(yield* requested(root))) return void (root.paused = IDLE)
+            // The model is resolved again for every batch, so a replaced snapshot never keeps a superseded space.
+            const resolved = yield* embedding.resolve
+            if ("unavailable" in resolved) return void (root.paused = resolved.unavailable)
+            const result = yield* withStore((store) =>
+              store.embed({
+                root: root.ref,
+                embedder: resolved.embedder,
+                batches: 1,
+                pause: Effect.gen(function* () {
+                  if (root.dirty) return RECONCILE_REQUESTED
+                  if (!(yield* requested(root))) return IDLE
+                  return yield* signals.memory
+                }),
               }),
             )
-            .pipe(
-              Effect.flatMap((updates) =>
-                Stream.runForEach(updates, (update) =>
-                  Effect.sync(() => {
-                    if (!relevant(source.root, update.path)) return
-                    // The store reconciles whole roots by stat and hashes only changed files, so a boolean is the
-                    // bounded dirty set: any number of changes collapses into one reconciliation.
-                    root.dirty = true
-                    wake(root)
-                  }),
-                ),
+            if (result.paused === RECONCILE_REQUESTED) continue
+            // A snapshot replaced since it was resolved: fingerprint it again, once per cycle.
+            if (result.paused?.startsWith(RepoSearchEmbedding.SNAPSHOT_CHANGED) && !refingerprinted) {
+              refingerprinted = true
+              continue
+            }
+            if (result.paused !== undefined || result.batches === 0) return void (root.paused = result.paused)
+          }
+        }).pipe(
+          Effect.catch((error) => Effect.sync(() => void (root.paused = error.message))),
+          Effect.withSpan("RepoSearch.cycle"),
+        )
+
+      const wake = (root: Root) => void Queue.offerUnsafe(root.wake, undefined)
+
+      /** Waits for the reconciliation a dirty root needs, or one already running; true when it outlasted the wait. */
+      const settle = (root: Root) =>
+        Effect.gen(function* () {
+          const waiting = root.dirty ? (root.next ??= Deferred.makeUnsafe<void>()) : root.current
+          if (!waiting) return false
+          wake(root)
+          return Option.isNone(yield* Deferred.await(waiting).pipe(Effect.timeoutOption(RECONCILE_WAIT)))
+        })
+
+      const roots = yield* RcMap.make({
+        lookup: (key: string) =>
+          Effect.gen(function* () {
+            const directory = key.slice(ENVIRONMENT.length + 1)
+            const rg = yield* binary.filepath.pipe(
+              Effect.mapError(
+                (error) =>
+                  new SearchError({ reason: "unavailable", message: `ripgrep is unavailable: ${error.message}` }),
               ),
-              Effect.ensuring(
+            )
+            const source = yield* openSource({ root: directory, rg, spawner, environment: ENVIRONMENT }).pipe(
+              Effect.mapError((error) => new SearchError({ reason: "rejected", message: error.message })),
+            )
+            const root: Root = {
+              ref: { environment: source.environment, path: source.root },
+              source,
+              requesters: new Set(),
+              wake: yield* Queue.sliding<void>(1),
+              watch: "unavailable",
+              dirty: true,
+              next: undefined,
+              current: undefined,
+              paused: undefined,
+              slow: false,
+              scannedAt: undefined,
+            }
+            // Watch before the first enumeration, so a change during it is not lost. Readiness also resolves when
+            // the watch cannot start or ends, so activation never hangs on it.
+            const ready = yield* Deferred.make<void>()
+            yield* watcher
+              .subscribe(
+                { path: source.root, type: "directory", ignore: [".git", "node_modules"] },
                 Effect.sync(() => {
-                  root.watch = root.watch === "watching" ? "lost" : "unavailable"
-                  root.dirty = true
+                  root.watch = "watching"
                   Deferred.doneUnsafe(ready, Effect.void)
                 }),
-              ),
-              Effect.forkScoped,
-            )
-          yield* Deferred.await(ready)
-          yield* Queue.take(root.wake).pipe(Effect.andThen(cycle(root)), Effect.forever, Effect.forkScoped)
-          live.set(key, root)
-          yield* Effect.addFinalizer(() => Effect.sync(() => live.delete(key)))
-          return root
-        }),
-    })
-
-    // A Session starting again resumes the roots it asked for; nothing polls while it is idle.
-    yield* signals.started.pipe(
-      Stream.runForEach((session) =>
-        Effect.sync(() => {
-          for (const root of live.values()) if (root.requesters.has(session)) wake(root)
-        }),
-      ),
-      Effect.forkScoped,
-    )
-
-    const claim = Effect.gen(function* () {
-      const scope = yield* Scope.Scope
-      const held = new Map<string, Root>()
-      let closed = false
-      yield* Scope.addFinalizer(
-        scope,
-        Effect.sync(() => (closed = true)),
-      )
-
-      const activate = (key: string) => {
-        const existing = held.get(key)
-        if (existing) return Effect.succeed(existing)
-        return RcMap.get(roots, key).pipe(
-          Scope.provide(scope),
-          Effect.tap((root) => Effect.sync(() => held.set(key, root))),
-        )
-      }
-
-      const search = Effect.fn("RepoSearch.search")(function* (input: SearchInput) {
-        if (closed) return yield* new SearchError({ reason: "disabled", message: "repository search is disabled" })
-        const directory = yield* canonicalRoot(input.root, guard)
-        const root = yield* activate(`${ENVIRONMENT}\0${directory}`)
-        root.requesters.delete(input.sessionID)
-        root.requesters.add(input.sessionID)
-        if (root.requesters.size > MAX_REQUESTERS) root.requesters.delete(root.requesters.values().next().value!)
-        // Marks the search before any reconciliation prunes, so this root's retention is renewed first.
-        yield* withStore((store) => store.touch(root.ref))
-        if (root.watch !== "watching") root.dirty = true
-        const waiting = root.dirty ? (root.next ??= Deferred.makeUnsafe<void>()) : root.current
-        if (waiting) wake(root)
-        const warming = waiting
-          ? Option.isNone(yield* Deferred.await(waiting).pipe(Effect.timeoutOption(RECONCILE_WAIT)))
-          : false
-        const resolved = yield* embedding.resolve
-        const embedder = "embedder" in resolved ? resolved.embedder : undefined
-        const result = yield* withStore((store) =>
-          store.search({ root: root.ref, query: input.query, limit: input.limit, embedder }),
-        )
-        // The requesting Session is active now: let pending embedding resume behind this search.
-        wake(root)
-        const state: Coverage["state"] =
-          warming || result.status.scan === "never"
-            ? "warming"
-            : result.status.scan === "partial"
-              ? "partial"
-              : root.watch !== "watching"
-                ? "stale"
-                : "current"
-        const reason = "unavailable" in resolved ? resolved.unavailable : result.reason
-        return {
-          root: root.ref.path,
-          hits: result.hits,
-          method: result.method,
-          ...(reason ? { reason } : {}),
-          coverage: {
-            state,
-            watch: root.watch,
-            status: result.status,
-            ...(root.paused && root.paused !== IDLE ? { paused: root.paused } : {}),
-          },
-        } satisfies Result
+              )
+              .pipe(
+                Effect.flatMap((updates) =>
+                  Stream.runForEach(updates, (update) =>
+                    Effect.sync(() => {
+                      if (!relevant(source.root, update.path)) return
+                      // The store reconciles whole roots by stat and hashes only changed files, so a boolean is the
+                      // bounded dirty set: any number of changes collapses into one reconciliation.
+                      root.dirty = true
+                      wake(root)
+                    }),
+                  ),
+                ),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    root.watch = root.watch === "watching" ? "lost" : "unavailable"
+                    root.dirty = true
+                    Deferred.doneUnsafe(ready, Effect.void)
+                  }),
+                ),
+                Effect.forkScoped,
+              )
+            yield* Deferred.await(ready)
+            yield* Queue.take(root.wake).pipe(Effect.andThen(cycle(root)), Effect.forever, Effect.forkScoped)
+            live.set(key, root)
+            yield* Effect.addFinalizer(() => Effect.sync(() => live.delete(key)))
+            return root
+          }),
       })
 
-      return { search } satisfies Claim
-    })
+      // A Session starting again resumes the roots it asked for; nothing polls while it is idle.
+      yield* signals.started.pipe(
+        Stream.runForEach((session) =>
+          Effect.sync(() => {
+            for (const root of live.values()) if (root.requesters.has(session)) wake(root)
+          }),
+        ),
+        Effect.forkScoped,
+      )
 
-    return Service.of({ claim })
-  }),
-)
+      const claim = Effect.gen(function* () {
+        const scope = yield* Scope.Scope
+        const held = new Map<string, Root>()
+        let closed = false
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => (closed = true)),
+        )
 
-export const node = makeGlobalNode({
-  service: Service,
-  layer,
-  deps: [
-    RepoSearchIndex.node,
-    RepoSearchEmbedding.node,
-    signalsNode,
-    Watcher.node,
-    RipgrepBinary.node,
-    CrossSpawnSpawner.node,
-    Global.node,
-  ],
-})
+        const activate = (key: string) => {
+          const existing = held.get(key)
+          if (existing) return Effect.succeed(existing)
+          return RcMap.get(roots, key).pipe(
+            Scope.provide(scope),
+            Effect.tap((root) => Effect.sync(() => held.set(key, root))),
+          )
+        }
+
+        const search = Effect.fn("RepoSearch.search")(function* (input: SearchInput) {
+          if (closed) return yield* new SearchError({ reason: "disabled", message: "repository search is disabled" })
+          const directory = yield* canonicalRoot(input.root, guard)
+          const root = yield* activate(`${ENVIRONMENT}\0${directory}`)
+          root.requesters.delete(input.sessionID)
+          root.requesters.add(input.sessionID)
+          if (root.requesters.size > MAX_REQUESTERS) root.requesters.delete(root.requesters.values().next().value!)
+          // Marks the search before any reconciliation prunes, so this root's retention is renewed first.
+          yield* withStore((store) => store.touch(root.ref))
+          // Every search reconciles names and stats (hashing only changed files), which also sees ignore-file and
+          // other inputs no watch reports. A large root may answer from a complete scan under 30 seconds old instead,
+          // unless a watch event invalidated it; the result says so.
+          const now = yield* Clock.currentTimeMillis
+          const reused =
+            !root.dirty && root.watch === "watching" && root.slow && root.scannedAt !== undefined
+              ? now - root.scannedAt
+              : undefined
+          if (reused === undefined || reused > SCAN_REUSE_MS) root.dirty = true
+          const query = withStore((store) =>
+            Effect.gen(function* () {
+              const resolved = yield* embedding.resolve
+              const embedder = "embedder" in resolved ? resolved.embedder : undefined
+              return {
+                resolved,
+                result: yield* store.search({ root: root.ref, query: input.query, limit: input.limit, embedder }),
+              }
+            }),
+          )
+          const reconciling = root.dirty || root.current !== undefined
+          let warming = yield* settle(root)
+          let answer = yield* query
+          // A root pruned or deleted since its last scan has no rows: rebuild it rather than answer empty.
+          const missing = answer.result.status.scan === "never" && !warming
+          if (missing) {
+            root.dirty = true
+            warming = yield* settle(root)
+            answer = yield* query
+          }
+          const resolved = answer.resolved
+          const result = answer.result
+          // The worker embeds after the reconciliation this search requested; otherwise resume pending embedding now.
+          if (!reconciling) wake(root)
+          const state: Coverage["state"] =
+            warming || result.status.scan === "never"
+              ? "warming"
+              : result.status.scan === "partial"
+                ? "partial"
+                : root.watch !== "watching"
+                  ? "stale"
+                  : "current"
+          const reason = "unavailable" in resolved ? resolved.unavailable : result.reason
+          return {
+            root: root.ref.path,
+            hits: result.hits,
+            method: result.method,
+            ...(reason ? { reason } : {}),
+            coverage: {
+              state,
+              watch: root.watch,
+              status: result.status,
+              ...(root.paused && root.paused !== IDLE ? { paused: root.paused } : {}),
+              ...(reused !== undefined && reused <= SCAN_REUSE_MS && !warming && !missing
+                ? { reused: { ageMs: reused } }
+                : {}),
+            },
+          } satisfies Result
+        })
+
+        return { search } satisfies Claim
+      })
+
+      return Service.of({ claim })
+    }),
+  )
+
+export const layer = layerWith()
+
+export const configured = (options: Options = {}) =>
+  makeGlobalNode({
+    service: Service,
+    layer: layerWith(options),
+    deps: [
+      RepoSearchIndex.node,
+      RepoSearchEmbedding.node,
+      signalsNode,
+      Watcher.node,
+      RipgrepBinary.node,
+      CrossSpawnSpawner.node,
+      Global.node,
+    ],
+  })
+
+export const node = configured()
 
 // Changes to ignored dependency or VCS internals cannot change the inventory; everything else may.
 const relevant = (root: string, file: string) => {
@@ -392,9 +467,10 @@ async function rootGuard(global: Global.Interface): Promise<Guard> {
 const within = (parent: string, child: string) => child === parent || RepoSearchSource.contains(parent, child)
 
 /**
- * Only a selected directory is indexed, never an implicit sweep: the home directory or anything above it and
- * OpenCode's own runtime directories (sessions, tool output, credentials, logs, this index) are refused, while
- * Git checkouts OpenCode keeps under its repository and worktree directories stay searchable.
+ * Only a selected directory is indexed, never an implicit sweep: credential directories, the home directory or
+ * anything above it and OpenCode's own runtime directories (sessions, tool output, credentials, logs, this
+ * index) are refused, while Git checkouts OpenCode keeps under its repository and worktree directories stay
+ * searchable.
  */
 const canonicalRoot = (input: string, guard: Guard) =>
   Effect.gen(function* () {
@@ -407,6 +483,8 @@ const canonicalRoot = (input: string, guard: Guard) =>
       catch: () => rejected(`cannot resolve search directory ${input}`),
     })
     if (!directory) return yield* rejected(`search path is not a directory: ${input}`)
+    if (RepoSearchSource.credentialPath(directory))
+      return yield* rejected(`${directory} is or is inside a credential directory and is not searchable`)
     if (within(directory, guard.home))
       return yield* rejected(`${directory} contains the home directory; search a project directory instead`)
     if (guard.allowed.some((allowed) => RepoSearchSource.contains(allowed, directory))) return directory

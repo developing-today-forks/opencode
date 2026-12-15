@@ -71,12 +71,30 @@ const EXCLUDED_DIRECTORIES = new Set([
   "out",
   "target",
   "coverage",
+])
+
+/** Credential directories: refused anywhere in a path, including as or inside a selected root. */
+const CREDENTIAL_DIRECTORIES = new Set([
   ".ssh",
   ".gnupg",
   ".aws",
+  ".azure",
   ".kube",
   ".docker",
+  ".gcloud",
+  ".password-store",
+  ".terraform.d",
 ])
+
+/** Credential trees named by consecutive path segments, such as the GitHub CLI's `.config/gh`. */
+const CREDENTIAL_TREES = [
+  [".config", "gh"],
+  [".config", "hub"],
+  [".config", "gcloud"],
+  [".config", "op"],
+  [".config", "doctl"],
+  [".local", "share", "keyrings"],
+]
 
 const EXCLUDED_NAMES = new Set([
   // Credentials.
@@ -182,16 +200,54 @@ const EXCLUDED_EXTENSIONS = new Set([
   "map",
 ])
 
-const ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template"])
+/** Explicit example files such as `.env.example` or `app.env.sample` stay searchable. */
+const ENV_TEMPLATES = new Set(["example", "sample", "template"])
 
-/** Path policy for secrets and generated artifacts; content checks reject binary and invalid UTF-8 separately. */
+/**
+ * Environment files hold secrets: `.env`, `.env.local`, `app.env.production` and `prod.env`. Only an explicit
+ * template suffix is safe. A code file such as `env.ts` is not an environment file.
+ */
+const environmentFile = (name: string) => {
+  const parts = name.split(".")
+  const at = parts.indexOf("env")
+  // No `env` part, or a name that merely starts with it (`env.ts`).
+  if (at < 1) return false
+  return at === parts.length - 1 || !ENV_TEMPLATES.has(parts.at(-1)!)
+}
+
+/** Whether lower-cased segments name or enter a credential directory or tree. */
+const credentialSegments = (segments: ReadonlyArray<string>) =>
+  segments.some((segment) => CREDENTIAL_DIRECTORIES.has(segment)) ||
+  CREDENTIAL_TREES.some((tree) =>
+    segments.some((_, at) => tree.every((segment, offset) => segments[at + offset] === segment)),
+  )
+
+/**
+ * The one credential path rule for roots and files: an absolute path is refused when it is, or is inside, a known
+ * credential directory or tree. Repository search reuses it for selected roots and for every file's full path, so
+ * selecting a credential directory, or a parent of one, never ingests it.
+ */
+export const credentialPath = (absolute: string, rules: path.PlatformPath = path) =>
+  credentialSegments(
+    rules
+      .resolve(absolute)
+      .toLowerCase()
+      .split(rules.sep)
+      .filter((segment) => segment !== ""),
+  )
+
+/**
+ * Path policy for secrets and generated artifacts, relative to a root; content checks reject binary and invalid
+ * UTF-8 separately. Filename rules cannot find secrets written into ordinary source code; indexed text stays local.
+ */
 export const eligiblePath = (relative: string) => {
   const segments = relative.toLowerCase().split("/")
   const name = segments.at(-1) ?? ""
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return false
   if (segments.slice(0, -1).some((segment) => EXCLUDED_DIRECTORIES.has(segment))) return false
+  if (credentialSegments(segments.slice(0, -1))) return false
   if (EXCLUDED_NAMES.has(name)) return false
-  if ((name === ".env" || name.startsWith(".env.")) && !ENV_TEMPLATES.has(name)) return false
+  if (environmentFile(name)) return false
   if (/^id_(?:rsa|dsa|ecdsa|ed25519)/.test(name)) return false
   if (name.endsWith(".min.js") || name.endsWith(".min.css")) return false
   const dot = name.lastIndexOf(".")
@@ -290,7 +346,7 @@ const entry = (root: string, bytes: Uint8Array) =>
     // A name that is not UTF-8 cannot be addressed by a text path.
     if (!isUtf8(bytes)) return undefined
     const relative = Buffer.from(bytes).toString("utf8").replace(/^\.\//, "").replaceAll(path.sep, "/")
-    if (!eligiblePath(relative)) return undefined
+    if (!eligiblePath(relative) || credentialPath(path.join(root, relative))) return undefined
     const stat = yield* Effect.tryPromise({
       try: () =>
         fs.lstat(path.join(root, relative), { bigint: true }).then(
@@ -337,7 +393,7 @@ export interface Interpose {
  * opening is refused before any byte is read, as in Environment's checked local read.
  */
 export const openContained = async (root: string, relative: string, interpose?: Interpose) => {
-  if (!eligiblePath(relative)) throw new Error("path is not eligible")
+  if (!eligiblePath(relative) || credentialPath(path.join(root, relative))) throw new Error("path is not eligible")
   const absolute = path.join(root, relative)
   if (!contains(root, absolute)) throw new Error("path escapes the root")
   await requireCanonical(absolute)

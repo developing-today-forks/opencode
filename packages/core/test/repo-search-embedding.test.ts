@@ -38,15 +38,17 @@ const modelAt = (snapshotDir: string): Embeddings.EmbeddingModel => ({
   backend: { ...arctic.backend, snapshotEnv: undefined, snapshotDir },
 })
 
-const adapter = (model: Embeddings.EmbeddingModel, fail?: string) =>
+/** The broker fake records each call; `during` runs while "inference" is in flight. */
+const adapter = (model: Embeddings.EmbeddingModel, fail?: string, during?: () => Promise<void>) =>
   Effect.gen(function* () {
     const calls: Embeddings.EmbedInput[] = []
     const embeddings = Embeddings.Service.of({
       embed: (input) =>
         fail
           ? Effect.fail(new Embeddings.UnavailableError({ message: fail }))
-          : Effect.sync(() => {
+          : Effect.promise(async () => {
               calls.push(input)
+              await during?.()
               return { vectors: input.inputs.map(() => Array.from({ length: 768 }, () => 0.036)), promptTokens: 0 }
             }),
     })
@@ -91,12 +93,22 @@ describe("RepoSearchEmbedding", () => {
 
       yield* embedder.embed(["# Invoices\n"], "document")
       yield* embedder.embed(["how are invoices produced"], "query")
-      expect(calls.map((call) => [call.inputs, call.priority, call.identity, call.dimensions, call.model.ref])).toEqual(
-        [
-          [["# Invoices\n"], "background", embedder.space, 768, arctic.ref],
-          [["query: how are invoices produced"], "interactive", embedder.space, 768, arctic.ref],
-        ],
-      )
+      expect(calls.map((call) => [call.inputs, call.priority, call.dimensions, call.model.ref])).toEqual([
+        [["# Invoices\n"], "background", 768, arctic.ref],
+        [["query: how are invoices produced"], "interactive", 768, arctic.ref],
+      ])
+      // The broker's worker identity is the space plus the file generation it was prepared from.
+      for (const call of calls) {
+        expect(call.identity).toStartWith(`${embedder.space}|generation=`)
+        expect(call.identity!.slice(`${embedder.space}|generation=`.length)).toMatch(/^[0-9a-f]{64}$/)
+      }
+      // Pinned to the canonical directory it fingerprinted; no environment variable can redirect it.
+      for (const call of calls)
+        expect(call.model.backend).toMatchObject({
+          snapshotEnv: undefined,
+          snapshotDir: yield* Effect.promise(() => fs.realpath(directory)),
+          onnxFile: "onnx/model_int8.onnx",
+        })
     }),
   )
 
@@ -125,6 +137,72 @@ describe("RepoSearchEmbedding", () => {
       yield* Effect.promise(() => fs.rm(path.join(directory, "onnx/model_int8.onnx_data")))
       yield* write(directory, SNAPSHOT)
       expect((yield* space(service)).space).toBe(original)
+    }),
+  )
+
+  it.live("reuses a restored space's vectors but never a worker loaded from an intervening generation", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const { calls, service } = yield* adapter(modelAt(directory))
+      const first = yield* space(service)
+      yield* first.embed(["text"], "document")
+      yield* write(directory, { "onnx/model_int8.onnx": "graph-bytes-v2" })
+      yield* (yield* space(service)).embed(["text"], "document")
+      yield* write(directory, SNAPSHOT)
+      const restored = yield* space(service)
+      yield* restored.embed(["text"], "document")
+      expect(restored.space).toBe(first.space)
+      expect(new Set(calls.map((call) => call.identity)).size).toBe(3)
+    }),
+  )
+
+  it.live("refuses a prepared embedder whose snapshot changed, before inference and without calling the broker", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const { calls, service } = yield* adapter(modelAt(directory))
+      const embedder = yield* space(service)
+      yield* write(directory, { "onnx/model_int8.onnx": "graph-bytes-v2" })
+      const refused = yield* embedder.embed(["one document"], "document").pipe(Effect.flip)
+      expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      expect(calls).toEqual([])
+    }),
+  )
+
+  it.live("discards vectors when the snapshot changes while inference runs", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const { calls, service } = yield* adapter(modelAt(directory), undefined, () =>
+        fs.writeFile(path.join(directory, "onnx/model_int8.onnx"), "graph-bytes-v2"),
+      )
+      const refused = yield* (yield* space(service)).embed(["one document"], "document").pipe(Effect.flip)
+      expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      expect(calls).toHaveLength(1)
+    }),
+  )
+
+  it.live("stays bound to the snapshot it fingerprinted when its environment override changes", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      const a = path.join(directory, "a")
+      const b = path.join(directory, "b")
+      yield* write(a, SNAPSHOT)
+      yield* write(b, { ...SNAPSHOT, "onnx/model_int8.onnx": "graph-bytes-b" })
+      const key = "REPO_SEARCH_EMBEDDING_TEST_SNAPSHOT"
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          process.env[key] = a
+        }),
+        () => Effect.sync(() => delete process.env[key]),
+      )
+      const { calls, service } = yield* adapter({ ...arctic, backend: { ...arctic.backend, snapshotEnv: key } })
+      const embedder = yield* space(service)
+      process.env[key] = b
+      yield* embedder.embed(["one document"], "document")
+      expect(calls.map((call) => call.model.backend.snapshotDir)).toEqual([yield* Effect.promise(() => fs.realpath(a))])
+      expect(calls.map((call) => call.model.backend.snapshotEnv)).toEqual([undefined])
     }),
   )
 
