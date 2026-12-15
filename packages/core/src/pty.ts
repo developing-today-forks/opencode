@@ -90,7 +90,10 @@ export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Pt
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly create: (input: CreateInput) => Effect.Effect<Info, UnavailableError>
+  readonly create: (
+    input: CreateInput,
+    options?: { readonly origin?: ChildSandbox.LaunchOrigin },
+  ) => Effect.Effect<Info, UnavailableError>
   readonly update: (id: ID, input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError>
   readonly write: (id: ID, data: string) => Effect.Effect<void, NotFoundError>
@@ -175,7 +178,10 @@ const layer = Layer.effect(
       return (yield* requireSession(id)).info
     })
 
-    const create = Effect.fn("Pty.create")(function* (input: CreateInput) {
+    const create = Effect.fn("Pty.create")(function* (
+      input: CreateInput,
+      options?: { readonly origin?: ChildSandbox.LaunchOrigin },
+    ) {
       if (!host.available)
         return yield* new UnavailableError({ message: "PTY sessions are not available in this runtime" })
       if (!environment.local)
@@ -196,7 +202,7 @@ const layer = Layer.effect(
         rawEnv.LANG = "C.UTF-8"
       }
       const env = ChildSandbox.stripEnv(rawEnv, global)
-      const wrapped = yield* ChildSandbox.wrap(command, args, global, rawEnv).pipe(
+      const wrapped = yield* ChildSandbox.wrapForOrigin(options?.origin, command, args, global, rawEnv).pipe(
         Effect.mapError((error) => new UnavailableError({ message: error.message })),
       )
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })

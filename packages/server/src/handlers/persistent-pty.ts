@@ -122,6 +122,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 env: ctx.payload.env,
                 cols: ctx.payload.size?.cols,
                 rows: ctx.payload.size?.rows,
+                origin: "user",
               })
               .pipe(
                 Effect.catchTags({

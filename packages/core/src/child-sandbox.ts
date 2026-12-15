@@ -10,11 +10,25 @@ export type WrapFn = (
   policy: ProtectedPaths.Policy,
 ) => { readonly command: string; readonly args: string[] }
 
+export type LaunchOrigin = ProtectedPaths.LaunchOrigin
+
 /**
- * Process-boundary wrapper for child subprocesses.
- * Production default is unconditionally fail-closed macOS sandbox-exec + FD_CLOEXEC
- * with no environment-variable skip flag. Tests running under a proven outer sandbox
- * may explicitly provide `outerSandboxTestAdapter` via Effect service injection.
+ * Process-boundary wrapper for child subprocesses (macOS deny-write sandbox + FD_CLOEXEC).
+ *
+ * Launch-origin policy (decided by WHO started the launch, never by binary name or env var):
+ * - **Sandboxed** (`origin: "agent"` or omitted/unknown — fail closed): agent `shell` tool,
+ *   agent `pty` tool, automation shells, MCP stdio servers, formatters, plugin commands,
+ *   integrations, worktree commands, `mcpx`, and GitHub plugin child processes.
+ * - **Unsandboxed** (`origin: "user"`): the user's own interactive PTY terminals
+ *   (`persistentPty.create`, `pty.create` HTTP routes) and direct user-run shell actions
+ *   (`SessionShell.start`, `shell.create` HTTP route), so user terminals can run nested
+ *   sandboxes (e.g. Claude Code), edit OpenCode config, and invoke the `opencode` CLI.
+ *   Env stripping (`OPENCODE_DB`, `OPENCODE_DATA_DIR`, etc.), safe non-stdio `FD_CLOEXEC`
+ *   hygiene, and all in-process write guards still apply to user-origin launches.
+ *
+ * Production default is unconditionally fail-closed with no environment-variable skip flag.
+ * Tests running under a proven outer sandbox may explicitly provide `outerSandboxTestAdapter`
+ * via Effect service injection.
  */
 export class Wrapper extends Context.Reference<WrapFn>("@opencode/ChildSandbox/Wrapper", {
   defaultValue: () => (program, args, policy) => ProtectedPaths.wrapChildCommand(program, args, policy),
@@ -56,6 +70,29 @@ export const wrap = Effect.fnUntraced(function* (
         ? cause
         : new ProtectedPaths.ChildSandboxError(cause instanceof Error ? cause.message : String(cause), { cause }),
   })
+})
+
+/**
+ * Origin-aware process-boundary wrap for launch paths shared between user interactive
+ * terminals/actions and agent-triggered work.
+ * - `origin === "user"`: NOT wrapped in macOS sandbox-exec (user terminals can run nested
+ *   sandboxes such as Claude Code, edit opencode config, and invoke the opencode CLI), while
+ *   still applying safe non-stdio FD_CLOEXEC hygiene; callers still strip protected env vars.
+ * - `origin === "agent"` or `origin === undefined` (unknown): fail closed, wrapped in the
+ *   macOS deny-write sandbox via `wrap(...)`.
+ */
+export const wrapForOrigin = Effect.fnUntraced(function* (
+  origin: LaunchOrigin | undefined,
+  program: string,
+  args: ReadonlyArray<string>,
+  global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  if (!ProtectedPaths.shouldSandboxOrigin(origin)) {
+    ProtectedPaths.markNonStdioCloexec()
+    return { command: program, args: [...args] }
+  }
+  return yield* wrap(program, args, global, env)
 })
 
 /**

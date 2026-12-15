@@ -119,6 +119,8 @@ export type CreatePipeInput = {
   /** Absolute; truncated on open, symlinks refused. */
   readonly outputPath: string
   readonly metadata: Metadata
+  /** Who started this launch; omitted/unknown fails closed (sandboxed). */
+  readonly origin?: ChildSandbox.LaunchOrigin
 }
 
 export interface Interface {
@@ -134,6 +136,8 @@ export interface Interface {
       readonly env: Readonly<Record<string, string>>
       readonly cols?: number
       readonly rows?: number
+      /** Who started this terminal; `"user"` runs unsandboxed, `"agent"`/omitted fails closed (sandboxed). */
+      readonly origin?: ChildSandbox.LaunchOrigin
     },
   ) => Effect.Effect<Info, InvalidCwdError | UnavailableError>
   readonly write: (
@@ -242,7 +246,7 @@ const makeLayer = (options: Options = {}) =>
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
         const program = input.command ?? ShellSelect.environment(global.bin)
-        const wrapped = yield* ChildSandbox.wrap(program, input.args, global, input.env).pipe(
+        const wrapped = yield* ChildSandbox.wrapForOrigin(input.origin, program, input.args, global, input.env).pipe(
           Effect.mapError((error) => new UnavailableError({ message: error.message })),
         )
         const safeEnv = ChildSandbox.stripEnv(input.env, global)
@@ -448,9 +452,13 @@ const makeLayer = (options: Options = {}) =>
       })
 
       const createPipe = Effect.fn("PersistentPty.createPipe")(function* (input: CreatePipeInput) {
-        const wrapped = yield* ChildSandbox.wrap(input.program, input.args, global, input.env).pipe(
-          Effect.mapError((error) => new RequestError({ message: error.message })),
-        )
+        const wrapped = yield* ChildSandbox.wrapForOrigin(
+          input.origin,
+          input.program,
+          input.args,
+          global,
+          input.env,
+        ).pipe(Effect.mapError((error) => new RequestError({ message: error.message })))
         const safeEnv = ChildSandbox.stripEnv(input.env, global)
         const response = yield* daemon
           .request(

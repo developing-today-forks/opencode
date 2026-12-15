@@ -1003,6 +1003,19 @@ export function diagnoseSandboxFailure(exitCode: number | undefined, output: str
   )
 }
 
+export type LaunchOrigin = "user" | "agent"
+
+/**
+ * Decide whether a subprocess launch gets the macOS deny-write child sandbox based on WHO
+ * started it. Only an explicit `"user"` origin (a user's own interactive terminal or direct
+ * user-run shell action) runs outside the macOS sandbox so nested sandboxes (e.g. Claude Code),
+ * config edits, and the opencode CLI keep working. `"agent"` and unknown/omitted origins
+ * always fail closed (sandboxed). Never gated by an environment variable.
+ */
+export function shouldSandboxOrigin(origin: LaunchOrigin | undefined): boolean {
+  return origin !== "user"
+}
+
 export function wrapChildCommand(
   program: string,
   args: ReadonlyArray<string>,

@@ -12,9 +12,11 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { KVTable } from "@opencode/core/kv/sql"
 import { Location } from "@opencode/core/location"
+import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Pty } from "@opencode/core/pty"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
 import { SessionEnvironment } from "@opencode/core/session/environment"
 import { Shell } from "@opencode/core/shell"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -23,6 +25,7 @@ import { Global } from "@opencode/util/global"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
+import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 
 const makeMirror = async () => {
   const base = process.env.DB_PREVENTION_EVIDENCE_ROOT || os.tmpdir()
@@ -481,4 +484,277 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
       else process.env.OPENCODE_DB = prevDb2
     }
   })
+
+  // Independent oracle (Option 1 launch-origin policy):
+  // - (a) user-origin launch through shared Shell.create / ChildSandbox.wrapForOrigin is NOT
+  //   wrapped in macOS sandbox-exec, while OPENCODE_DB / OPENCODE_DATA_DIR / OPENCHAMBER_DATA_DIR
+  //   are still stripped;
+  // - (b) agent-origin launch through the SAME function IS wrapped in sandbox-exec;
+  // - (c) unknown/missing origin through the SAME function fails closed and IS wrapped.
+  test.skipIf(process.platform === "win32")(
+    "enforces launch origin: user-origin unsandboxed with env stripped, agent-origin and unknown-origin fail-closed sandboxed",
+    async () => {
+      const mirror = await makeMirror()
+      const saved = {
+        OPENCODE_DB: process.env.OPENCODE_DB,
+        OPENCODE_DATA_DIR: process.env.OPENCODE_DATA_DIR,
+        OPENCHAMBER_DATA_DIR: process.env.OPENCHAMBER_DATA_DIR,
+      }
+      process.env.OPENCODE_DB = mirror.protectedFiles.db
+      process.env.OPENCODE_DATA_DIR = mirror.data
+      process.env.OPENCHAMBER_DATA_DIR = mirror.openchamber
+
+      const globalPaths = {
+        home: mirror.home,
+        data: mirror.data,
+        state: mirror.state,
+        config: mirror.config,
+        cache: mirror.cache,
+      }
+
+      try {
+        // Direct wrapForOrigin checks for all three origins through the exact same function.
+        const userDirect = await Effect.runPromise(
+          ChildSandbox.wrapForOrigin("user", "/bin/sh", ["-c", "echo hi"], globalPaths, process.env),
+        )
+        expect(userDirect.command).toBe("/bin/sh")
+        expect(userDirect.args).toEqual(["-c", "echo hi"])
+
+        const agentDirect = await Effect.runPromise(
+          ChildSandbox.wrapForOrigin("agent", "/bin/sh", ["-c", "echo hi"], globalPaths, process.env),
+        )
+        const unknownDirect = await Effect.runPromise(
+          ChildSandbox.wrapForOrigin(undefined, "/bin/sh", ["-c", "echo hi"], globalPaths, process.env),
+        )
+        if (process.platform === "darwin") {
+          expect(agentDirect.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+          expect(agentDirect.args[0]).toBe("-p")
+          expect(unknownDirect.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+          expect(unknownDirect.args[0]).toBe("-p")
+        }
+
+        // Shared Shell.Service.create checks for all three origins:
+        // (a) user-origin: NOT wrapped (0 wrapper invocations, exits 0 even without outerSandboxTestAdapter)
+        //     AND dangerous DB/data-dir env vars are still stripped!
+        const userWrapped: Array<{ command: string; args: string[] }> = []
+        const userRes = await Effect.runPromise(
+          Effect.gen(function* () {
+            const shell = yield* Shell.Service
+            const started = yield* shell.create({
+              shell: "/bin/sh",
+              command: 'printf "%s|%s|%s" "$OPENCODE_DB" "$OPENCODE_DATA_DIR" "$OPENCHAMBER_DATA_DIR"',
+              timeout: 0,
+              origin: "user",
+            })
+            return yield* shell.result(started)
+          }).pipe(
+            Effect.provide(buildShellLayer(mirror)),
+            Effect.provideService(
+              ChildSandbox.Wrapper,
+              ChildSandbox.outerSandboxTestAdapter((spec) => userWrapped.push(spec)),
+            ),
+            Effect.scoped,
+          ),
+        )
+        expect(userRes.info.exit).toBe(0)
+        expect(userRes.capture?.output).toBe("||")
+        expect(userWrapped.length).toBe(0)
+
+        // (b) agent-origin through the SAME Shell.Service.create: IS wrapped in sandbox-exec.
+        const agentWrapped: Array<{ command: string; args: string[] }> = []
+        const agentRes = await Effect.runPromise(
+          Effect.gen(function* () {
+            const shell = yield* Shell.Service
+            const started = yield* shell.create({
+              shell: "/bin/sh",
+              command: 'printf "%s|%s|%s" "$OPENCODE_DB" "$OPENCODE_DATA_DIR" "$OPENCHAMBER_DATA_DIR"',
+              timeout: 0,
+              origin: "agent",
+            })
+            return yield* shell.result(started)
+          }).pipe(
+            Effect.provide(buildShellLayer(mirror)),
+            Effect.provideService(
+              ChildSandbox.Wrapper,
+              ChildSandbox.outerSandboxTestAdapter((spec) => agentWrapped.push(spec)),
+            ),
+            Effect.scoped,
+          ),
+        )
+        expect(agentRes.capture?.output).toBe("||")
+        expect(agentWrapped.length).toBe(1)
+        if (process.platform === "darwin") {
+          expect(agentWrapped[0]!.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+        }
+
+        // (c) unknown/omitted origin through the SAME Shell.Service.create: fails closed, IS wrapped.
+        const unknownWrapped: Array<{ command: string; args: string[] }> = []
+        const unknownRes = await Effect.runPromise(
+          Effect.gen(function* () {
+            const shell = yield* Shell.Service
+            const started = yield* shell.create({
+              shell: "/bin/sh",
+              command: 'printf "%s|%s|%s" "$OPENCODE_DB" "$OPENCODE_DATA_DIR" "$OPENCHAMBER_DATA_DIR"',
+              timeout: 0,
+            })
+            return yield* shell.result(started)
+          }).pipe(
+            Effect.provide(buildShellLayer(mirror)),
+            Effect.provideService(
+              ChildSandbox.Wrapper,
+              ChildSandbox.outerSandboxTestAdapter((spec) => unknownWrapped.push(spec)),
+            ),
+            Effect.scoped,
+          ),
+        )
+        expect(unknownRes.capture?.output).toBe("||")
+        expect(unknownWrapped.length).toBe(1)
+        if (process.platform === "darwin") {
+          expect(unknownWrapped[0]!.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+        }
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key]
+          else process.env[key] = value
+        }
+      }
+    },
+  )
+
+  // Independent oracle for PersistentPty.create and PersistentPty.createPipe over real wire requests:
+  // (a) user-origin terminal/pipe is NOT wrapped in sandbox-exec, still strips OPENCODE_DB/data-dir vars;
+  // (b) agent-origin through the SAME methods IS wrapped in sandbox-exec;
+  // (c) unknown/omitted origin through the SAME methods fails closed and IS wrapped.
+  test.skipIf(process.platform === "win32")(
+    "PersistentPty.create and createPipe enforce launch origin (user unsandboxed + env stripped; agent/unknown sandboxed)",
+    async () => {
+      const mirror = await makeMirror()
+      const sessionID = Session.ID.make("ses_pty_origin")
+      const dirtyEnv = {
+        OPENCODE_DB: mirror.protectedFiles.db,
+        OPENCODE_DATA_DIR: mirror.data,
+        OPENCHAMBER_DATA_DIR: mirror.openchamber,
+        TERM: "xterm-256color",
+      }
+
+      const { ptyReqs, pipeReqs } = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const daemon = yield* fakeDaemon()
+            yield* Effect.gen(function* () {
+              const pty = yield* PersistentPty.Service
+
+              // (a) user-origin PTY terminal
+              yield* pty.create(sessionID, {
+                command: "/bin/sh",
+                args: ["-l"],
+                cwd: mirror.worktree,
+                title: "user-term",
+                env: dirtyEnv,
+                origin: "user",
+              })
+              // (b) agent-origin PTY terminal
+              yield* pty.create(sessionID, {
+                command: "/bin/sh",
+                args: ["-l"],
+                cwd: mirror.worktree,
+                title: "agent-term",
+                env: dirtyEnv,
+                origin: "agent",
+              })
+              // (c) unknown/omitted origin PTY terminal
+              yield* pty.create(sessionID, {
+                command: "/bin/sh",
+                args: ["-l"],
+                cwd: mirror.worktree,
+                title: "unknown-term",
+                env: dirtyEnv,
+              })
+
+              // Same three origins through PersistentPty.createPipe
+              const outFile = path.join(mirror.worktree, "pipe.out")
+              yield* pty.createPipe({
+                program: "/bin/sh",
+                args: ["-c", "echo user"],
+                cwd: mirror.worktree,
+                env: dirtyEnv,
+                groupID: "grp",
+                outputPath: outFile,
+                metadata: { who: "user" },
+                origin: "user",
+              })
+              yield* pty.createPipe({
+                program: "/bin/sh",
+                args: ["-c", "echo agent"],
+                cwd: mirror.worktree,
+                env: dirtyEnv,
+                groupID: "grp",
+                outputPath: outFile,
+                metadata: { who: "agent" },
+                origin: "agent",
+              })
+              yield* pty.createPipe({
+                program: "/bin/sh",
+                args: ["-c", "echo unknown"],
+                cwd: mirror.worktree,
+                env: dirtyEnv,
+                groupID: "grp",
+                outputPath: outFile,
+                metadata: { who: "unknown" },
+              })
+            }).pipe(
+              Effect.provide(
+                AppNodeBuilder.build(PersistentPty.configured(daemon.options), [
+                  Global.node.replace(
+                    Global.layerWith({
+                      home: mirror.home,
+                      data: mirror.data,
+                      state: mirror.state,
+                      config: mirror.config,
+                      cache: mirror.cache,
+                      tmp: mirror.tmp,
+                      bin: path.join(mirror.cache, "bin"),
+                      log: path.join(mirror.data, "log"),
+                      repos: path.join(mirror.data, "repos"),
+                    }),
+                  ),
+                ]),
+              ),
+            )
+            return {
+              ptyReqs: daemon.requests.filter((r) => r.op === "create_pty"),
+              pipeReqs: daemon.requests.filter((r) => r.op === "create_pipe"),
+            }
+          }),
+        ),
+      )
+
+      expect(ptyReqs).toHaveLength(3)
+      expect(pipeReqs).toHaveLength(3)
+
+      for (const reqs of [ptyReqs, pipeReqs]) {
+        const [userReq, agentReq, unknownReq] = reqs as Array<{
+          program: string
+          args: string[]
+          env: Record<string, string>
+        }>
+        // Every launch regardless of origin MUST strip dangerous DB/data-dir env vars.
+        for (const req of [userReq!, agentReq!, unknownReq!]) {
+          expect(req.env.OPENCODE_DB).toBeUndefined()
+          expect(req.env.OPENCODE_DATA_DIR).toBeUndefined()
+          expect(req.env.OPENCHAMBER_DATA_DIR).toBeUndefined()
+          expect(req.env.TERM).toBe("xterm-256color")
+        }
+        // (a) user-origin: NOT wrapped in sandbox-exec.
+        expect(userReq!.program).toBe("/bin/sh")
+        // (b) agent-origin and (c) unknown-origin: wrapped in sandbox-exec on darwin.
+        if (process.platform === "darwin") {
+          expect(agentReq!.program).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+          expect(agentReq!.args[0]).toBe("-p")
+          expect(unknownReq!.program).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+          expect(unknownReq!.args[0]).toBe("-p")
+        }
+      }
+    },
+  )
 })

@@ -156,6 +156,8 @@ type CreateInput = Shell.CreateInput & {
   retain?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
+  // Who started this command; `"user"` runs unsandboxed (env still stripped), `"agent"`/omitted fails closed (sandboxed).
+  origin?: ChildSandbox.LaunchOrigin
 }
 
 // What a server needs to take a daemon-run command back after a restart, kept in the daemon's metadata.
@@ -214,6 +216,7 @@ type RunCreateInput = {
   readonly waited: boolean
   readonly retain: boolean | undefined
   readonly outputPath: string
+  readonly origin: ChildSandbox.LaunchOrigin | undefined
 }
 
 /**
@@ -763,6 +766,7 @@ export const daemonNode = makeGlobalNode({
                 groupID: location.project.id,
                 outputPath: input.outputPath,
                 metadata: input.metadata,
+                origin: input.origin,
               })
               .pipe(Effect.map(wrapPipe)),
         })
@@ -1124,7 +1128,7 @@ const layer = () =>
         const useDaemon = Boolean(daemonRuns && target.local)
         const directLaunch =
           target.local && !useDaemon
-            ? yield* ChildSandbox.wrap(invocation.shell, args, global, invocation.env).pipe(
+            ? yield* ChildSandbox.wrapForOrigin(input.origin, invocation.shell, args, global, invocation.env).pipe(
                 Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
               )
             : { command: invocation.shell, args }
@@ -1139,6 +1143,7 @@ const layer = () =>
           waited: input.waited === true,
           retain: input.retain,
           outputPath: storagePath,
+          origin: input.origin,
         }
 
         if (daemonRuns && target.local) {
@@ -1149,7 +1154,7 @@ const layer = () =>
                   error: error.message,
                 }).pipe(
                   Effect.andThen(
-                    ChildSandbox.wrap(invocation.shell, args, global, invocation.env).pipe(
+                    ChildSandbox.wrapForOrigin(input.origin, invocation.shell, args, global, invocation.env).pipe(
                       Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
                     ),
                   ),
