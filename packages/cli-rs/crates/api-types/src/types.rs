@@ -722,8 +722,12 @@ pub struct TokenUsageInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionAuthoritativeCost {
-    #[serde(serialize_with = "crate::ser::number")]
-    pub cost: MoneyUSD,
+    #[serde(default, serialize_with = "crate::ser::option_number")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(rename = "knownCost", serialize_with = "crate::ser::number")]
+    pub known_cost: MoneyUSD,
+    #[serde(rename = "unknownCostRequests")]
+    pub unknown_cost_requests: i64,
     #[serde(rename = "cacheSavings", serialize_with = "crate::ser::number")]
     pub cache_savings: MoneyUSD,
     pub tokens: TokenUsageInfo,
@@ -8414,8 +8418,12 @@ pub struct RouteAttemptTargetTotal {
     pub tokens_cache_read: f64,
     #[serde(rename = "tokensCacheWrite", serialize_with = "crate::ser::number")]
     pub tokens_cache_write: f64,
-    #[serde(rename = "costUsd", serialize_with = "crate::ser::number")]
-    pub cost_usd: f64,
+    #[serde(rename = "costUsd", default, serialize_with = "crate::ser::option_number")]
+    pub cost_usd: Option<f64>,
+    #[serde(rename = "knownCostUsd", serialize_with = "crate::ser::number")]
+    pub known_cost_usd: f64,
+    #[serde(rename = "unknownCostRequests", serialize_with = "crate::ser::number")]
+    pub unknown_cost_requests: f64,
     #[serde(rename = "cacheSavingsUsd", serialize_with = "crate::ser::number")]
     pub cache_savings_usd: f64,
     #[serde(serialize_with = "crate::ser::number")]
@@ -8744,13 +8752,21 @@ pub struct PermissionSavedListInput {
 string_type!(PermissionSavedID, "`PermissionSaved.ID`");
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PermissionSavedInfoTime {
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub updated: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PermissionSavedInfo {
     pub id: PermissionSavedID,
     #[serde(rename = "projectID")]
     pub project_id: ProjectID,
     pub action: String,
     pub resource: String,
-    pub time: BlobImageTime,
+    pub time: PermissionSavedInfoTime,
 }
 
 /// Output of `Client::permission_saved_list`.
@@ -9129,15 +9145,6 @@ pub struct AgentUpdated {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionUsageUpdatedDataCostAuthoritative {
-    #[serde(serialize_with = "crate::ser::number")]
-    pub cost: MoneyUSD,
-    #[serde(rename = "cacheSavings", serialize_with = "crate::ser::number")]
-    pub cache_savings: MoneyUSD,
-    pub tokens: TokenUsageInfo,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionUsageUpdatedData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
@@ -9145,7 +9152,7 @@ pub struct SessionUsageUpdatedData {
     pub cost: MoneyUSD,
     pub tokens: TokenUsageInfo,
     #[serde(rename = "costAuthoritative", default, skip_serializing_if = "Option::is_none")]
-    pub cost_authoritative: Option<SessionUsageUpdatedDataCostAuthoritative>,
+    pub cost_authoritative: Option<SessionAuthoritativeCost>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -12597,7 +12604,7 @@ pub struct AutomationInfo {
     pub last_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,
-    pub time: BlobImageTime,
+    pub time: PermissionSavedInfoTime,
 }
 
 /// Output of `Client::experimental_automation_create`.
