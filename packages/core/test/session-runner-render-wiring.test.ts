@@ -28,8 +28,10 @@ import { Snapshot } from "@opencode/core/snapshot"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Model } from "@opencode/schema/model"
 import { Money } from "@opencode/schema/money"
+import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Effect, Exit, Layer } from "effect"
+import fc from "fast-check"
 import { testEffect } from "./lib/effect"
 
 /**
@@ -38,6 +40,12 @@ import { testEffect } from "./lib/effect"
  * the seam module, driven here with a fake render tool — the result
  * shape the OpenChamber host returns — so no live host is needed.
  */
+
+// Some integration cases use the runner's default plan path. Refuse before any
+// write if the preload was bypassed, which once leaked test choices into live routing.
+const home = process.env.OPENCODE_TEST_HOME
+if (!home || Global.Path.data !== path.join(home, ".local", "share", "opencode"))
+  throw new Error("Render wiring tests require an isolated test home and data directory")
 
 const tempDirs: Array<string> = []
 const tempDataDir = () => {
@@ -61,16 +69,54 @@ const seedStore = (dataDir: string) => {
 }
 
 const hostResult = (answer: unknown) => JSON.stringify({ ok: true, action: "render.page", data: { answer } })
+const catalog = [
+  "deepseek/deepseek-chat",
+  "anthropic/claude-sonnet-5",
+  "anthropic/claude-opus-4-8",
+  "openai/gpt-5.1",
+].map(Model.Ref.parse)
 
 describe("card inputs from the plan store", () => {
   test("tiers come one per tier, in tier order", () => {
     const store = seedStore(tempDataDir())
-    expect(Wiring.tiersFromStore(store)).toEqual([
+    expect(Wiring.tiersFromStore(store, catalog)).toEqual([
       { tier: "cheap", model: "deepseek/deepseek-chat" },
       { tier: "standard", model: "anthropic/claude-sonnet-5" },
       { tier: "frontier", model: "anthropic/claude-opus-4-8" },
     ])
-    expect(Wiring.tiersFromStore(ModelPlan.emptyStore())).toEqual([])
+    expect(Wiring.tiersFromStore(ModelPlan.emptyStore(), catalog)).toEqual([])
+  })
+
+  // Oracle: every offered model is executable in this Location, retains its recorded
+  // tier, and every executable tier is represented exactly once in tier order.
+  test("tier choices are restricted to the execution catalog", () => {
+    const tiers: ModelPlan.Tier[] = ["cheap", "standard", "frontier"]
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(
+          fc.record({ id: fc.nat(), tier: fc.constantFrom("cheap", "standard", "frontier"), available: fc.boolean() }),
+          { selector: (entry) => entry.id, minLength: 1, maxLength: 30 },
+        ),
+        (entries) => {
+          const store: ModelPlan.Store = {
+            ...ModelPlan.emptyStore(),
+            models: Object.fromEntries(
+              entries.map((entry) => [`test/model-${entry.id}`, { tier: entry.tier, updatedAt: "2026-12-14T00:00:00Z" }]),
+            ),
+          }
+          const available = entries.filter((entry) => entry.available).map((entry) => `test/model-${entry.id}`)
+          const choices = Wiring.tiersFromStore(store, available.map(Model.Ref.parse))
+          expect(choices.map((choice) => choice.tier)).toEqual(
+            tiers.filter((tier) => entries.some((entry) => entry.available && entry.tier === tier)),
+          )
+          for (const choice of choices) {
+            expect(available).toContain(choice.model)
+            expect(store.models[choice.model]?.tier).toBe(choice.tier)
+          }
+        },
+      ),
+      { numRuns: 1_000 },
+    )
   })
 
   test("fallback actions derive switch, downgrade, and wait from the store", () => {
@@ -127,7 +173,7 @@ describe("chooser directive", () => {
     seedStore(dataDir)
     const sessionID = "ses_render_wiring_unattended"
     Wiring.clearSession(sessionID)
-    const input = { sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir }
+    const input = { sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir, catalog }
     expect(Wiring.chooserDirective({ ...input, unattended: true })).toBeUndefined()
     expect(Wiring.chooserDirective({ ...input, unattended: false })).toContain("Select Execution Tier")
     Wiring.clearSession(sessionID)
@@ -143,11 +189,12 @@ describe("chooser directive", () => {
       toolNames: ["bash", RenderCard.RENDER_TOOL_NAME],
       routeBare: true,
       dataDir,
+      catalog,
     })
     expect(first).toContain(RenderCard.RENDER_TOOL_NAME)
     expect(first).toContain("Select Execution Tier")
     expect(
-      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir }),
+      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir, catalog }),
     ).toBeUndefined()
     Wiring.clearSession(sessionID)
   })
@@ -157,9 +204,9 @@ describe("chooser directive", () => {
     seedStore(dataDir)
     const sessionID = "ses_render_wiring_chooser_gates"
     Wiring.clearSession(sessionID)
-    expect(Wiring.chooserDirective({ sessionID, toolNames: ["bash"], routeBare: true, dataDir })).toBeUndefined()
+    expect(Wiring.chooserDirective({ sessionID, toolNames: ["bash"], routeBare: true, dataDir, catalog })).toBeUndefined()
     expect(
-      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: false, dataDir }),
+      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: false, dataDir, catalog }),
     ).toBeUndefined()
     expect(
       Wiring.chooserDirective({
@@ -167,8 +214,24 @@ describe("chooser directive", () => {
         toolNames: [RenderCard.RENDER_TOOL_NAME],
         routeBare: true,
         dataDir: tempDataDir(),
+        catalog,
       }),
     ).toBeUndefined()
+    Wiring.clearSession(sessionID)
+  })
+
+  // Oracle: unavailable stored models cannot create an interactive routing request;
+  // skipping the card leaves the session eligible once a real candidate loads.
+  test("unavailable tiers do not offer or latch a chooser", () => {
+    const dataDir = tempDataDir()
+    const store = seedStore(dataDir)
+    const sessionID = "ses_render_wiring_unavailable"
+    Wiring.clearSession(sessionID)
+    const input = { sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir }
+    expect(Wiring.chooserDirective({ ...input, catalog: [] })).toBeUndefined()
+    expect(Wiring.chooserAsked(sessionID)).toBe(false)
+    expect(ModelPlan.readStore(dataDir)).toEqual(store)
+    expect(Wiring.chooserDirective({ ...input, catalog })).toContain("Select Execution Tier")
     Wiring.clearSession(sessionID)
   })
 })
@@ -740,6 +803,8 @@ describe("live step wiring", () => {
 
   it.effect("a real render tool result is parsed and applied through the plan store during the step", () =>
     Effect.gen(function* () {
+      const previous = ModelPlan.readStore()
+      yield* Effect.addFinalizer(() => Effect.sync(() => ModelPlan.writeStore(previous)))
       const llm = yield* TestLLM.Test
       const steps = yield* setupStep
       const sessionID = Session.ID.create()

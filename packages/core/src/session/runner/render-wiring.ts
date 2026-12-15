@@ -1,5 +1,6 @@
 export * as SessionRunnerRenderWiring from "./render-wiring.js"
 
+import type { Model } from "@opencode/schema/model"
 import { ModelPlan } from "../../model-plan.js"
 import { SessionRunnerRenderCard } from "./render-card.js"
 
@@ -109,15 +110,19 @@ const TIER_ORDER: ReadonlyArray<ModelPlan.Tier> = ["cheap", "standard", "frontie
 
 /**
  * The chooser card's tiers from the plan store: the first model (by
- * name) the store carries at each tier, in tier order. An empty
- * result means the store knows no tiered models and no card can be
- * drawn.
+ * name) the store carries at each tier that is also in the Location's
+ * execution catalog. Plan records outlive model availability, so they
+ * cannot authorize a routing target. An empty result produces no card.
  */
-export const tiersFromStore = (store: ModelPlan.Store): SessionRunnerRenderCard.TierOption[] => {
+export const tiersFromStore = (
+  store: ModelPlan.Store,
+  catalog: readonly Model.Ref[],
+): SessionRunnerRenderCard.TierOption[] => {
+  const executable = new Set(catalog.map((model) => `${model.providerID}/${model.id}`))
   const tiers: SessionRunnerRenderCard.TierOption[] = []
   for (const tier of TIER_ORDER) {
     const model = Object.keys(store.models)
-      .filter((key) => store.models[key]?.tier === tier)
+      .filter((key) => executable.has(key) && store.models[key]?.tier === tier)
       .sort()
       .at(0)
     if (model !== undefined) tiers.push({ tier, model })
@@ -184,12 +189,13 @@ export const fallbackActionsFor = (
  * resolved without a route, and the chooser has not been asked this
  * session. Firing latches the session. Undefined (no injection,
  * behavior unchanged) when the trigger does not fire or the plan
- * store names no tiered model to put on the card.
+ * store names no executable tiered model to put on the card.
  */
 export const chooserDirective = (input: {
   readonly sessionID: string
   readonly toolNames: Iterable<string>
   readonly routeBare: boolean
+  readonly catalog: readonly Model.Ref[]
   readonly dataDir?: string
   readonly unattended?: boolean
 }): string | undefined => {
@@ -202,7 +208,7 @@ export const chooserDirective = (input: {
     })
   )
     return undefined
-  const tiers = tiersFromStore(ModelPlan.readStore(input.dataDir))
+  const tiers = tiersFromStore(ModelPlan.readStore(input.dataDir), input.catalog)
   if (tiers.length === 0) return undefined
   markChooserAsked(input.sessionID)
   return SessionRunnerRenderCard.tierChooserDirective(tiers)

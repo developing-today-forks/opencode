@@ -36,8 +36,9 @@ import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
+import { SessionRunnerRenderCard } from "./render-card.js"
 import { SessionRunnerRenderWiring } from "./render-wiring.js"
-import { Model } from "@opencode/schema/model"
+import { Model } from "../../model.js"
 import { Provider } from "@opencode/schema/provider"
 import { ModelPlan } from "../../model-plan.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
@@ -91,6 +92,7 @@ const layer = Layer.effect(
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
     const context = yield* SessionContext.Service
+    const models = yield* Model.Service
     const modelTransport = yield* SessionModelTransport.Service
     const db = (yield* Database.Service).db
     const inbox = yield* SessionInbox.Service
@@ -333,18 +335,28 @@ const layer = Layer.effect(
       // directive goes in as a synthetic message and the context reloads
       // below, so this step's own request already carries it. The wiring
       // latches per session and stays inert without the render tool, a
-      // bare route, or tiered models in the plan store; a store that
+      // bare route, or executable tiered models in the plan store; a store that
       // cannot be read must not break the step either.
+      const toolNames = first.tools.definitions.map((tool) => tool.name)
+      const unattended = Permission.Policy.isActionDenied(
+        Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
+        "question",
+      )
+      const catalog =
+        !unattended &&
+        first.model.routing === undefined &&
+        SessionRunnerRenderCard.hasRenderTool(toolNames) &&
+        !SessionRunnerRenderWiring.chooserAsked(sessionID)
+          ? yield* models.catalog()
+          : []
       const chooserDirective = (() => {
         try {
           return SessionRunnerRenderWiring.chooserDirective({
             sessionID,
-            toolNames: first.tools.definitions.map((tool) => tool.name),
+            toolNames,
             routeBare: first.model.routing === undefined,
-            unattended: Permission.Policy.isActionDenied(
-              Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
-              "question",
-            ),
+            catalog,
+            unattended,
           })
         } catch {
           return undefined
@@ -729,6 +741,7 @@ export const node = makeLocationNode({
     Environments.node,
     aiClient,
     SessionContext.node,
+    Model.node,
     SessionModelTransport.node,
     SessionStore.node,
     SessionInbox.node,
