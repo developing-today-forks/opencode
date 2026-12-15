@@ -46,7 +46,8 @@ export const ui: readonly Key[] = ["full_codemode"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
 
-/** Drewry explicitly approved release-default-on for repo content on 2026-12-14; other experiments stay gated. */
+/** Drewry explicitly approved release-default-on for repo content on 2026-12-14; other experiments stay gated.
+ * These flags inherit explicit per-key config, so unrelated project settings cannot undo a global opt-out. */
 export const defaultOn: ReadonlySet<Key> = new Set(["repo_search"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */

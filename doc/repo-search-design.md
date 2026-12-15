@@ -100,6 +100,11 @@ their existing defaults. Explicit config/environment disables win. Disable remov
 snapshots, refuses old executors, releases watchers and stops indexing without deleting unrelated
 settings or changing existing search tools. No new HTTP endpoint is required for this first surface.
 
+Default-on flags inherit their last explicit per-key setting: a global `repo_search: false` is not
+reset by an unrelated project's `experimental` block or a config wildcard. An explicit project key
+can override it, and environment flags keep their existing higher priority. Other experimental
+settings and ordinary default-off flags retain their existing whole-block resolution behavior.
+
 ## Acceptance evidence
 
 Automated checks need independent oracles: known-answer retrieval and blend-weight mutation;
