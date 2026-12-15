@@ -5,7 +5,7 @@ import type { Permission } from "@opencode/schema/permission"
 import { Patch } from "@opencode/util/patch"
 import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
-import { readFile } from "node:fs/promises"
+import { readFile, stat } from "node:fs/promises"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
 import type { ACPConnection } from "./connection"
@@ -43,6 +43,34 @@ const options: PermissionOption[] = [
 ]
 
 const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
+
+/**
+ * Preview resource bounds (#3168): a preview is supplemental UI, so a
+ * large edit must not fan out unbounded local reads or attach unbounded
+ * text to the permission request. Files past the count, per-file, or
+ * aggregate byte limits are omitted from the preview; the permission
+ * request itself is always still sent.
+ */
+export const PREVIEW_MAX_FILES = 20
+export const PREVIEW_MAX_FILE_BYTES = 256 * 1024
+export const PREVIEW_MAX_TOTAL_BYTES = 1024 * 1024
+const PREVIEW_CONCURRENCY = 4
+
+const textBytes = (text: string) => new TextEncoder().encode(text).length
+
+const readBoundedText = async (path: string): Promise<string> => {
+  const info = await stat(path)
+  if (info.size > PREVIEW_MAX_FILE_BYTES) throw new Error(`Preview file exceeds ${PREVIEW_MAX_FILE_BYTES} bytes`)
+  return readFile(path, "utf8")
+}
+
+const boundPreviewTotals = (previews: Preview[]): Preview[] => {
+  let total = 0
+  return previews.filter((preview) => {
+    total += textBytes(preview.oldText ?? "") + textBytes(preview.newText)
+    return total <= PREVIEW_MAX_TOTAL_BYTES
+  })
+}
 
 export const ask = Effect.fnUntraced(function* (input: Input) {
   const toolName = input.tool?.name ?? input.request.action
@@ -93,11 +121,11 @@ export const withCompletedDiffs = Effect.fnUntraced(function* (
   if (canonicalName(source.toolName) === "execute") return update
   const hunks = canonicalName(source.toolName) === "patch" ? patchHunks(source.input) : []
   const diffs = yield* Effect.forEach(
-    Option.getOrElse(decodeFiles(source.metadata?.files), () => []),
+    Option.getOrElse(decodeFiles(source.metadata?.files), () => []).slice(0, PREVIEW_MAX_FILES),
     (file) =>
       Effect.gen(function* () {
         const path = absolutePath(file.file, cwd)
-        const newText = file.status === "deleted" ? "" : yield* Effect.tryPromise(() => readFile(path, "utf8"))
+        const newText = file.status === "deleted" ? "" : yield* Effect.tryPromise(() => readBoundedText(path))
         if (file.status === "added") return [diff(path, null, newText)]
         // A file name with a newline breaks the patch header, and `parsePatch` throws on it.
         const recorded = (yield* Effect.try(() => parsePatch(file.patch)))[0]
@@ -116,8 +144,8 @@ export const withCompletedDiffs = Effect.fnUntraced(function* (
           ? [diff(path, rebuilt, newText)]
           : []
       }).pipe(Effect.orElseSucceed((): Preview[] => [])),
-    { concurrency: "unbounded" },
-  ).pipe(Effect.map((items) => items.flat()))
+    { concurrency: PREVIEW_CONCURRENCY },
+  ).pipe(Effect.map((items) => boundPreviewTotals(items.flat())))
   return diffs.length === 0 ? update : { ...update, content: [...(update.content ?? []), ...diffs] }
 })
 
@@ -133,38 +161,42 @@ const permissionPreviews = Effect.fnUntraced(function* (
   cwd: string,
 ) {
   if (canonicalName(toolName) === "patch") return yield* patchPreviews(input, cwd)
-  const files = Option.getOrElse(decodeFiles(metadata?.files), () => [])
+  const files = Option.getOrElse(decodeFiles(metadata?.files), () => []).slice(0, PREVIEW_MAX_FILES)
   const previews = yield* Effect.forEach(
     files,
     (file) =>
       Effect.gen(function* () {
         const path = absolutePath(file.file, cwd)
-        const oldText = file.status === "added" ? null : yield* Effect.tryPromise(() => readFile(path, "utf8"))
+        const oldText = file.status === "added" ? null : yield* Effect.tryPromise(() => readBoundedText(path))
         const newText = yield* Effect.try(() => applyPatch(oldText ?? "", file.patch))
-        return newText === false ? [] : [diff(path, oldText, newText)]
-      }),
-    { concurrency: "unbounded" },
+        return newText === false || textBytes(newText) > PREVIEW_MAX_FILE_BYTES ? [] : [diff(path, oldText, newText)]
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PREVIEW_CONCURRENCY },
   )
-  return previews.flat()
+  return boundPreviewTotals(previews.flat())
 })
 
 function patchPreviews(input: ToolInput, cwd: string) {
   return Effect.forEach(
-    patchHunks(input),
+    patchHunks(input).slice(0, PREVIEW_MAX_FILES),
     (hunk) =>
       Effect.gen(function* () {
         const path = absolutePath(hunk.path, cwd)
         if (hunk.type === "add") {
           const newText = hunk.contents.endsWith("\n") || hunk.contents === "" ? hunk.contents : `${hunk.contents}\n`
-          return diff(path, null, newText)
+          return textBytes(newText) > PREVIEW_MAX_FILE_BYTES ? [] : [diff(path, null, newText)]
         }
-        const oldText = yield* Effect.tryPromise(() => Bun.file(path).text())
-        if (hunk.type === "delete") return diff(path, oldText, "")
+        const file = Bun.file(path)
+        if (file.size > PREVIEW_MAX_FILE_BYTES) return []
+        const oldText = yield* Effect.tryPromise(() => file.text())
+        if (hunk.type === "delete") return [diff(path, oldText, "")]
         const derived = yield* Effect.try(() => Patch.derive(hunk.path, hunk.chunks, oldText))
-        return diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)
-      }),
-    { concurrency: "unbounded" },
-  )
+        return textBytes(derived.content) > PREVIEW_MAX_FILE_BYTES
+          ? []
+          : [diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)]
+      }).pipe(Effect.orElseSucceed((): Preview[] => [])),
+    { concurrency: PREVIEW_CONCURRENCY },
+  ).pipe(Effect.map((items) => boundPreviewTotals(items.flat())))
 }
 
 function diff(path: string, oldText: string | null, newText: string) {
