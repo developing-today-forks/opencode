@@ -1102,6 +1102,66 @@ describe("SubagentTool", () => {
     ),
   )
 
+  it.live("runs and resumes the child on an explicitly requested hidden model", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({
+            location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+            model: parentModel,
+          })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const location = locations.get(parent.location)
+          yield* Provider.Service.use((providers) =>
+            providers.transform((editor) => {
+              editor.models.update(overrideModel.providerID, overrideModel.id, (model) => {
+                model.hidden = true
+              })
+            }),
+          ).pipe(Effect.provide(location))
+          const models = yield* Model.Service.pipe(Effect.provide(location))
+          // Oracle: #230's execution catalog includes enabled hidden chat models;
+          // hiding them changes picker visibility, not explicit execution validity.
+          const matches = (model: Model.Info) =>
+            model.providerID === overrideModel.providerID && model.id === overrideModel.id
+          expect((yield* models.available()).some(matches)).toBe(false)
+          expect((yield* models.catalog()).find(matches)).toMatchObject({ enabled: true, hidden: true })
+          const registry = yield* Tool.Service.pipe(Effect.provide(location))
+          const call = (id: string, sessionID?: Session.ID) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call" as const,
+                id,
+                name: SubagentTool.name,
+                input: {
+                  agent: "reviewer",
+                  description: "hidden model review",
+                  prompt: "review this",
+                  model: "test/override#fast",
+                  ...(sessionID === undefined ? {} : { sessionID }),
+                  background: true,
+                },
+              },
+            })
+          const spawned = yield* call("call-hidden-model")
+          expect(spawned).toMatchObject({ status: "completed", metadata: { status: "running" } })
+          const child = yield* sessions.get(outputSessionID(spawned.metadata))
+          expect(child.model).toEqual(overrideModel)
+          expect(yield* call("call-resume-hidden-model", child.id)).toMatchObject({
+            status: "completed",
+            metadata: { sessionID: child.id, status: "running" },
+          })
+          expect((yield* sessions.get(child.id)).model).toEqual(overrideModel)
+          expect((yield* models.available()).some(matches)).toBe(false)
+        }),
+      ),
+    ),
+  )
+
   it.live("runs the child on an explicitly requested model", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
