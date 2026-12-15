@@ -123,6 +123,17 @@ export const parseChatRequest = (body: unknown): ParseResult => {
   if (typeof tools === "string") return { ok: false, error: tools }
   const toolChoice = parseToolChoice(body.tool_choice)
   if ("error" in toolChoice) return { ok: false, error: toolChoice.error }
+  // Structured output cannot be carried into translated generation (the
+  // canonical request has no response-format field), so reject it loudly —
+  // the same policy the Responses door applies to `text.format` — instead
+  // of silently dropping the caller's constraint on translated paths.
+  if (body.response_format !== undefined) {
+    if (!isRecord(body.response_format) || typeof body.response_format.type !== "string")
+      return { ok: false, error: "unsupported response_format" }
+    if (body.response_format.type === "json_schema" || body.response_format.type === "json_object")
+      return { ok: false, error: "structured output formats are not supported by this door" }
+    if (body.response_format.type !== "text") return { ok: false, error: "unsupported response_format" }
+  }
 
   const system: string[] = []
   const messages: Array<Message | Message.Input> = []

@@ -120,6 +120,32 @@ testEffect(Layer.empty).effect("rejects unsupported wire features loudly", () =>
   }),
 )
 
+testEffect(Layer.empty).effect("rejects structured response_format instead of silently dropping it", () =>
+  Effect.sync(() => {
+    const base = { model: "workhorse", messages: [{ role: "user", content: "Return a greeting" }] }
+    const schema = parseChatRequest({
+      ...base,
+      response_format: {
+        type: "json_schema",
+        json_schema: {
+          name: "greeting",
+          strict: true,
+          schema: { type: "object", properties: { greeting: { type: "string" } }, required: ["greeting"] },
+        },
+      },
+    })
+    expect(schema.ok).toBe(false)
+    if (!schema.ok) expect(schema.error).toContain("structured output")
+    const object = parseChatRequest({ ...base, response_format: { type: "json_object" } })
+    expect(object.ok).toBe(false)
+    if (!object.ok) expect(object.error).toContain("structured output")
+    // Plain-text and absent formatting keep working.
+    expect(parseChatRequest({ ...base, response_format: { type: "text" } }).ok).toBe(true)
+    expect(parseChatRequest(base).ok).toBe(true)
+    expect(parseChatRequest({ ...base, response_format: "json_object" }).ok).toBe(false)
+  }),
+)
+
 testEffect(Layer.empty).effect("renders a completion in the OpenAI wire shape", () =>
   Effect.sync(() => {
     const response = textResponse("Hello", "stop", { inputTokens: 5, outputTokens: 2, totalTokens: 7 })
