@@ -22,6 +22,7 @@ import {
   fetchOpenCodeGoUsage,
 } from "../src/quota/providers/opencode-go.js"
 import {
+  catalogModelIds,
   parseBucket,
   provider as antigravityProvider,
   transformModels,
@@ -100,6 +101,41 @@ describe("bounded quota JSON reader", () => {
     )
 
     await expect(readQuotaJson(response)).rejects.toThrow(`Quota response exceeded ${QUOTA_RESPONSE_MAX_BYTES} bytes`)
+    expect(cancelled).toBe(true)
+  })
+})
+
+describe("antigravity catalog model ids (#3176)", () => {
+  test("extracts sorted model ids from a normal catalog response", async () => {
+    const response = new Response(JSON.stringify({ models: { "gemini-2.5-pro": {}, "chat_20706": {} } }))
+    await expect(catalogModelIds(response)).resolves.toEqual(["chat_20706", "gemini-2.5-pro"])
+  })
+
+  test("rejects a catalog payload without a model map", async () => {
+    await expect(catalogModelIds(new Response(JSON.stringify({ models: [] })))).rejects.toThrow(
+      "Unexpected model map",
+    )
+    await expect(catalogModelIds(new Response(JSON.stringify({ other: {} })))).rejects.toThrow(
+      "Unexpected catalog payload",
+    )
+  })
+
+  test("rejects an oversized catalog body without buffering it whole", async () => {
+    let cancelled = false
+    const chunk = new TextEncoder().encode(`{"models":{"pad":"${"x".repeat(64 * 1024)}`)
+    const response = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.enqueue(chunk)
+        },
+        cancel() {
+          cancelled = true
+        },
+      }),
+    )
+    await expect(catalogModelIds(response)).rejects.toThrow(
+      `Quota response exceeded ${QUOTA_RESPONSE_MAX_BYTES} bytes`,
+    )
     expect(cancelled).toBe(true)
   })
 })
