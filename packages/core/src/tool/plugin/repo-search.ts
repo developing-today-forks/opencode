@@ -312,9 +312,12 @@ const clip = (text: string | undefined) =>
 
 /** The longest prefix of `text` within `bytes` UTF-8 bytes, never splitting a character. */
 const clipBytes = (text: string, bytes: number) => {
-  let cut = TextBoundary.head(text, Math.max(0, bytes))
+  // Header space can be negative when a valid configured limit is smaller than the fixed footer.
+  const budget = Math.max(0, bytes)
+  if (budget === 0) return ""
+  let cut = TextBoundary.head(text, budget)
   // Shrink in proportion to the overshoot; each step removes at least one code unit.
-  for (let size = Buffer.byteLength(cut); size > bytes; size = Buffer.byteLength(cut))
-    cut = TextBoundary.head(cut, Math.min(cut.length - 1, Math.floor((cut.length * bytes) / size)))
+  for (let size = Buffer.byteLength(cut); size > budget; size = Buffer.byteLength(cut))
+    cut = TextBoundary.head(cut, Math.min(cut.length - 1, Math.floor((cut.length * budget) / size)))
   return cut
 }

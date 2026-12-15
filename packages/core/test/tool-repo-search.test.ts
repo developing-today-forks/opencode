@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Context, Deferred, Effect, Layer, Queue, Stream } from "effect"
+import { Cause, Context, Deferred, Duration, Effect, Layer, Option, Queue, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
@@ -291,6 +291,68 @@ const committed = (index: RepoSearchIndex.Interface, root: string, space: RepoSe
       orElse: () => Effect.fail(new Error("timed out waiting for three durable document embeddings")),
     }),
   )
+}
+
+// The output-bound sweep runs in one child (fixture/repo-search-output-child.ts): a clipping loop that never returns
+// is synchronous, so in-process it would freeze this runner instead of failing a test.
+const OUTPUT_CHILD = path.join(import.meta.dir, "fixture", "repo-search-output-child.ts")
+const OUTPUT_PROTOCOL = "__REPO_SEARCH_OUTPUT__"
+const SCRUBBED_ENV = new Set(["OPENCODE_DB", "OPENCODE_DATA_DIR", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"])
+// 3- and 4-byte UTF-8 characters in the searched root's own name, which every header repeats. NFD-stable, so the
+// canonical path keeps these exact characters.
+const MULTIBYTE_NAME = "検索-Ω-😀😀😀😀"
+
+const ChildLine = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("ready"),
+      status: Schema.String,
+      content: Schema.String,
+      error: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({ type: Schema.Literal("start"), limit: Schema.Number }),
+    Schema.Struct({
+      type: Schema.Literal("done"),
+      limit: Schema.Number,
+      status: Schema.String,
+      content: Schema.String,
+      error: Schema.optionalKey(Schema.String),
+    }),
+    Schema.Struct({ type: Schema.Literal("end") }),
+  ]),
+)
+const decodeChildLine = Schema.decodeUnknownSync(ChildLine)
+
+/** The child's next JSON line within a deadline; a read still pending at the deadline is kept, never lost. */
+const childLines = (stream: ReadableStream<Uint8Array>) => {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  const state = {
+    buffer: "",
+    closed: false,
+    pending: undefined as ReturnType<typeof reader.read> | undefined,
+  }
+  const next: Effect.Effect<typeof ChildLine.Type | undefined> = Effect.suspend(() => {
+    const newline = state.buffer.indexOf("\n")
+    if (newline >= 0) {
+      const line = state.buffer.slice(0, newline)
+      state.buffer = state.buffer.slice(newline + 1)
+      // The real graph may log to stdout; only the child's explicitly framed lines are protocol messages.
+      if (!line.startsWith(OUTPUT_PROTOCOL)) return next
+      return Effect.succeed(decodeChildLine(line.slice(OUTPUT_PROTOCOL.length)))
+    }
+    if (state.closed) return Effect.succeed(undefined)
+    const pending = (state.pending ??= reader.read())
+    return Effect.promise(() => pending).pipe(
+      Effect.flatMap((piece) => {
+        state.pending = undefined
+        if (piece.done) state.closed = true
+        else state.buffer += decoder.decode(piece.value, { stream: true })
+        return next
+      }),
+    )
+  })
+  return (within: Duration.Input) => next.pipe(Effect.timeoutOption(within), Effect.map(Option.getOrUndefined))
 }
 
 describeSearch("repo_search tool", () => {
@@ -821,5 +883,105 @@ describeSearch("repo_search tool", () => {
         }),
       )
     }),
+  )
+
+  it.live(
+    "keeps every content within any tool_output.max_bytes, small or cutting multibyte text, in one bounded child",
+    () =>
+      Effect.gen(function* () {
+        const parent = yield* temp("repo-search-output-")
+        const global = yield* temp("repo-search-global-")
+        const project = path.join(parent, MULTIBYTE_NAME)
+        yield* write(project, {
+          ...FILES,
+          "docs/請求書.md": `# 請求書 invoices\n\n${"😀 Ω 請求書 invoices ".repeat(40)}\n`,
+        })
+        const root = yield* Effect.promise(() => fs.realpath(project))
+        expect(root.endsWith(MULTIBYTE_NAME)).toBe(true)
+        // White-box input selection only: these budgets put the header's cut on every byte of the multibyte name,
+        // allowing for a short label before the root. The oracle below does not depend on the rendering.
+        const offset = Buffer.byteLength(root.slice(0, root.length - MULTIBYTE_NAME.length))
+        const window = Array.from({ length: Buffer.byteLength(MULTIBYTE_NAME) + 16 }, (_, k) => 64 + offset + k)
+        const budgets = [1, 10, 63, 64, 65, 160, ...window, 1_000, 4_000]
+
+        const child = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.spawn([process.execPath, "run", OUTPUT_CHILD, project, global, JSON.stringify(budgets)], {
+              cwd: path.join(import.meta.dir, ".."),
+              // The child scrubs these again before importing anything; it also refuses to run without a test home.
+              env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !SCRUBBED_ENV.has(name))),
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "pipe",
+            }),
+          ),
+          (child) =>
+            Effect.promise(async () => {
+              if (child.exitCode === null) child.kill("SIGKILL")
+              await child.exited
+            }),
+        )
+        const next = childLines(child.stdout)
+        const stderr = Effect.promise(async () => {
+          if (child.exitCode === null) child.kill("SIGKILL")
+          return new Response(child.stderr).text()
+        })
+
+        // Readiness handshake: the harness booted and answered once, so a later silence is not a cold-boot failure.
+        const ready = yield* next("60 seconds")
+        if (ready?.type !== "ready")
+          return yield* Effect.die(
+            new Error(
+              `output child never became ready (boot or import failure, not a clipping hang):\n${yield* stderr}`,
+            ),
+          )
+        expect({ status: ready.status, error: ready.error }).toEqual({ status: "completed", error: undefined })
+        // Preconditions: the header names the multibyte root, and the full answer is larger than every window budget.
+        expect(ready.content.split("\n")[0]).toContain(MULTIBYTE_NAME)
+        expect(Buffer.byteLength(ready.content)).toBeGreaterThan(window.at(-1)!)
+
+        const results: Array<{ limit: number; status: string; content: string; error?: string }> = []
+        for (const limit of budgets) {
+          const started = yield* next("10 seconds")
+          const done = started?.type === "start" && started.limit === limit ? yield* next("10 seconds") : undefined
+          if (done?.type !== "done" || done.limit !== limit)
+            return yield* Effect.die(
+              new Error(
+                `max_bytes=${limit} did not return within 10 seconds although the child was ready; a synchronous loop in output clipping looks like this:\n${yield* stderr}`,
+              ),
+            )
+          results.push(done)
+        }
+        expect((yield* next("10 seconds"))?.type).toBe("end")
+
+        // Oracle, independent of the rendering: every answer completes and fits its budget in UTF-8 bytes, and no
+        // character is torn (a split surrogate pair does not survive a UTF-8 round trip).
+        expect(
+          results
+            .filter(
+              (result) =>
+                result.status !== "completed" ||
+                Buffer.byteLength(result.content) > result.limit ||
+                Buffer.from(result.content, "utf8").toString("utf8") !== result.content,
+            )
+            .map((result) => ({
+              limit: result.limit,
+              status: result.status,
+              error: result.error,
+              bytes: Buffer.byteLength(result.content),
+            })),
+        ).toEqual([])
+        // Non-vacuity: at least one window budget really cut inside the multibyte name.
+        expect(
+          results.some(
+            (result) =>
+              window.includes(result.limit) &&
+              result.content.includes(MULTIBYTE_NAME.slice(0, 1)) &&
+              !result.content.includes(MULTIBYTE_NAME),
+          ),
+        ).toBe(true)
+      }),
+    // One child boots the tool harness once (cold imports, ripgrep), then runs about 50 bounded searches.
+    90_000,
   )
 })
