@@ -196,6 +196,36 @@ describe("Session.create", () => {
     ),
   )
 
+  liveIt.live("stores a Markdown agent's pinned model on a model-less child in a never-initialized directory", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, ".opencode", "agents"), { recursive: true })
+          await fs.writeFile(path.join(directory, "opencode.json"), "{}")
+          await fs.writeFile(
+            path.join(directory, ".opencode", "agents", "pinned.md"),
+            ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
+          )
+        })
+        const sessions = yield* Session.Service
+        const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+        // Nothing initializes this location before creation: the parent is
+        // created first, then a model-less child of the Markdown-defined
+        // agent. Creation must initialize the location (the #3236 fix), or
+        // the agent's pinned default is invisible and the parent's model is
+        // stored on the child instead.
+        const parent = yield* sessions.create({
+          location: ref,
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("pinned") })
+        const pinned = Model.Ref.make({ id: Model.ID.make("pinned"), providerID: Provider.ID.make("test") })
+        expect(child.model).toEqual(pinned)
+        expect((yield* sessions.get(child.id)).model).toEqual(pinned)
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("repeat Session.create on the same location spawns no git", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
