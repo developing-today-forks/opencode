@@ -511,17 +511,33 @@ describe("goal plugin", () => {
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Update the changelog" })
       yield* sessions.wait(session.id)
       expect(yield* goal(session.id)).toMatchObject({ status: "paused", reason: "The user asked to stop for now." })
-      const paused = yield* sessions
-        .command({ sessionID: session.id, command: "goal", text: "pause" })
-        .pipe(Effect.exit)
-      expect(paused._tag).toBe("Failure")
+      // `Session.command` admits durably and executes asynchronously, so a redundant pause is not an
+      // admission failure: execution rejects it with a "User command failed" notice (the SessionOperation
+      // contract) and the reviewer's pause — reason included — stays in place.
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "pause" })
+      const notice = yield* eventually(
+        Effect.gen(function* () {
+          const delivered = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).flatMap((message) =>
+            message.type === "synthetic" && message.metadata?.source === "command" ? [message.text] : [],
+          )
+          const pending = (yield* sessions.inbox(session.id)).flatMap((item) =>
+            item.type === "synthetic" && item.payload.metadata?.source === "command" ? [item.payload.text] : [],
+          )
+          return [...delivered, ...pending]
+        }),
+        (texts) => texts.some((text) => text.includes("No active goal to pause.")),
+      )
+      expect(notice.some((text) => text.includes("No active goal to pause."))).toBe(true)
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", reason: "The user asked to stop for now." })
 
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Resume" })
       expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 1 })
       yield* sessions.wait(session.id)
       expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 1 })
+      // The failed pause's own notice is a command-source synthetic, asserted above; the goal's own
+      // synthetics are the kickoff and the resume continuation.
       const resumed = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
-        (message) => message.type === "synthetic",
+        (message) => message.type === "synthetic" && message.metadata?.source !== "command",
       )
       expect(resumed.map((message) => message.type === "synthetic" && message.description)).toEqual([
         "Goal: Update the changelog",
