@@ -133,8 +133,11 @@ export interface Interface {
   }
   readonly sync: {
     readonly fetchRemotes: (repository: Repository) => Effect.Effect<void, OperationError>
-    /** Re-resolve the remote's HEAD so `refs/remotes/<remote>/HEAD` follows a changed remote default branch. */
-    readonly refreshRemoteHead: (repository: Repository, remote?: string) => Effect.Effect<void, OperationError>
+    /**
+     * Re-resolve the remote's HEAD so `refs/remotes/<remote>/HEAD` follows a
+     * changed remote default branch; returns the current default branch.
+     */
+    readonly refreshRemoteHead: (repository: Repository, remote?: string) => Effect.Effect<string | undefined, OperationError>
     readonly fetchBranch: (
       repository: Repository,
       input: { remote?: string; branch: string },
@@ -358,7 +361,23 @@ const layer = Layer.effect(
       repository: Repository,
       remote?: string,
     ) {
-      yield* operation("fetch", repository.worktree, ["remote", "set-head", remote ?? "origin", "--auto"])
+      const remoteName = remote ?? "origin"
+      const result = yield* execute(repository.worktree, proc, ["ls-remote", "--symref", remoteName, "HEAD"]).pipe(
+        Effect.mapError(spawnFailure("fetch", repository.worktree)),
+      )
+      if (result.exitCode !== 0) return yield* commandFailure("fetch", repository.worktree, result)
+      const branch = result.text.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m)?.[1]
+      if (!branch) return undefined
+      // Fetch the branch before pointing HEAD at it: `remote set-head`
+      // refuses a remote-tracking ref the clone's narrow refspec has not
+      // fetched yet.
+      yield* operation("fetch", repository.worktree, [
+        "fetch",
+        remoteName,
+        `+refs/heads/${branch}:refs/remotes/${remoteName}/${branch}`,
+      ])
+      yield* operation("fetch", repository.worktree, ["remote", "set-head", remoteName, branch])
+      return branch
     })
 
     const fetchBranch = Effect.fn("Git.sync.fetchBranch")(function* (
