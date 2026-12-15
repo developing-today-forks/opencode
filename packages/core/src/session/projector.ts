@@ -695,10 +695,11 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
     // kept, only the undecodable ones are dropped, and the drop is logged with the message
     // ID and the dropped indices instead of silently clearing the whole array.
     let salvaged: Array<unknown> | undefined
-    if (hasInlineContent && Array.isArray(full.data.content)) {
+    const rawContent = hasInlineContent ? (full.data as { content?: unknown }).content : undefined
+    if (Array.isArray(rawContent)) {
       salvaged = []
       const dropped: Array<number> = []
-      for (const [index, part] of full.data.content.entries()) {
+      for (const [index, part] of rawContent.entries()) {
         const decodedPart = yield* Schema.decodeUnknownEffect(SessionMessage.AssistantContent)(part).pipe(
           Effect.result,
         )
