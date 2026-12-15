@@ -77,13 +77,12 @@ const databaseLayer = (
       const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(client)
       // Fail-stop: after the first corruption or I/O error every statement is rejected, so the server stops
       // accepting work it can't persist instead of running on as if healthy. See damage.ts.
-      const db = yield* EffectDrizzleSqlite.makeWithDefaults({
-        guard: DatabaseDamage.guard(file?.filename ?? ":memory:", {
-          client,
-          retainWal: file?.retainWal,
-          lockConnection: capabilities.supportsTuningPragmas && !durableObject,
-        }),
+      const statementGuard = yield* DatabaseDamage.guard(file?.filename ?? ":memory:", {
+        client,
+        retainWal: file?.retainWal,
+        lockConnection: capabilities.supportsTuningPragmas && !durableObject,
       })
+      const db = yield* EffectDrizzleSqlite.makeWithDefaults({ guard: statementGuard })
 
       if (capabilities.supportsTuningPragmas && !durableObject) {
         // Set before requireSchema and journal_mode so reads and the journal switch wait out a predecessor's lock.

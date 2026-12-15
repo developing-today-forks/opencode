@@ -2,8 +2,9 @@ export * as DatabaseDamage from "./damage.js"
 
 import { resultCode } from "#sqlite"
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
-import { Cause, Context, Effect, Semaphore } from "effect"
+import { Cause, Effect } from "effect"
 import type { SqlClient } from "effect/sql/SqlClient"
+import type { Connection } from "effect/sql/SqlConnection"
 import { isSqlError, SqlError, UnknownError } from "effect/sql/SqlError"
 
 // SQLite primary result codes after which the file can no longer be trusted: SQLITE_IOERR (10), SQLITE_CORRUPT (11)
@@ -40,25 +41,75 @@ export interface GuardOptions {
   readonly lockConnection?: boolean
 }
 
+type MutableConnection = { -readonly [K in keyof Connection]: Connection[K] }
+
+const isRollback = (query: string) => /^\s*ROLLBACK\b/i.test(query)
+
+const damagedError = (damaged: DamagedError) =>
+  Effect.fail(
+    new SqlError({
+      reason: new UnknownError({
+        cause: damaged,
+        message: damaged.message,
+        operation: "execute",
+      }),
+    }),
+  )
+
 /**
- * The fail-stop statement guard for one open database. The first corruption or I/O error marks the database damaged:
- * from then on every statement and transaction — including fibers already queued behind an in-flight transaction —
- * is rejected before it reaches SQLite, SQLite itself is switched to query_only with auto-checkpoint disabled, and
- * `retainWal` keeps the connection's eventual close from checkpointing a possibly poisoned WAL into the main file
- * (see `retainWal` in the SQLite drivers).
+ * Build the fail-stop statement guard for one open database and attach an after-acquire check onto the client's
+ * underlying Connection. The first corruption or I/O error marks the database damaged: from then on every statement
+ * and transaction — including fibers already queued on the client's semaphore behind an in-flight transaction —
+ * fails with `DamagedError` before reaching SQLite (while ROLLBACK cleanup still completes), SQLite itself is
+ * switched to `query_only` with `wal_autocheckpoint = 0`, and `retainWal` prevents a close-time WAL checkpoint.
  */
-export function guard(filename: string, options: GuardOptions) {
+export const guard = Effect.fnUntraced(function* (filename: string, options: GuardOptions) {
   const state: { damaged?: DamagedError } = {}
-  // Serialize top-level statements/transactions ahead of the client's own semaphore so fibers waiting on an active
-  // transaction re-check `state.damaged` AFTER acquiring their turn instead of running into SQLite after damage.
-  // Nested statements/savepoints inside an active transaction already hold `gate` via `client.transactionService`.
-  const gate = Semaphore.makeUnsafe(1)
+  let rawExecuteUnprepared: Connection["executeUnprepared"] | undefined
+
+  yield* Effect.scoped(
+    Effect.flatMap(options.client.reserve, (conn) =>
+      Effect.sync(() => {
+        if (!Object.isExtensible(conn)) return
+        const target = conn as MutableConnection
+        const origExecute = target.execute.bind(conn)
+        const origExecuteRaw = target.executeRaw.bind(conn)
+        const origExecuteValues = target.executeValues.bind(conn)
+        const origExecuteValuesUnprepared = target.executeValuesUnprepared.bind(conn)
+        const origExecuteUnprepared = target.executeUnprepared.bind(conn)
+        rawExecuteUnprepared = origExecuteUnprepared
+
+        // Checked synchronously after the client's semaphore is acquired, adding zero Effect ops on healthy calls.
+        target.execute = (query, params, transformRows) =>
+          state.damaged && !isRollback(query)
+            ? damagedError(state.damaged)
+            : origExecute(query, params, transformRows)
+        target.executeRaw = (query, params) =>
+          state.damaged && !isRollback(query) ? damagedError(state.damaged) : origExecuteRaw(query, params)
+        target.executeValues = (query, params) =>
+          state.damaged && !isRollback(query) ? damagedError(state.damaged) : origExecuteValues(query, params)
+        target.executeValuesUnprepared = (query, params) =>
+          state.damaged && !isRollback(query)
+            ? damagedError(state.damaged)
+            : origExecuteValuesUnprepared(query, params)
+        target.executeUnprepared = (query, params, transformRows) =>
+          state.damaged && !isRollback(query)
+            ? damagedError(state.damaged)
+            : origExecuteUnprepared(query, params, transformRows)
+      }),
+    ),
+  ).pipe(Effect.ignore)
 
   const lockConnection = options.lockConnection
-    ? Effect.all([
-        options.client.unsafe("PRAGMA query_only = ON").withoutTransform.pipe(Effect.ignore),
-        options.client.unsafe("PRAGMA wal_autocheckpoint = 0").withoutTransform.pipe(Effect.ignore),
-      ]).pipe(Effect.asVoid)
+    ? Effect.suspend(() => {
+        if (rawExecuteUnprepared) {
+          return Effect.all([
+            rawExecuteUnprepared("PRAGMA query_only = ON", [], undefined).pipe(Effect.ignore),
+            rawExecuteUnprepared("PRAGMA wal_autocheckpoint = 0", [], undefined).pipe(Effect.ignore),
+          ]).pipe(Effect.asVoid)
+        }
+        return Effect.void
+      })
     : Effect.void
 
   const observe = (error: unknown) =>
@@ -84,26 +135,12 @@ export function guard(filename: string, options: GuardOptions) {
     })
 
   // Rejects `effect` once the database is damaged, and marks it damaged when `effect` fails with a fatal error.
-  return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | SqlError, R> => {
-    const run = Effect.suspend(
+  return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | SqlError, R> =>
+    Effect.suspend(
       (): Effect.Effect<A, E | SqlError, R> =>
-        state.damaged
-          ? Effect.fail(
-              new SqlError({
-                reason: new UnknownError({
-                  cause: state.damaged,
-                  message: state.damaged.message,
-                  operation: "execute",
-                }),
-              }),
-            )
-          : effect.pipe(Effect.tapError(observe)),
+        state.damaged ? damagedError(state.damaged) : effect.pipe(Effect.tapError(observe)),
     )
-    return Effect.withFiber((fiber) =>
-      Context.getOption(fiber.context, options.client.transactionService)._tag === "Some" ? run : gate.withPermit(run),
-    )
-  }
-}
+})
 
 /** True when a query or SQL failure was rejected by the fail-stop damage guard. */
 export function isDamagedFailure(error: unknown): boolean {
