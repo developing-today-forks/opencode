@@ -152,7 +152,10 @@ export interface Interface {
  * The caller owns single-writer coordination: the process-global service and its file lease share one store.
  */
 export const open = Effect.fn("RepoSearchStore.open")(function* (filename: string) {
-  const size = yield* Effect.promise(() => createIfMissing(filename))
+  const size = yield* Effect.tryPromise({
+    try: () => createIfMissing(filename),
+    catch: (cause) => unavailable(filename, cause),
+  })
   if (size > 0) yield* Effect.scoped(Effect.flatMap(connect(filename, true), (sql) => requireOwned(sql, filename)))
   const sql = yield* connect(filename, false)
   yield* sql
@@ -175,7 +178,10 @@ export const open = Effect.fn("RepoSearchStore.open")(function* (filename: strin
   yield* Effect.forEach(SCRATCH, (statement) => sql.unsafe(statement), { discard: true }).pipe(
     Effect.catchTag("SqlError", (error) => Effect.fail(unavailable(filename, error))),
   )
-  yield* Effect.promise(() => restrictToOwner(filename))
+  yield* Effect.tryPromise({
+    try: () => restrictToOwner(filename),
+    catch: (cause) => unavailable(filename, cause),
+  })
   return make(sql)
 })
 
