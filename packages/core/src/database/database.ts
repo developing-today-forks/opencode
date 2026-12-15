@@ -3,7 +3,7 @@ export * as Database from "./database.js"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { retainWal, sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
-import type { SqlClient } from "effect/sql"
+import { SqlClient } from "effect/sql"
 import { Global } from "@opencode/util/global"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs"
@@ -72,17 +72,30 @@ const databaseLayer = (
   Layer.effect(
     Service,
     Effect.gen(function* () {
+      const client = yield* SqlClient.SqlClient
+      // An injected Durable Object client may run under a non-workerd module condition in tests.
+      const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(client)
       // Fail-stop: after the first corruption or I/O error every statement is rejected, so the server stops
       // accepting work it can't persist instead of running on as if healthy. See damage.ts.
       const db = yield* EffectDrizzleSqlite.makeWithDefaults({
-        guard: DatabaseDamage.guard(file?.filename ?? ":memory:", file?.retainWal),
+        guard: DatabaseDamage.guard(file?.filename ?? ":memory:", {
+          client,
+          retainWal: file?.retainWal,
+          lockConnection: capabilities.supportsTuningPragmas && !durableObject,
+        }),
       })
-      // An injected Durable Object client may run under a non-workerd module condition in tests.
-      const durableObject = EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
 
       if (capabilities.supportsTuningPragmas && !durableObject) {
-        // Set before journal_mode, so the journal switch waits out a lock a predecessor still holds.
+        // Set before requireSchema and journal_mode so reads and the journal switch wait out a predecessor's lock.
         yield* db.run("PRAGMA busy_timeout = 5000")
+      }
+      // Run requireSchema before PRAGMA journal_mode = WAL, owner-table DDL, or migrations so a refused
+      // rollback-journal file receives zero header writes. Database.layer opens its read-write connection with
+      // disableWAL so this switch is the only one; an injected client may already have switched on open.
+      if (checkSchema && !durableObject) {
+        yield* DatabasePreflight.requireSchema(db, file?.filename ?? ":client:")
+      }
+      if (capabilities.supportsTuningPragmas && !durableObject) {
         yield* db.run("PRAGMA journal_mode = WAL")
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA cache_size = -64000")
@@ -93,11 +106,6 @@ const databaseLayer = (
       const semaphore = yield* lock
       yield* semaphore.withPermit(
         Effect.gen(function* () {
-          // Run requireSchema before owner-table DDL or migrations so a file that once held a schema
-          // (schema_version > 0 or page_count > 1) with no tables left can never be freshly bootstrapped.
-          if (checkSchema && !durableObject) {
-            yield* DatabasePreflight.requireSchema(db, file?.filename ?? ":client:")
-          }
           if (owner && !durableObject) {
             yield* DatabaseOwner.acquire(db, owner.filename, owner.token, owner.url?.()).pipe(Effect.orDie)
           }
@@ -301,7 +309,7 @@ export function layer(
               capabilities,
               runtime ? { ...runtime, filename: canonical } : undefined,
             ).pipe(
-              Layer.provide(backendLayer({ filename: canonical })),
+              Layer.provide(backendLayer({ filename: canonical, disableWAL: true })),
               // Re-tighten after connection open so sidecars materialized on open (e.g. TursoDB WAL, #2505)
               // are owner-only too; only runs after exclusive creation or validated OpenCode DB open.
               Layer.tap(() => Effect.promise(() => restrictToOwner(canonical))),

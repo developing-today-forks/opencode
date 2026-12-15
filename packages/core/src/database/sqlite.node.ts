@@ -23,9 +23,17 @@ export const resultCode = (cause: unknown) =>
 // Connections deliberately left open until the process exits. Mirrors retainWal in sqlite.bun.ts, which explains why;
 // node:sqlite cannot set SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE either.
 const retained: DatabaseSync[] = []
+let exitHookRegistered = false
 
 export const retainWal = (filename: string) => {
   const db = new DatabaseSync(filename)
   retained.push(db)
   db.prepare("PRAGMA schema_version").get()
+  // On a natural Node exit (event loop drain), Node's BaseObject teardown calls sqlite3_close_v2 on the retained
+  // DatabaseSync, which is now the last open connection and would checkpoint the WAL into the main file. Exiting via
+  // process.exit in beforeExit skips BaseObject teardown so the WAL stays beside the main file for recovery.
+  if (!exitHookRegistered) {
+    exitHookRegistered = true
+    process.once("beforeExit", (code) => process.exit(process.exitCode ?? code))
+  }
 }
