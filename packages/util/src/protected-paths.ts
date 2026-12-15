@@ -194,11 +194,32 @@ export function realAccountHome(): string {
 
 const MAX_SYMLINK_HOPS = 40
 
+/** Probe-error policy for this guard: an ENOENT/ENOTDIR probe result means the
+ * component genuinely does not exist (yet) and may be treated lexically. Any
+ * other probe error (EACCES, ELOOP, ENAMETOOLONG, ...) leaves the path's true
+ * identity unknown, so the probe fails closed — it throws ProtectedPathError
+ * or treats the path as protected — instead of silently treating the path as
+ * unprotected. The catches below implement exactly that split. */
+function probeErrorCode(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error ? String(error.code) : undefined
+}
+
+function isMissingComponent(error: unknown): boolean {
+  const code = probeErrorCode(error)
+  return code === "ENOENT" || code === "ENOTDIR"
+}
+
 function nativeRealpath(existing: string): string {
   try {
     return typeof realpathSync.native === "function" ? realpathSync.native(existing) : realpathSync(existing)
-  } catch {
-    return existing
+  } catch (error) {
+    // The prefix was lstat-verified to exist; a missing-component race keeps
+    // the lexical prefix, anything else leaves the resolution unproven.
+    if (isMissingComponent(error)) return existing
+    throw new ProtectedPathError(
+      existing,
+      `cannot resolve the real path of ${existing} (${probeErrorCode(error) ?? "unknown error"})`,
+    )
   }
 }
 
@@ -222,10 +243,17 @@ export function canonical(file: string): string {
       let info
       try {
         info = lstatSync(next)
-      } catch {
+      } catch (error) {
         // Component does not exist yet: recover native on-disk casing for the existing prefix
-        // and append the remaining lexical segments.
-        return path.join(nativeRealpath(prefix), ...segments.slice(index))
+        // and append the remaining lexical segments. Only ENOENT/ENOTDIR prove
+        // non-existence; any other probe error leaves a possible symlink at or
+        // below this component unexpanded, so it fails closed.
+        if (isMissingComponent(error))
+          return path.join(nativeRealpath(prefix), ...segments.slice(index))
+        throw new ProtectedPathError(
+          file,
+          `cannot inspect path component ${next} (${probeErrorCode(error) ?? "unknown error"})`,
+        )
       }
       if (info.isSymbolicLink()) {
         hops += 1
@@ -350,12 +378,27 @@ function directSymlinkTargets(directory: string): string[] {
         // Always protect the exact canonical symlink target (even under ~/.config/nix)
         // without ever denying its unrelated parent repository.
         if (resolved !== full) targets.push(resolved)
-      } catch {
-        // Ignore unreadable entries.
+      } catch (error) {
+        // An entry that vanished mid-scan (ENOENT/ENOTDIR) contributes no
+        // target. Any other probe error could hide a symlink whose target
+        // must be denied, so it fails closed instead of being ignored.
+        if (isMissingComponent(error)) continue
+        if (error instanceof ProtectedPathError) throw error
+        throw new ProtectedPathError(
+          full,
+          `cannot inspect directory entry while collecting protected symlink targets (${probeErrorCode(error) ?? "unknown error"})`,
+        )
       }
     }
-  } catch {
-    // Ignore unreadable directories.
+  } catch (error) {
+    // A directory that does not exist contributes no targets; an unreadable
+    // one might hide a config symlink, so it fails closed.
+    if (error instanceof ProtectedPathError) throw error
+    if (isMissingComponent(error)) return targets
+    throw new ProtectedPathError(
+      directory,
+      `cannot list directory while collecting protected symlink targets (${probeErrorCode(error) ?? "unknown error"})`,
+    )
   }
   return targets
 }
@@ -409,8 +452,11 @@ export function activeDatabases(): ReadonlyArray<string> {
 function isLeafSymlink(file: string): boolean {
   try {
     return lstatSync(file).isSymbolicLink()
-  } catch {
-    return false
+  } catch (error) {
+    // A missing leaf is not a symlink. An uninspectable leaf might be one,
+    // so it is treated as a symlink (unsafe) rather than as a plain path.
+    if (isMissingComponent(error)) return false
+    return true
   }
 }
 
@@ -685,8 +731,15 @@ function fileIdentity(file: string): string | undefined {
   try {
     const info = statSync(file)
     return `${info.dev}:${info.ino}`
-  } catch {
-    return undefined
+  } catch (error) {
+    // A missing file has no identity to match. Any other stat error leaves
+    // a possible inode alias unproven, so it fails closed instead of
+    // silently skipping the identity check.
+    if (isMissingComponent(error)) return undefined
+    throw new ProtectedPathError(
+      file,
+      `cannot stat file while checking inode identity (${probeErrorCode(error) ?? "unknown error"})`,
+    )
   }
 }
 
@@ -789,6 +842,12 @@ export function assertWritable(targetPath: string, policy: Policy): void {
   } catch (error) {
     if (error instanceof ProtectedPathError) throw error
     // ENOENT / ENOTDIR on new file creation is fine; lexical + dangling-symlink canonical + inode checks already passed.
+    // Any other stat error leaves a possible hardlink alias unproven, so it fails closed.
+    if (!isMissingComponent(error))
+      throw new ProtectedPathError(
+        targetPath,
+        `cannot stat file while checking hardlink aliases (${probeErrorCode(error) ?? "unknown error"})`,
+      )
   }
 }
 
