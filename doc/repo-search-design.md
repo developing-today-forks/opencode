@@ -58,6 +58,25 @@ On startup/reactivation, reconcile before claiming full freshness. Watcher loss 
 the next active search reconciles instead of running periodic scans. No scan/embedding retry loop
 continues merely because durable work exists while the machine is idle.
 
+The foreground reconciliation wait is capped at five seconds, after which the answer is explicitly
+warming and covers only committed progress. This bounds the reconciliation wait, not native model
+inference: a running native batch is not preemptible. A failed reconciliation must not label the
+previous complete scan as current.
+
+Lexical scanning checks activity before each entry and between read pieces in both hashing and
+ingestion. A foreground caller without an active Session may make progress while its timed wait is
+open; missing-root recovery shares the same monotonic five-second deadline. Once no foreground waiter or
+requesting Session remains active, scanning records a resumable partial pause, rolls back an
+unfinished file, retains completed files and unseen old mappings, and does no pruning or embedding.
+A new search or Session-start event resumes the dirty root by stat without rehashing committed files.
+Expected snapshot-inspection failures likewise stay typed pauses or lexical fallbacks, not defects
+that terminate the root worker.
+
+A watched change during a reused query removes the reuse claim and degrades freshness, even if a
+background pass has already cleared the dirty marker. Directory-only watch events invalidate eligible
+descendants regardless of whether the directory name looks like an excluded file. Complete traversal
+with unreadable files is partial content coverage; the raw traversal status remains `complete`.
+
 ## Retrieval and resource bounds
 
 The first implementation uses SQLite FTS5 BM25 for path/body lexical retrieval and exact streamed
@@ -86,6 +105,13 @@ Before each background batch, require at least **30% available memory and 2 GiB*
 memory-pressure signal rather than claiming `os.freemem()` measures reclaimable memory. Unknown or
 low memory pauses durable work and ends the drain; retry on new activity, not an idle polling timer.
 This is admission control, not a hard post-allocation memory guarantee.
+
+`LOCAL_EMBED_SNAPSHOT` can select an existing local Arctic snapshot. Search does not download one;
+a missing or unusable snapshot produces explicitly labeled lexical-only results instead.
+The verified package is immutable and its int8 graph is self-contained. Fingerprinting covers the
+configured graph, tokenizer files and the conventional `${graph}_data` companion, not arbitrary ONNX
+external-data manifests (#3234). Mutable internal-link ABA during loading (#3233) and suspended
+split-profile lease takeover (#3235) remain explicit follow-ups, not guarantees of this default slice.
 
 ## Agent surface and disable
 

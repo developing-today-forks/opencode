@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Fiber, Stream } from "effect"
-import { ChildProcessSpawner } from "effect/process"
+import { Deferred, Effect, Exit, Fiber, Option, Scheduler, Sink, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { RepoSearchSource } from "../src/repo-search/source"
 import { RepoSearchStore } from "../src/repo-search/store"
 import { tmpdir } from "./fixture/tmpdir"
+import { drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(CrossSpawnSpawner.node))
@@ -560,6 +561,12 @@ describeLocal("repository index over a local fixture", () => {
         ".gitignore": "ignored/\n",
         ".env.example": "EXAMPLE_ONLY=1\n",
         ".env": "SENTINEL_ENV_4411=1\n",
+        "app.env.production": "SENTINEL_ENVPROD_4411=1\n",
+        "config/.env.local": "SENTINEL_ENVLOCAL_4411=1\n",
+        "app.env.example": "EXAMPLE_TOO=1\n",
+        "src/env.ts": "export const env = process.env\n",
+        "deploy/.docker/config.json": '{"auth":"SENTINEL_DOCKER_4411"}\n',
+        ".config/gh/hosts.yml": "oauth_token: SENTINEL_GH_4411\n",
         "keys/id_rsa": "SENTINEL_KEY_4411\n",
         "certs/server.pem": "SENTINEL_PEM_4411\n",
         "node_modules/pkg/index.js": "SENTINEL_DEP_4411\n",
@@ -589,7 +596,14 @@ describeLocal("repository index over a local fixture", () => {
           "SELECT count(*) AS n FROM chunk_fts WHERE body LIKE '%SENTINEL%' OR path LIKE '%SENTINEL%'",
         ),
       }))
-      expect(stored.paths).toEqual([".env.example", ".gitignore", "data/big.json", "docs/unicode.md"])
+      expect(stored.paths).toEqual([
+        ".env.example",
+        ".gitignore",
+        "app.env.example",
+        "data/big.json",
+        "docs/unicode.md",
+        "src/env.ts",
+      ])
       expect(stored.sentinels).toBe(0)
       expect(model.inputs().filter((input) => input.includes("SENTINEL"))).toEqual([])
       const reread = inspect(database, (db) =>
@@ -612,6 +626,147 @@ describeLocal("repository index over a local fixture", () => {
       expect(tail.hits[0]?.text).toContain('"tail":"ZEBRA_TAIL_7781"')
     }),
   )
+
+  it.effect("drains a finite rg inventory completely when per-file indexing outlives the default post-exit bound", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      // 20 real files on disk plus ~240 KiB of skipped asset paths between first.md and tail-*.md so the child's
+      // NUL-delimited output exceeds Bun's 128 KiB stream+PassThrough buffer while staying fast on CI:
+      // the child exits 0 while proc.stdout still holds unread tail-*.md paths and proc.on("close") stays pending.
+      const tailFiles = Array.from({ length: 20 }, (_, index) => `tail-${String(index).padStart(2, "0")}.md`)
+      const files: Record<string, string> = {
+        "first.md": "kestrel first\n",
+        ...Object.fromEntries(tailFiles.map((file, index) => [file, `kestrel tail ${index}\n`])),
+      }
+      yield* write(root, files)
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* local(root)
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: tailFiles.length + 1 })
+
+      // Bump first.md so reconcile reads it before pulling the rest of the child's stdout.
+      const bumped = new Date(Date.now() + 60_000)
+      yield* Effect.promise(() => fs.utimes(path.join(root, "first.md"), bumped, bumped))
+
+      // Deterministic real-process handshake through the real CrossSpawnSpawner (preserving PostExitDrainMs from
+      // RepoSearchSource.local): emit first.md\0, wait for first.md's read to start, then write ~260 KiB and exit 0.
+      const release = path.join(dir, "release")
+      const payload = path.join(dir, "tail.bin")
+      const padding = Array.from(
+        { length: 2600 },
+        (_, index) => `${"assets/".repeat(18)}sprite-${String(index).padStart(4, "0")}.png`,
+      )
+      yield* Effect.promise(() => fs.writeFile(payload, `${[...padding, ...tailFiles].join("\0")}\0`))
+      const script = [
+        'const fs = require("node:fs")',
+        'process.stdout.write("first.md\\0")',
+        `const timer = setInterval(() => {`,
+        `  if (!fs.existsSync(${JSON.stringify(release)})) return`,
+        `  clearInterval(timer)`,
+        `  const buf = fs.readFileSync(${JSON.stringify(payload)})`,
+        `  let at = 0`,
+        `  const step = () => {`,
+        `    if (at >= buf.length) return process.exit(0)`,
+        `    const next = buf.subarray(at, at + 16384)`,
+        `    at += 16384`,
+        `    process.stdout.write(next, () => setTimeout(step, 2))`,
+        `  }`,
+        `  step()`,
+        `}, 2)`,
+      ].join("\n")
+
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      let spawned: ChildProcessSpawner.ChildProcessHandle | undefined
+      const handshaking = ChildProcessSpawner.make(() =>
+        real
+          .spawn(ChildProcess.make(process.execPath, ["-e", script], { cwd: root, extendEnv: true, stdin: "ignore" }))
+          .pipe(
+            Effect.tap((handle) =>
+              Effect.sync(() => {
+                spawned = handle
+              }),
+            ),
+          ),
+      )
+      const base = yield* RepoSearchSource.local({ root, rg, spawner: handshaking })
+      let stalled = false
+      const slow: RepoSearchSource.Source = {
+        ...base,
+        read: (relative) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              if (!stalled && relative === "first.md") {
+                stalled = true
+                // Let the child write the remaining ~260 KiB into the pipe and exit 0 while stdout is paused.
+                yield* Effect.promise(() => fs.writeFile(release, "go"))
+                const deadline = performance.now() + 10_000
+                while (performance.now() < deadline && (spawned === undefined || pidAlive(spawned.pid)))
+                  yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 2)))
+                expect(spawned).toBeDefined()
+                expect(pidAlive(spawned!.pid)).toBe(false)
+                // Premise check: child exited, pipe still has unread bytes so stream is not closed yet.
+                expect(yield* spawned!.isRunning.pipe(Effect.orDie)).toBe(true)
+                // Advance TestClock past CrossSpawnSpawner's 1s default post-exit drain bound.
+                yield* drain
+              }
+              return base.read(relative)
+            }),
+          ),
+      }
+
+      const second = yield* store.reconcile(slow)
+      // Oracle: every one of the 21 files on disk must survive the scan; none may be truncated or swept.
+      expect(second.removed).toBe(0)
+      expect(second.status).toMatchObject({ scan: "complete", files: tailFiles.length + 1 })
+      const last = yield* store.search({ root: ref(base), query: `tail ${tailFiles.length - 1}` })
+      expect(last.hits.some((hit) => hit.path === tailFiles.at(-1))).toBe(true)
+    }),
+  )
+})
+
+function pidAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+describe("credential and environment file policy", () => {
+  // Oracle: a literal table of synthetic paths and the decision the documented policy requires for each.
+  test("refuses credential trees as, inside or below a root, and environment files except explicit templates", () => {
+    const home = path.join(path.sep, "home", "user")
+    expect(
+      [
+        path.join(home, ".docker"),
+        path.join(home, ".docker", "config.json"),
+        path.join(home, ".config", "gh"),
+        path.join(home, ".config", "gh", "hosts.yml"),
+        path.join(home, "repo", "deploy", ".kube", "config"),
+        path.join(home, ".config"),
+        path.join(home, ".config", "tool", "settings.json"),
+        path.join(home, "repo", "gh", "hosts.yml"),
+      ].map((absolute) => RepoSearchSource.credentialPath(absolute)),
+    ).toEqual([true, true, true, true, true, false, false, false])
+    expect(
+      [
+        ".env",
+        ".env.local",
+        "config/.env.production",
+        "app.env",
+        "app.env.production",
+        "app.env.example",
+        ".env.sample",
+        "ops/.env.template",
+        "src/env.ts",
+        "src/environment.ts",
+        ".config/gh/hosts.yml",
+        "deploy/.docker/config.json",
+        "docs/gh.md",
+      ].map((relative) => RepoSearchSource.eligiblePath(relative)),
+    ).toEqual([false, false, false, false, false, true, true, true, true, true, false, false, true])
+  })
 })
 
 describe("index file ownership", () => {
@@ -1005,4 +1160,653 @@ describe("repository index over an injected source", () => {
       expect(shared.hits[0]?.path).toBe("shared.md")
     }),
   )
+
+  it.live("a trailing non-NUL rg inventory fragment marks the scan partial and preserves unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, {
+        "one.md": "first heron\n",
+        "two.md": "second heron\n",
+        "three.md": "third heron\n",
+      })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const complete = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0three.md\0"),
+      })
+      expect((yield* store.reconcile(complete)).status).toMatchObject({ scan: "complete", files: 3 })
+
+      // Truncated mid-path without a terminating NUL even though exit code is 0.
+      const truncated = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two"),
+      })
+      const partial = yield* store.reconcile(truncated)
+      expect(partial.removed).toBe(0)
+      expect(partial.status).toMatchObject({ scan: "partial", files: 3 })
+      expect(partial.status.scanError).toContain("incomplete path")
+      const kept = yield* store.search({ root: ref(complete), query: "heron" })
+      expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "three.md", "two.md"])
+    }),
+  )
+
+  it.live("concurrent rename and prune during embed never stores an empty-string vector under a real chunk hash", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      // Independent oracle: real gold text maps to [1, 0], synthetic empty string maps to [0, 1].
+      const model = recording((text, purpose) =>
+        purpose === "query" || text.startsWith("falcon gold ") ? [1, 0] : [0, 1],
+      )
+      for (let round = 0; round < 16; round++) {
+        const gold = `falcon gold ${round}\n`
+        const departing = memory(`/virtual/race-old-${round}`, {
+          ...Object.fromEntries(
+            Array.from({ length: 7 }, (_, index) => [`f${index}.md`, `filler ${round} ${index}\n`]),
+          ),
+          "z-old.md": gold,
+        })
+        const surviving = memory(`/virtual/race-new-${round}`, { "z-new.md": gold })
+        yield* store.reconcile(departing.source)
+        yield* store.reconcile(surviving.source)
+        const pruneDeparting = Effect.gen(function* () {
+          for (let step = 0; step < round; step++) yield* Effect.yieldNow
+          yield* store.prune({
+            state: (root) => Effect.succeed(root.path === departing.source.root ? "missing" : "present"),
+          })
+        })
+        // Cooperative scheduling interleaves prune between chunk selection and FTS body reads.
+        yield* Effect.all([store.embed({ root: ref(departing.source), embedder: model.embedder }), pruneDeparting], {
+          concurrency: 2,
+        }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 16))
+        yield* store.embed({ root: ref(surviving.source), embedder: model.embedder })
+
+        expect(model.inputs()).not.toContain("")
+        const found = yield* store.search({
+          root: ref(surviving.source),
+          query: `falcon ${round}`,
+          embedder: model.embedder,
+        })
+        expect(found.method).toBe("hybrid")
+        expect(found.hits[0]).toMatchObject({ path: "z-new.md", semantic: 1, text: gold })
+      }
+    }),
+  )
+
+  it.live(
+    "concurrent delete, rename, prune and edit during suspended query embedding never emits ghost or cross-file hits",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* temp
+        const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+        const files = memory("/virtual/search-race", {
+          "alpha.md": "osprey alpha\n",
+          "beta.md": "osprey beta\n",
+        })
+        const base = recording((text, purpose) => (purpose === "query" || text.includes("osprey") ? [1, 0] : [0, 1]))
+        yield* store.reconcile(files.source)
+        yield* store.embed({ root: ref(files.source), embedder: base.embedder })
+
+        const racingEmbedder: RepoSearchStore.Embedder = {
+          ...base.embedder,
+          embed: (_inputs, purpose) =>
+            Effect.gen(function* () {
+              if (purpose === "query") {
+                files.remove("alpha.md")
+                files.remove("beta.md")
+                files.set("beta-moved.md", "osprey beta\n")
+                yield* store.reconcile(files.source)
+                yield* store.prune({ state: () => Effect.succeed("present") })
+                // Adding a new file after prune can reuse alpha.md's deleted chunk rowid in SQLite.
+                files.set("gamma.md", "unrelated pelican\n")
+                yield* store.reconcile(files.source)
+              }
+              return [[1, 0]]
+            }),
+        }
+
+        const result = yield* store.search({ root: ref(files.source), query: "osprey", embedder: racingEmbedder })
+        // Oracle: deleted alpha.md must not appear as a zero-line ghost or with gamma.md's text;
+        // beta-moved.md must be returned with its valid line range and content.
+        expect(result.hits.map((hit) => hit.path)).toEqual(["beta-moved.md"])
+        expect(result.hits[0]).toMatchObject({
+          path: "beta-moved.md",
+          startLine: 1,
+          endLine: 1,
+          text: "osprey beta\n",
+        })
+        for (const hit of result.hits) {
+          expect(hit.startLine).toBeGreaterThanOrEqual(1)
+          expect(hit.endLine).toBeGreaterThanOrEqual(hit.startLine)
+          expect(hit.text.length).toBeGreaterThan(0)
+        }
+      }),
+  )
+
+  it.live("store reconcile refuses credential roots even over an injected source", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      let reads = 0
+      const guarded = (root: string, entries: Record<string, string>): RepoSearchSource.Source => {
+        const backing = memory(root, entries)
+        return {
+          ...backing.source,
+          read: (relative) => {
+            reads++
+            return backing.source.read(relative)
+          },
+        }
+      }
+      const ssh = yield* store.reconcile(
+        guarded(path.join(path.sep, "home", "user", ".ssh"), { config: "Host prod\n", known_hosts: "example\n" }),
+      )
+      const gh = yield* store.reconcile(
+        guarded(path.join(path.sep, "home", "user", ".config", "gh"), { "hosts.yml": "oauth_token: SECRET\n" }),
+      )
+      expect(ssh).toMatchObject({ skipped: 2, hashed: 0, status: { files: 0 } })
+      expect(gh).toMatchObject({ skipped: 1, hashed: 0, status: { files: 0 } })
+      expect(reads).toBe(0)
+    }),
+  )
+
+  it.live("multi-chunk hybrid hits return the snippet from the channel contributing more to the 75/25 score", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const pad = "filler ".repeat(240)
+      const rescueLex = `alpha ${pad}\n`
+      const rescueSem = `dense answer ${pad}\n`
+      const strongLex = `alpha beta gamma ${pad}\n`
+      const strongSem = `secondary note ${pad}\n`
+      const baseline = `alpha ${pad}\n`
+      const files = memory("/virtual/chunks", {
+        "rescue.md": rescueLex + rescueSem,
+        "strong.md": strongLex + strongSem,
+        "baseline.md": baseline,
+      })
+      // Independent 75/25 oracle:
+      // - rescue.md ties baseline.md for lowest lexical BM25 (normLex = 0, contrib = 0), while chunk 2 has
+      //   cosine 1 (normSem = 1, contrib = 0.25 > 0) -> must return chunk 2 (line 2).
+      // - strong.md has highest lexical BM25 on chunk 1 (normLex = 1, contrib = 0.75 > 0.25), even though
+      //   chunk 2 has cosine 1 (contrib = 0.25) -> must return chunk 1 (line 1).
+      const model = recording((text, purpose) =>
+        purpose === "query" || text === rescueSem || text === strongSem ? [1, 0] : [0, 1],
+      )
+      yield* store.reconcile(files.source)
+      yield* store.embed({ root: ref(files.source), embedder: model.embedder })
+
+      const result = yield* store.search({
+        root: ref(files.source),
+        query: "alpha beta gamma",
+        embedder: model.embedder,
+      })
+      const byPath = new Map(result.hits.map((hit) => [hit.path, hit]))
+      expect(byPath.get("rescue.md")).toMatchObject({ startLine: 2, endLine: 2, text: rescueSem })
+      expect(byPath.get("strong.md")).toMatchObject({ startLine: 1, endLine: 1, text: strongLex })
+    }),
+  )
+
+  it.live("fully embedded root skips pause admission check and reports no pause under low memory", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/embedded", { "done.md": "already embedded kestrel\n" })
+      const model = recording()
+      yield* store.reconcile(files.source)
+      expect((yield* store.embed({ root: ref(files.source), embedder: model.embedder })).status.embeddings).toEqual({
+        embedded: 1,
+        pending: 0,
+        failed: 0,
+      })
+
+      let pauseChecks = 0
+      const before = model.calls.length
+      const idle = yield* store.embed({
+        root: ref(files.source),
+        embedder: model.embedder,
+        pause: Effect.sync(() => {
+          pauseChecks++
+          return "available memory below floor"
+        }),
+      })
+      // Oracle: with 0 pending chunks, admission/pause is never probed and no pause or inference is reported.
+      expect(idle.paused).toBeUndefined()
+      expect(idle).toMatchObject({
+        batches: 0,
+        inputs: 0,
+        status: { embeddings: { embedded: 1, pending: 0, failed: 0 } },
+      })
+      expect(pauseChecks).toBe(0)
+      expect(model.calls.length).toBe(before)
+    }),
+  )
+
+  it.effect("reconcile entry pause commits earlier files, retains unseen mappings, and resumes without rehashing", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      const files = memory("/virtual/pause-entry", {
+        "a.md": "alpha old\n",
+        "b.md": "bravo old\n",
+        "c.md": "charlie old\n",
+      })
+      const initial = yield* store.reconcile(files.source)
+      expect(initial.status).toMatchObject({ scan: "complete", files: 3, unreadable: 0 })
+      const beforeDocs = fileDocIDs(database)
+      const beforeScannedAt = initial.status.scannedAt
+      yield* TestClock.adjust("10 seconds")
+
+      files.set("a.md", "alpha fresh\n")
+      files.set("b.md", "bravo fresh\n")
+      files.set("c.md", "charlie fresh\n")
+      const fresh: Record<string, string> = {
+        "a.md": "alpha fresh\n",
+        "b.md": "bravo fresh\n",
+        "c.md": "charlie fresh\n",
+      }
+      // Same size, mtime (version 1) and empty change token as memory()'s own inventory would report.
+      const entries: ReadonlyArray<RepoSearchSource.Entry> = Object.entries(fresh).map(([file, text]) => ({
+        path: file,
+        size: Buffer.byteLength(text),
+        mtime: 1,
+      }))
+      const reads: Record<string, number> = {}
+      const flag = { reason: undefined as string | undefined }
+      const trackedRead = (relative: string) =>
+        Stream.unwrap(
+          Effect.sync(() => {
+            reads[relative] = (reads[relative] ?? 0) + 1
+            return files.source.read(relative)
+          }),
+        )
+      // Concatenated per-entry effects ensure a.md is fully visited before b.md flips the pause flag.
+      const gated: RepoSearchSource.Source = {
+        ...files.source,
+        inventory: oneByOne(entries, (entry) => {
+          if (entry.path === "b.md") flag.reason = "idle"
+        }),
+        read: trackedRead,
+      }
+      const paused = yield* store.reconcile(gated, { pause: Effect.sync(() => flag.reason) })
+      // S1 oracle: a.md committed, b.md/c.md unread and unswept, scan partial with paused reason and prior scannedAt.
+      expect(paused.paused).toBe("idle")
+      expect(paused).toMatchObject({ unreadable: 0, removed: 0 })
+      expect(paused.status).toMatchObject({
+        scan: "partial",
+        scanError: "paused: idle",
+        scannedAt: beforeScannedAt,
+        files: 3,
+        unreadable: 0,
+      })
+      expect(reads).toEqual({ "a.md": 2 })
+      const midDocs = fileDocIDs(database)
+      expect(midDocs["a.md"]).not.toBe(beforeDocs["a.md"])
+      expect(midDocs["b.md"]).toBe(beforeDocs["b.md"])
+      expect(midDocs["c.md"]).toBe(beforeDocs["c.md"])
+      const paths = (query: string) =>
+        store.search({ root: ref(files.source), query }).pipe(Effect.map((r) => r.hits.map((h) => h.path).sort()))
+      expect(yield* paths("fresh")).toEqual(["a.md"])
+      expect(yield* paths("old")).toEqual(["b.md", "c.md"])
+
+      // S4 oracle: resuming completes the scan without re-reading committed a.md.
+      flag.reason = undefined
+      const readsBeforeResume = { ...reads }
+      const resumed = yield* store.reconcile(
+        { ...files.source, inventory: oneByOne(entries), read: trackedRead },
+        { pause: Effect.sync(() => flag.reason) },
+      )
+      expect(resumed.paused).toBeUndefined()
+      expect(resumed).toMatchObject({ unchanged: 1, hashed: 2, chunked: 2, removed: 0, unreadable: 0 })
+      expect(resumed.status).toMatchObject({ scan: "complete", files: 3, unreadable: 0 })
+      expect(resumed.status.scanError).toBeUndefined()
+      expect(reads["a.md"]).toBe(readsBeforeResume["a.md"])
+      expect(reads["b.md"]).toBe(2)
+      expect(reads["c.md"]).toBe(2)
+      expect(yield* paths("fresh")).toEqual(["a.md", "b.md", "c.md"])
+      expect(yield* paths("old")).toEqual([])
+    }),
+  )
+
+  for (const phase of ["inspect", "ingest"] as const) {
+    it.effect(`reconcile mid-file pause during ${phase} avoids unreadable count and rolls back partial writes`, () =>
+      Effect.gen(function* () {
+        const dir = yield* temp
+        const database = path.join(dir, "index.sqlite")
+        const store = yield* RepoSearchStore.open(database)
+        const files = memory(`/virtual/pause-${phase}`, {
+          "a.md": "alpha steady\n",
+          "b.md": "bravo old marker\n",
+        })
+        const initial = yield* store.reconcile(files.source)
+        const beforeCounts = tableCounts(database)
+        const beforeDoc = fileDocIDs(database)["b.md"]
+        const beforeScannedAt = initial.status.scannedAt
+        yield* TestClock.adjust("10 seconds")
+
+        // Four >2 KiB pieces ensure piece 0 inserts document/chunk/FTS rows inside ingest before piece 1 pauses.
+        const encoder = new TextEncoder()
+        const pieces = Array.from({ length: 4 }, (_, index) =>
+          encoder.encode(`bravo fresh piece ${index} ${"x".repeat(2020)}\n`),
+        )
+        const totalSize = pieces.reduce((sum, piece) => sum + piece.length, 0)
+        const flag = { reason: undefined as string | undefined }
+        const pulled: number[] = []
+        let attempts = 0
+        const entries: ReadonlyArray<RepoSearchSource.Entry> = [
+          { path: "a.md", size: Buffer.byteLength("alpha steady\n"), mtime: 0 },
+          { path: "b.md", size: totalSize, mtime: 1 },
+        ]
+        const source: RepoSearchSource.Source = {
+          ...files.source,
+          inventory: oneByOne(entries),
+          read: (relative) => {
+            if (relative !== "b.md") return files.source.read(relative)
+            return Stream.unwrap(
+              Effect.sync(() => {
+                const attempt = ++attempts
+                pulled.push(0)
+                const targetAttempt = phase === "inspect" ? 1 : 2
+                return oneByOne(pieces, (_piece, index) => {
+                  pulled[attempt - 1] = pulled[attempt - 1]! + 1
+                  if (attempt === targetAttempt && index === 1) flag.reason = "idle"
+                })
+              }),
+            )
+          },
+        }
+
+        const paused = yield* store.reconcile(source, { pause: Effect.sync(() => flag.reason) })
+        // S2/S3 oracle: stopped mid-stream without marking unreadable, preserving old document and rolling back ingest.
+        expect(paused.paused).toBe("idle")
+        expect(paused).toMatchObject({ unreadable: 0, removed: 0 })
+        expect(paused.status).toMatchObject({
+          scan: "partial",
+          scanError: "paused: idle",
+          scannedAt: beforeScannedAt,
+          files: 2,
+          unreadable: 0,
+        })
+        if (phase === "inspect") {
+          expect(attempts).toBe(1)
+          expect(pulled[0]).toBeLessThanOrEqual(2)
+        }
+        if (phase === "ingest") {
+          expect(attempts).toBe(2)
+          expect(pulled[0]).toBe(4)
+          expect(pulled[1]).toBeLessThanOrEqual(2)
+        }
+        expect(tableCounts(database)).toEqual(beforeCounts)
+        expect(fileDocIDs(database)["b.md"]).toBe(beforeDoc)
+        expect((yield* store.search({ root: ref(files.source), query: "bravo old marker" })).hits[0]?.path).toBe("b.md")
+        expect((yield* store.search({ root: ref(files.source), query: "piece" })).hits).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("reconcile pause preserves the last known unreadable coverage until a complete pass replaces it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/pause-unreadable", { "a.md": "alpha steady\n", "blocked.md": "blocked old\n" })
+      yield* store.reconcile(files.source)
+      files.set("blocked.md", "blocked fresh but unreadable\n")
+      const unreadable: RepoSearchSource.Source = {
+        ...files.source,
+        read: (relative) =>
+          relative === "blocked.md"
+            ? Stream.fail(new RepoSearchSource.ReadError({ path: relative, message: "fixture read denied" }))
+            : files.source.read(relative),
+      }
+      const previous = yield* store.reconcile(unreadable)
+      expect(previous.status).toMatchObject({ scan: "complete", unreadable: 1, files: 2 })
+
+      const flag = { paused: false }
+      const source: RepoSearchSource.Source = {
+        ...unreadable,
+        inventory: oneByOne([{ path: "a.md", size: Buffer.byteLength("alpha steady\n"), mtime: 0 }], () => {
+          flag.paused = true
+        }),
+      }
+      const paused = yield* store.reconcile(source, { pause: Effect.sync(() => (flag.paused ? "idle" : undefined)) })
+      // No new file read failed in this partial pass, but the previously unreadable content is still served stale.
+      expect(paused).toMatchObject({ paused: "idle", unreadable: 0, removed: 0 })
+      expect(paused.status).toMatchObject({ scan: "partial", unreadable: 1, files: 2 })
+      expect((yield* store.search({ root: ref(files.source), query: "old" })).hits[0]?.text).toBe("blocked old\n")
+
+      const recovered = yield* store.reconcile(files.source)
+      expect(recovered.status).toMatchObject({ scan: "complete", unreadable: 0, files: 2 })
+    }),
+  )
+
+  it.effect("reconcile pre-work pause never subscribes inventory and leaves a complete root untouched", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      const files = memory("/virtual/pause-prework", { "a.md": "alpha steady\n" })
+      const initial = yield* store.reconcile(files.source)
+      expect(initial.status).toMatchObject({ scan: "complete", files: 1 })
+      const beforeRoot = inspect(database, (db) =>
+        db.query("SELECT generation, scan, scan_error, scanned_at, unreadable FROM root").get(),
+      )
+      yield* TestClock.adjust("10 seconds")
+
+      let subscribed = 0
+      const wrapped: RepoSearchSource.Source = {
+        ...files.source,
+        inventory: Stream.unwrap(
+          Effect.sync(() => {
+            subscribed++
+            return files.source.inventory
+          }),
+        ),
+      }
+      const paused = yield* store.reconcile(wrapped, { pause: Effect.succeed("idle") })
+      // S5 oracle: zero inventory subscriptions, zero mutations to root generation/scan/scanned_at.
+      expect(paused).toMatchObject({
+        paused: "idle",
+        unchanged: 0,
+        hashed: 0,
+        chunked: 0,
+        reused: 0,
+        removed: 0,
+        skipped: 0,
+        unreadable: 0,
+        status: { scan: "complete", files: 1, unreadable: 0 },
+      })
+      expect(paused.status.scanError).toBeUndefined()
+      expect(subscribed).toBe(0)
+      expect(
+        inspect(database, (db) =>
+          db.query("SELECT generation, scan, scan_error, scanned_at, unreadable FROM root").get(),
+        ),
+      ).toEqual(beforeRoot)
+    }),
+  )
+
+  it.effect("a stalled rg stdout pull after a NUL-aligned record fails as partial without sweeping unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first kestrel\n", "two.md": "second kestrel\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0"),
+      })
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: 2 })
+
+      const secondPullEntered = yield* Deferred.make<void>()
+      const stalledStdout = Stream.make(new TextEncoder().encode("one.md\0")).pipe(
+        Stream.concat(
+          Stream.fromEffect(Deferred.succeed(secondPullEntered, undefined).pipe(Effect.andThen(Effect.never))),
+        ),
+      )
+      const stalled = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(stalledStdout),
+      })
+
+      const fiber = yield* store.reconcile(stalled).pipe(Effect.forkChild)
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          // Wait until the second upstream pull is actually parked, then advance TestClock past the per-pull bound.
+          yield* Deferred.await(secondPullEntered)
+          yield* TestClock.adjust(RepoSearchSource.INVENTORY_PULL_TIMEOUT)
+          yield* TestClock.adjust("1 second")
+          const completed = yield* TestClock.withLive(Effect.timeoutOption(Fiber.await(fiber), "500 millis"))
+          expect(Option.isSome(completed)).toBe(true)
+          if (Option.isNone(completed)) return
+          expect(Exit.isSuccess(completed.value)).toBe(true)
+          if (!Exit.isSuccess(completed.value)) return
+          const partial = completed.value.value
+          expect(partial.removed).toBe(0)
+          expect(partial.status).toMatchObject({ scan: "partial", files: 2 })
+          expect(partial.status.scanError).toContain("stalled")
+          const kept = yield* store.search({ root: ref(initial), query: "kestrel" })
+          expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+        }),
+        Fiber.interrupt(fiber),
+      )
+    }),
+  )
+
+  it.effect("stdout EOF with stalled rg completion fails as partial without sweeping unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first ibis\n", "two.md": "second ibis\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0"),
+      })
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: 2 })
+      const waiting = yield* Deferred.make<void>()
+      const stalled = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(
+          Stream.make(new TextEncoder().encode("one.md\0")),
+          // A real handle waits for inherited stderr to close even when stdout has reached EOF.
+          Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+      })
+      const fiber = yield* store.reconcile(stalled).pipe(Effect.forkChild)
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(waiting)
+        yield* TestClock.adjust(RepoSearchSource.INVENTORY_PULL_TIMEOUT)
+        yield* TestClock.adjust("1 second")
+        const completed = yield* TestClock.withLive(Effect.timeoutOption(Fiber.join(fiber), "500 millis"))
+        expect(Option.isSome(completed)).toBe(true)
+        if (Option.isNone(completed)) return
+        expect(completed.value.removed).toBe(0)
+        expect(completed.value.status).toMatchObject({ scan: "partial", files: 2 })
+        expect(completed.value.status.scanError).toContain("stalled waiting for exit")
+        const kept = yield* store.search({ root: ref(initial), query: "ibis" })
+        expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+      }).pipe(Effect.ensuring(Fiber.interrupt(fiber)))
+    }),
+  )
+
+  it.effect("a slow downstream file read exceeding the per-pull timeout still completes the inventory", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, { "one.md": "first osprey\n", "two.md": "second osprey\n" })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const encoder = new TextEncoder()
+      const readCompleted = yield* Deferred.make<void>()
+      const multiChunkStdout = Stream.make(encoder.encode("one.md\0")).pipe(
+        Stream.concat(Stream.fromEffect(Deferred.await(readCompleted).pipe(Effect.as(encoder.encode("two.md\0"))))),
+      )
+      const base = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgStreamSpawner(multiChunkStdout),
+      })
+      let held = false
+      const slowConsumer: RepoSearchSource.Source = {
+        ...base,
+        read: (relative) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              if (!held && relative === "one.md") {
+                held = true
+                // Hold downstream file reading longer than the 30s upstream per-pull timeout (2x+).
+                yield* TestClock.adjust("65 seconds")
+                yield* TestClock.withLive(Effect.sleep("10 millis"))
+                yield* Deferred.succeed(readCompleted, undefined)
+              }
+              return base.read(relative)
+            }),
+          ),
+      }
+
+      const result = yield* store.reconcile(slowConsumer)
+      expect(held).toBe(true)
+      expect(result.status).toMatchObject({ scan: "complete", files: 2 })
+      expect(result.status.scanError).toBeUndefined()
+      const found = yield* store.search({ root: ref(base), query: "osprey" })
+      expect(found.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "two.md"])
+    }),
+  )
 })
+
+const oneByOne = <A>(items: ReadonlyArray<A>, before?: (item: A, index: number) => void): Stream.Stream<A> =>
+  items.reduce<Stream.Stream<A>>(
+    (stream, item, index) =>
+      Stream.concat(
+        stream,
+        Stream.fromEffect(
+          Effect.sync(() => {
+            before?.(item, index)
+            return item
+          }),
+        ),
+      ),
+    Stream.empty,
+  )
+
+const fileDocIDs = (file: string) =>
+  Object.fromEntries(
+    (
+      inspect(file, (db) => db.query("SELECT path, document_id FROM file ORDER BY path").all()) as Array<{
+        path: string
+        document_id: number
+      }>
+    ).map((row) => [row.path, row.document_id]),
+  )
+
+const fakeRgStreamSpawner = (
+  stdout: Stream.Stream<Uint8Array>,
+  exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+) =>
+  ChildProcessSpawner.make(() =>
+    Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        stdin: Sink.drain,
+        stdout,
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        isRunning: Effect.succeed(false),
+        exitCode,
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+      }),
+    ),
+  )
+
+const fakeRgSpawner = (stdout: string) => fakeRgStreamSpawner(Stream.make(new TextEncoder().encode(stdout)))
