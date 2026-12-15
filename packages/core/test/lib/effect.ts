@@ -1,7 +1,38 @@
+import "../../../../script/test-preload"
 import { test, type TestOptions } from "bun:test"
+import { spawnSync } from "node:child_process"
 import { Cause, Effect, Exit, Layer, type Scope } from "effect"
 import { TestClock, TestConsole } from "effect/testing"
 import { FetchHttpClient } from "effect/http"
+import { ChildSandbox } from "@opencode/core/child-sandbox"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
+
+// Detect once whether this test process itself is already executing inside an outer macOS
+// Seatbelt sandbox that rejects nested `sandbox_apply` (exit 71). This is strictly test-harness
+// only — production `ChildSandbox.Wrapper` always fails closed with no env bypass.
+// When nested inside a proven outer sandbox (such as sandbox-run.mjs), `it.live` / `it.effect`
+// provide `ChildSandbox.outerSandboxTestAdapter()`, which still executes real `wrapChildCommand`
+// (verifying sandbox-exec binary, SBPL generation, and FD_CLOEXEC) while letting the child
+// inherit the active outer sandbox. Tests of real production exit-71 behavior override
+// `ChildSandbox.Wrapper` explicitly.
+let cachedInsideOuterMacosSandbox: boolean | undefined
+function isInsideOuterMacosSandbox(): boolean {
+  if (cachedInsideOuterMacosSandbox !== undefined) return cachedInsideOuterMacosSandbox
+  if (process.platform !== "darwin") {
+    cachedInsideOuterMacosSandbox = false
+    return false
+  }
+  const probe = spawnSync(
+    ProtectedPaths.MACOS_SANDBOX_EXEC,
+    ["-p", '(version 1)\n(allow default)\n(deny file-write* (literal "/dev/null/opencode-nested-probe"))\n', "/usr/bin/true"],
+    { encoding: "utf8" },
+  )
+  cachedInsideOuterMacosSandbox = ProtectedPaths.isNestedSandboxApplyFailure(
+    probe.status ?? undefined,
+    `${probe.stdout ?? ""}${probe.stderr ?? ""}`,
+  )
+  return cachedInsideOuterMacosSandbox
+}
 
 type Body<A, E, R> = Effect.Effect<A, E, R> | (() => Effect.Effect<A, E, R>)
 
@@ -31,12 +62,15 @@ export const refuseNetwork = (violations: string[]): typeof fetch =>
 const run = <A, E, R, E2>(value: Body<A, E, R | Scope.Scope>, layer: Layer.Layer<R, E2>) =>
   Effect.gen(function* () {
     const violations: string[] = []
-    const exit = yield* body(value).pipe(
+    const base = body(value).pipe(
       Effect.scoped,
       Effect.provide(layer),
       Effect.provideService(FetchHttpClient.Fetch, refuseNetwork(violations)),
-      Effect.exit,
     )
+    const exit = yield* (isInsideOuterMacosSandbox()
+      ? base.pipe(Effect.provideService(ChildSandbox.Wrapper, ChildSandbox.outerSandboxTestAdapter()))
+      : base
+    ).pipe(Effect.exit)
     if (Exit.isFailure(exit)) {
       for (const err of Cause.prettyErrors(exit.cause)) {
         yield* Effect.logError(err)

@@ -23,6 +23,8 @@ export interface Written extends FileMutation.TextWriteResult {
 }
 
 export interface Interface {
+  /** Refuse local writes to protected OpenCode / OpenChamber paths. */
+  readonly assertWritable: (target: FileAccess.Target) => Effect.Effect<void, Environment.Failed>
   /** Resolve a file to write and obtain external-directory approval. */
   readonly target: (
     file: string,
@@ -59,8 +61,11 @@ const layer = Layer.effect(
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
 
+    const assertWritable = (resolved: FileAccess.Target) => fileMutation.assertWritable(resolved)
+
     const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
       const target = yield* access.resolve({ path: file, kind: "file" })
+      yield* assertWritable(target)
       yield* access.authorizeExternal([target], context)
       return target
     })
@@ -80,6 +85,7 @@ const layer = Layer.effect(
     })
 
     const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
+      yield* assertWritable(target)
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
       if (!(yield* formatter.file(target))) return written
       return {
@@ -101,7 +107,7 @@ const layer = Layer.effect(
       }).pipe(fileMutation.withLock([resolved]))
     })
 
-    return Service.of({ target, authorize, commit, write })
+    return Service.of({ assertWritable, target, authorize, commit, write })
   }),
 )
 

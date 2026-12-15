@@ -2,6 +2,7 @@ export * as ServiceRegistration from "./service-registration"
 
 import { Service, type Info } from "@opencode/client/effect/service"
 import { FSUtil } from "@opencode/util/fs-util"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Effect, Schedule, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -34,6 +35,10 @@ export const register = Effect.fnUntraced(function* (options: {
     found.url === info.url &&
     found.pid === info.pid &&
     found.password === info.password
+  yield* Effect.try({
+    try: () => ProtectedPaths.assertNotAliased(options.file, "service registration"),
+    catch: (cause) => cause,
+  }).pipe(Effect.orDie)
   yield* fs.writeAtomic(options.file, encoded, { modePolicy: "owner-capped" })
   yield* current.pipe(
     Effect.catchCause((cause) =>

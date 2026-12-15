@@ -10,6 +10,26 @@ import { Flock } from "./flock.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 
 const app = "opencode"
+
+// Fail closed before capturing XDG/HOME roots when `bun test` starts from a subdirectory
+// where Bun did not load a package `bunfig.toml` preload (missing OPENCODE_TEST_HOME).
+{
+  const bunRuntime = (globalThis as { readonly Bun?: { readonly main?: unknown } }).Bun
+  if (
+    bunRuntime &&
+    typeof bunRuntime.main === "string" &&
+    process.env.NODE_ENV === "test" &&
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(bunRuntime.main) &&
+    !process.env.OPENCODE_TEST_HOME
+  ) {
+    process.stderr.write(
+      `[test-env-guard] ABORTING: bun test (${bunRuntime.main}) loaded @opencode/util/global without test-env-guard preload (OPENCODE_TEST_HOME is unset).\n` +
+        `Run bun test from the package directory (where bunfig.toml configures the preload) or pass --preload <repo>/script/test-preload.ts.\n`,
+    )
+    process.exit(1)
+  }
+}
+
 const { data, cache, config, state, tmp } = roots(app)
 
 const paths = {

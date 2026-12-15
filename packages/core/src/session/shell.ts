@@ -27,6 +27,7 @@ export const start = Effect.fn("SessionShell.start")(function* (input: { session
     environment: context.cwd?.environment,
     timeout: 0,
     metadata: { sessionID: input.session.id, background: true },
+    origin: "user",
   })
   // Keep completion tied to the original shell even if the Session moves.
   return {

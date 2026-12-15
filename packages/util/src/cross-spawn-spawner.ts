@@ -1,6 +1,7 @@
 import { isArrayNonEmpty } from "effect/Array"
 import { fromWritable } from "@effect/platform-node/NodeSink"
 import { fromReadable } from "@effect/platform-node/NodeStream"
+import { ProtectedPaths } from "./protected-paths.js"
 import {
   Deferred,
   Effect,
@@ -593,6 +594,8 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
           const serr = stdio(command.options, "stderr")
           const extra = fds(command.options)
           const dir = yield* cwd(command.options)
+          // Ensure no server-owned non-stdio descriptors leak across exec into spawned children.
+          ProtectedPaths.markNonStdioCloexec()
 
           const [proc, closed, exited, stopOutput] = yield* Effect.acquireRelease(
             spawn(command, {

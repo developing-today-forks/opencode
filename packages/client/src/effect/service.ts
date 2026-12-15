@@ -3,6 +3,7 @@ import type { DiscoverOptions, EnsureOptions, StopOptions } from "../service.js"
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
+import { databaseOwner } from "../database-owner.js"
 import { PtyHandoff } from "../pty-handoff.js"
 import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
 
@@ -73,6 +74,11 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
   })
   const found = yield* Effect.gen(function* () {
     const registration = yield* registered(options.file, timing.requestTimeout)
+    const owner = yield* Effect.tryPromise({
+      try: () => databaseOwner(options, registration.info),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    })
+    if (owner) return Option.some({ endpoint: owner })
     const info = registration.info
     const service = registration.service
     if (registration.timedOut && info !== undefined) {

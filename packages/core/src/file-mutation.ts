@@ -5,6 +5,8 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { Context, Effect, Layer, Schema } from "effect"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Bom } from "@opencode/util/bom"
 import { Environment } from "./environment/index.js"
 import type { Files } from "./environment/index.js"
@@ -35,6 +37,8 @@ export interface TextWriteResult extends WriteResult {
 }
 
 export interface Interface {
+  /** Refuse local writes to protected OpenCode / OpenChamber paths before mutating. */
+  readonly assertWritable: (target: Target) => Effect.Effect<void, Environment.Failed>
   /**
    * Serialize a complete read/prepare/write mutation transaction by file. A typed path is located first, so it
    * names its machine when the text does.
@@ -119,6 +123,24 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const access = yield* FileAccess.Service
     const transactionLocks = yield* TransactionLocks
+    const global = yield* Global.Service
+    const assertWritable = (target: Target) => {
+      if (!target.environment.local) return Effect.void
+      return Effect.try({
+        try: () =>
+          ProtectedPaths.assertWritable(
+            target.absolute,
+            ProtectedPaths.buildPolicy({
+              home: global.home,
+              data: global.data,
+              state: global.state,
+              config: global.config,
+              cache: global.cache,
+            }),
+          ),
+        catch: (cause) => new Environment.Failed({ path: target.absolute, cause }),
+      })
+    }
     // A file's lock key: the resolved path on its machine.
     const lockKey = (target: { readonly absolute: string; readonly environment: { readonly id: Environment.ID } }) =>
       FileAccess.key({ absolute: AbsolutePath.make(FSUtil.resolve(target.absolute)), environment: target.environment })
@@ -159,6 +181,7 @@ const layer = Layer.effect(
     const put = (input: WriteInput, store: "write" | "append") =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
+          yield* assertWritable(input.target)
           const existed = yield* input.target.environment.files.stat(input.target.absolute).pipe(
             Effect.as(true),
             Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
@@ -178,6 +201,7 @@ const layer = Layer.effect(
     const writeTextPreservingBom = Effect.fn("FileMutation.writeTextPreservingBom")((input: TextWriteInput) =>
       withTargetLock(input.target)(
         Effect.gen(function* () {
+          yield* assertWritable(input.target)
           const next = Bom.split(input.content)
           const current = yield* input.target.environment.files
             .read(input.target.absolute, { offset: 0, length: 3 })
@@ -195,11 +219,15 @@ const layer = Layer.effect(
       ),
     )
 
-    return Service.of({ withLock, write, append, writeTextPreservingBom })
+    return Service.of({ assertWritable, withLock, write, append, writeTextPreservingBom })
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [FileAccess.node, transactionLocksNode] })
+export const node = makeLocationNode({
+  service: Service,
+  layer,
+  deps: [FileAccess.node, transactionLocksNode, Global.node],
+})
 
 /**
  * Deferred until the corresponding integrations exist.

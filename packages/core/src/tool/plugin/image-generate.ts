@@ -6,6 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Duration, Effect, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
@@ -359,6 +360,22 @@ export const Plugin = {
                       return actual.absolute
                     })
                   : file
+                if (target === undefined || target.environment.local) {
+                  yield* Effect.try({
+                    try: () =>
+                      ProtectedPaths.assertWritable(
+                        saved,
+                        ProtectedPaths.buildPolicy({
+                          home: Global.Path.home,
+                          data: Global.Path.data,
+                          state: Global.Path.state,
+                          config: Global.Path.config,
+                          cache: Global.Path.cache,
+                        }),
+                      ),
+                    catch: (error) => new Error(error instanceof Error ? error.message : String(error)),
+                  })
+                }
                 yield* files.write(saved, bytes)
                 return `Image request finished. Saved image: ${saved} (${ref}).\nUse the read tool on this path to view the image.`
               }).pipe(

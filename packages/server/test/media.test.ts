@@ -5,7 +5,7 @@ import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode, type SessionMessageInfo } from "@opencode/client"
 import { Session } from "@opencode/schema/session"
-import { Effect } from "effect"
+import { Effect, Exit, Scope } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ContentHeaders } from "../src/content-headers"
@@ -91,7 +91,9 @@ it.live("serves stored media as refs only to clients that opt in while experimen
     const dir = (yield* tmpdirScoped("opencode-media-wire-")).path
     yield* Effect.gen(function* () {
       const database = path.join(dir, "opencode.db")
-      const handler = yield* serve(database, true)
+      const firstScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(firstScope, Exit.void))
+      const handler = yield* serve(database, true).pipe(Effect.provideService(Scope.Scope, firstScope))
       const plain = client(handler)
       const opted = client(handler, "other, Experimental-Media-URI")
       const sessionID = Session.ID.create()
@@ -266,15 +268,15 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         })
       })
 
-      // Another server over the same database without the flag: opted-in clients get bytes, and the route still
-      // serves what stored messages reference.
+      // Restart the runtime before changing its flag: two runtimes may not own
+      // one database concurrently. The disabled flag must not change stored bytes.
+      yield* Scope.close(firstScope, Exit.void)
       const disabled = yield* serve(database, false)
       yield* Effect.promise(async () => {
         expect((await disabled(new Request(route(png)))).status).toBe(200)
         expect(
           (await client(disabled, "experimental-media-uri").message.list({ sessionID, order: "asc" })).data.slice(0, 2),
         ).toEqual([user, assistant])
-        expect((await handler(new Request(route(png)))).status).toBe(200)
       })
     })
   }).pipe(Effect.scoped),

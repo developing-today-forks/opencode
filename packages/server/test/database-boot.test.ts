@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
-import { Database } from "bun:sqlite"
 import path from "node:path"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import { HttpServer } from "effect/http"
-import { SqlError } from "effect/sql/SqlError"
+import { Database as CoreDatabase } from "@opencode/core/database/database"
+import { Global } from "@opencode/util/global"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
@@ -23,9 +23,14 @@ it.live(
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped("opencode-server-busy-")
       const file = path.join(tmp.path, "opencode.db")
-      const setup = new Database(file)
-      setup.run("PRAGMA journal_mode = WAL")
-      setup.close()
+      // Bootstrap a valid OpenCode database first so provenance validation passes when reopening.
+      // Force GC so bun:sqlite finalizes cached prepared statements from bootstrap before `holder` takes EXCLUSIVE.
+      yield* Effect.scoped(
+        Layer.build(CoreDatabase.layer({ path: file })).pipe(
+          Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+        ),
+      )
+      yield* Effect.sync(() => Bun.gc(true))
       // An exclusive lock makes a new connection's first statement fail as busy, like a predecessor still closing.
       // The lock lives in another process, as a predecessor's would: SQLite's busy wait blocks the thread that
       // opens the database, so an in-process holder could not release its lock until that wait gave up.
@@ -71,7 +76,7 @@ it.live("a database file that is not a database fails boot with its own error", 
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isSuccess(exit)) return
     const error = Cause.squash(exit.cause)
-    expect(error).toBeInstanceOf(SqlError)
-    expect((error as SqlError).reason._tag).toBe("UnknownError")
+    expect(error).toBeInstanceOf(CoreDatabase.ForeignDatabaseError)
+    expect(yield* Effect.promise(() => Bun.file(file).text())).toBe("x".repeat(4096))
   }),
 )
