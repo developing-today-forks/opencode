@@ -58,6 +58,11 @@ On startup/reactivation, reconcile before claiming full freshness. Watcher loss 
 the next active search reconciles instead of running periodic scans. No scan/embedding retry loop
 continues merely because durable work exists while the machine is idle.
 
+The foreground reconciliation wait is capped at five seconds, after which the answer is explicitly
+warming and covers only committed progress. This bounds the reconciliation wait, not native model
+inference: a running native batch is not preemptible. A failed reconciliation must not label the
+previous complete scan as current.
+
 ## Retrieval and resource bounds
 
 The first implementation uses SQLite FTS5 BM25 for path/body lexical retrieval and exact streamed
@@ -86,6 +91,9 @@ Before each background batch, require at least **30% available memory and 2 GiB*
 memory-pressure signal rather than claiming `os.freemem()` measures reclaimable memory. Unknown or
 low memory pauses durable work and ends the drain; retry on new activity, not an idle polling timer.
 This is admission control, not a hard post-allocation memory guarantee.
+
+`LOCAL_EMBED_SNAPSHOT` can select an existing local Arctic snapshot. Search does not download one;
+a missing or unusable snapshot produces explicitly labeled lexical-only results instead.
 
 ## Agent surface and disable
 

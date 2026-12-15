@@ -5,9 +5,6 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ArtifactTools } from "@opencode/core/tool/plugin/artifact"
-import { AutomationTools } from "@opencode/core/tool/plugin/automation"
-import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
-import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { WebSearchTool } from "@opencode/core/tool/plugin/websearch"
 import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
 import { CancelTool } from "@opencode/core/tool/plugin/cancel"
@@ -129,9 +126,8 @@ describe("Flag-driven tool reloads", () => {
       yield* WebSearchTool.Plugin.effect(host)
       yield* SessionInterruptTool.Plugin.effect(host)
       yield* CancelTool.Plugin.effect(host)
-      yield* ImageGenerateTool.Plugin.effect(host)
-      yield* VideoGenerateTool.Plugin.effect(host)
-      yield* AutomationTools.Plugin.effect(host)
+      // Image/video generation and automations observe their own configuration, not feature flags.
+      // Their independent reloads do not belong in this flag-only reload invariant.
       const builds = { count: 0 }
       yield* tools.transform(() => {
         builds.count++
