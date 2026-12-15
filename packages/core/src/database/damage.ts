@@ -65,7 +65,7 @@ const damagedError = (damaged: DamagedError) =>
  */
 export const guard = Effect.fnUntraced(function* (filename: string, options: GuardOptions) {
   const state: { damaged?: DamagedError } = {}
-  let rawExecuteUnprepared: Connection["executeUnprepared"] | undefined
+  let rawExecute: Connection["execute"] | undefined
 
   yield* Effect.scoped(
     Effect.flatMap(options.client.reserve, (conn) =>
@@ -77,7 +77,9 @@ export const guard = Effect.fnUntraced(function* (filename: string, options: Gua
         const origExecuteValues = target.executeValues.bind(conn)
         const origExecuteValuesUnprepared = target.executeValuesUnprepared.bind(conn)
         const origExecuteUnprepared = target.executeUnprepared.bind(conn)
-        rawExecuteUnprepared = origExecuteUnprepared
+        // Call origExecute (not origExecuteUnprepared, which delegates to this.execute in bun/node SqliteClient)
+        // so lockConnection pragmas bypass the damaged guard after state.damaged is set.
+        rawExecute = origExecute
 
         // Checked synchronously after the client's semaphore is acquired, adding zero Effect ops on healthy calls.
         target.execute = (query, params, transformRows) =>
@@ -102,10 +104,10 @@ export const guard = Effect.fnUntraced(function* (filename: string, options: Gua
 
   const lockConnection = options.lockConnection
     ? Effect.suspend(() => {
-        if (rawExecuteUnprepared) {
+        if (rawExecute) {
           return Effect.all([
-            rawExecuteUnprepared("PRAGMA query_only = ON", [], undefined).pipe(Effect.ignore),
-            rawExecuteUnprepared("PRAGMA wal_autocheckpoint = 0", [], undefined).pipe(Effect.ignore),
+            rawExecute("PRAGMA query_only = ON", [], undefined).pipe(Effect.ignore),
+            rawExecute("PRAGMA wal_autocheckpoint = 0", [], undefined).pipe(Effect.ignore),
           ]).pipe(Effect.asVoid)
         }
         return Effect.void
