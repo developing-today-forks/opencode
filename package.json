@@ -23,6 +23,7 @@
     "typecheck": "bun turbo typecheck --concurrency=3",
     "typecheck:tsc": "bun turbo typecheck:tsc --concurrency=3",
     "check": "bun run lint && bun run typecheck",
+    "check:api-drift": "bun run script/check-api-drift.ts",
     "check:doc-env-vars": "bun script/check-doc-env-vars.ts",
     "check:proto-reads": "bun script/check-proto-reads.ts",
     "check:bounded-http": "bun script/check-bounded-http.ts",

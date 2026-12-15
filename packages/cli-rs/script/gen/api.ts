@@ -6,7 +6,11 @@ import { HttpApiSchema } from "effect/http-api"
 import { emitMethod, type Field, type Method } from "../rust/methods.ts"
 import { pascal, Types } from "../rust/types.ts"
 
-const root = new URL("..", import.meta.url).pathname.replace(/script\/$/, "")
+// Package-root output override for API drift checks; schema imports and formatting stay in this checkout.
+const sourceRoot = new URL("..", import.meta.url).pathname.replace(/script\/$/, "")
+const root = process.env.OPENCODE_GENERATE_OUTPUT
+  ? `${process.env.OPENCODE_GENERATE_OUTPUT.replace(/\/$/, "")}/`
+  : sourceRoot
 const directory = `${root}crates/api/src/generated`
 const typesFile = `${root}crates/api-types/src/types.rs`
 const clientFile = `${root}crates/api-types/src/client.rs`
@@ -196,10 +200,22 @@ await Bun.write(
   `${directory}/mod.rs`,
   `${header}//! HTTP API types and endpoint methods.\n\nmod methods;\n\npub use opencode_api_types::types;\npub use types::*;\n\n/// Endpoints in the generated client.\npub const ENDPOINTS: usize = ${plans.length};\n`,
 )
-const format = Bun.spawnSync(["rustfmt", "--edition", "2024", `${directory}/mod.rs`, typesFile, clientFile], {
-  stdout: "inherit",
-  stderr: "inherit",
-})
+const format = Bun.spawnSync(
+  [
+    "rustfmt",
+    "--edition",
+    "2024",
+    "--config-path",
+    `${sourceRoot}rustfmt.toml`,
+    `${directory}/mod.rs`,
+    typesFile,
+    clientFile,
+  ],
+  {
+    stdout: "inherit",
+    stderr: "inherit",
+  },
+)
 if (format.exitCode !== 0) process.exit(format.exitCode ?? 1)
 console.log(`api: ${plans.length} endpoints, ${types.items.length} items`)
 
