@@ -619,6 +619,31 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("preserves valid inline parts when a sibling part is malformed (#3190)", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_mixed_inline_parts")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      })
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('[{"type":"text","text":"keep me"},42]')) where id = ${assistantMessageID}`,
+      )
+
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [{ type: "text", text: "keep me" }, { type: "text", text: "" }],
+      })
+    }),
+  )
+
   it.effect("checks session existence before resolving a missing message cursor", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
