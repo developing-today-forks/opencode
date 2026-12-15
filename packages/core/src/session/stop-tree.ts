@@ -23,17 +23,27 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
     })
 
   // Every direct child, following the list cursor until a short or empty page proves the end. A
-  // full page whose cursor does not advance would repeat forever, so that ends the walk too.
+  // full page must hand back a fresh cursor: a missing or repeated cursor means the walk cannot
+  // prove it saw every child, so it dies loudly instead of returning a partial traversal that
+  // looks complete — children on the untraversed pages would keep running after a reported stop.
   const listChildren = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
       const children: SessionSchema.Info[] = []
+      const seen = new Set<ListCursor>()
       let cursor: ListCursor | undefined
       while (true) {
         const page = yield* sessions.list({ parentID: sessionID, limit: pageSize, cursor }).pipe(Effect.orDie)
         children.push(...page.data)
         if (page.data.length < pageSize) return children
-        if (!page.cursor.next || page.cursor.next === cursor) return children
-        cursor = page.cursor.next
+        const next = page.cursor.next
+        if (!next || seen.has(next))
+          return yield* Effect.die(
+            new Error(
+              `session child pagination did not advance for ${sessionID}: ${next ? "repeated" : "missing"} cursor after ${children.length} children; refusing a partial stop-tree traversal`,
+            ),
+          )
+        seen.add(next)
+        cursor = next
       }
     })
 
