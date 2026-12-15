@@ -34,6 +34,16 @@ function isInsideOuterMacosSandbox(): boolean {
   return cachedInsideOuterMacosSandbox
 }
 
+/**
+ * Test-only helper for plain bun:test suites (outside `it.live`/`it.effect`) that call async
+ * helpers routed through `ChildSandbox.Wrapper`: returns `outerSandboxTestAdapter()` only when
+ * this test process is already running inside an outer macOS Seatbelt sandbox, and `undefined`
+ * otherwise (so normal hosts exercise the production default `ChildSandbox.Wrapper`).
+ */
+export function testChildSandboxWrapper(): ChildSandbox.WrapFn | undefined {
+  return isInsideOuterMacosSandbox() ? ChildSandbox.outerSandboxTestAdapter() : undefined
+}
+
 type Body<A, E, R> = Effect.Effect<A, E, R> | (() => Effect.Effect<A, E, R>)
 
 const body = <A, E, R>(value: Body<A, E, R>) => Effect.suspend(() => (typeof value === "function" ? value() : value))
