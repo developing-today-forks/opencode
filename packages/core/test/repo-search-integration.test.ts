@@ -24,6 +24,7 @@ import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Provider } from "@opencode/core/provider"
 import { RepoSearch } from "@opencode/core/repo-search"
 import { RepoSearchEmbedding } from "@opencode/core/repo-search-embedding"
+import { RepoSearchIndex } from "@opencode/core/repo-search-index"
 import { RepoSearchStore } from "@opencode/core/repo-search/store"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -103,9 +104,11 @@ const makeFakes = Effect.gen(function* () {
   const resolveCalls = { count: 0 }
   const embedCalls: Array<{ readonly inputs: ReadonlyArray<string>; readonly purpose: "document" | "query" }> = []
   const memoryCalls = yield* Queue.unbounded<void>()
+  const documentsEmbedded = yield* Deferred.make<void>()
   const watchList: RecordedWatch[] = []
   const active = new Set<string>()
   const started = yield* Queue.unbounded<string>()
+  const counts = { documents: 0 }
 
   const embedder: RepoSearchStore.Embedder = {
     space: "test-space/instance-acceptance-v1",
@@ -113,7 +116,12 @@ const makeFakes = Effect.gen(function* () {
     embed: (inputs, purpose) =>
       Effect.sync(() => {
         embedCalls.push({ inputs: [...inputs], purpose })
-        return inputs.map((input) => vectorFor(input, purpose))
+        const vectors = inputs.map((input) => vectorFor(input, purpose))
+        if (purpose === "document") {
+          counts.documents += inputs.length
+          if (counts.documents >= Object.keys(FILES).length) Deferred.doneUnsafe(documentsEmbedded, Effect.void)
+        }
+        return vectors
       }),
   }
 
@@ -149,7 +157,19 @@ const makeFakes = Effect.gen(function* () {
       ),
   })
 
-  return { resolveCalls, embedCalls, memoryCalls, watchList, active, started, embedding, signals, watcher }
+  return {
+    resolveCalls,
+    embedCalls,
+    memoryCalls,
+    documentsEmbedded,
+    watchList,
+    active,
+    started,
+    embedder,
+    embedding,
+    signals,
+    watcher,
+  }
 })
 
 type Fakes = Effect.Success<typeof makeFakes>
@@ -189,9 +209,46 @@ const textContent = (result: Tool.NormalizedResult) =>
 
 const decodeOutput = Schema.decodeUnknownSync(RepoSearchTool.Output)
 
-/** Waits for `count` admission checks: one precedes each background batch, and one confirms no pending chunks remain. */
-const admissions = (fakes: Fakes, count: number) =>
-  Effect.forEach(Array.from({ length: count }), () => Queue.take(fakes.memoryCalls), { discard: true })
+/**
+ * Waits for the document embedding call(s) to finish, then confirms durable SQLite commit through the real
+ * index store's status (independent of whether empty batches invoke the memory admission callback).
+ */
+const waitForEmbedded = (input: {
+  readonly index: RepoSearchIndex.Interface
+  readonly root: string
+  readonly space: RepoSearchStore.Space
+  readonly expected: number
+  readonly ready: Deferred.Deferred<void>
+  readonly failed?: Deferred.Deferred<never, Error>
+}) =>
+  Effect.gen(function* () {
+    yield* input.failed
+      ? Effect.raceFirst(Deferred.await(input.ready), Deferred.await(input.failed))
+      : Deferred.await(input.ready)
+    const rootRef: RepoSearchStore.RootRef = { environment: "local", path: input.root }
+    const check: Effect.Effect<void, Error> = Effect.scoped(
+      Effect.gen(function* () {
+        const store = yield* input.index.store
+        return yield* store.status(rootRef, input.space)
+      }),
+    ).pipe(
+      Effect.mapError((error) => new Error(error.message)),
+      Effect.flatMap((status) => {
+        const embeddings = status.embeddings
+        if (embeddings && embeddings.embedded >= input.expected && embeddings.pending === 0 && embeddings.failed === 0)
+          return Effect.void
+        if (embeddings && embeddings.failed > 0)
+          return Effect.fail(new Error(`background embedding recorded ${embeddings.failed} failed chunks`))
+        return Effect.sleep("5 millis").pipe(Effect.andThen(check))
+      }),
+    )
+    yield* check.pipe(
+      Effect.timeoutOrElse({
+        duration: "10 seconds",
+        orElse: () => Effect.fail(new Error(`timed out waiting for ${input.expected} durable embeddings`)),
+      }),
+    )
+  })
 
 const guidanceCount = (parts: ReadonlyArray<{ readonly text: string }>) =>
   parts.reduce((total, part) => total + part.text.split(SessionSystemPrompt.REPO_SEARCH_GUIDANCE).length - 1, 0)
@@ -211,6 +268,7 @@ interface Handles {
   readonly hooks: PluginHooks.Interface
   readonly flags: Flag.Interface
   readonly embedding: RepoSearchEmbedding.Interface
+  readonly index: RepoSearchIndex.Interface
   readonly ref: Location.Ref
 }
 
@@ -243,13 +301,14 @@ const withInstance = <A, E, R>(
 
       const instancesNode = makeGlobalNode({
         service: LocationServiceMap.Service,
-        deps: [Database.node, Bus.node, RepoSearchEmbedding.node],
+        deps: [Database.node, Bus.node, RepoSearchEmbedding.node, RepoSearchIndex.node],
         layer: Layer.effect(
           LocationServiceMap.Service,
           Effect.gen(function* () {
             const database = yield* Database.Service
             const bus = yield* Bus.Service
             const embedding = yield* RepoSearchEmbedding.Service
+            const index = yield* RepoSearchIndex.Service
             const map = yield* makeLocationServiceMap(
               (ref: Location.Ref) => Instance.layer(ref, { discovery: false, replacements: bindings }),
               { idleTimeToLive: Duration.infinity },
@@ -260,6 +319,7 @@ const withInstance = <A, E, R>(
               Database.node.replace(Layer.succeed(Database.Service, database)),
               Bus.node.replace(Layer.succeed(Bus.Service, bus)),
               RepoSearchEmbedding.node.replace(Layer.succeed(RepoSearchEmbedding.Service, embedding)),
+              RepoSearchIndex.node.replace(Layer.succeed(RepoSearchIndex.Service, index)),
               ConfigPluginSource.node.replace(
                 Layer.succeed(
                   ConfigPluginSource.Service,
@@ -301,6 +361,7 @@ const withInstance = <A, E, R>(
           Database.node,
           Bus.node,
           RepoSearchEmbedding.node,
+          RepoSearchIndex.node,
           SessionProjector.node,
           Session.node,
           SdkPlugins.node,
@@ -313,6 +374,7 @@ const withInstance = <A, E, R>(
         const locations = yield* LocationServiceMap.Service
         const sessions = yield* Session.Service
         const embedding = yield* RepoSearchEmbedding.Service
+        const index = yield* RepoSearchIndex.Service
         const ref = Location.Ref.make({ directory: AbsolutePath.make(input.directory) })
         return yield* Effect.gen(function* () {
           const plugins = yield* Plugin.Service
@@ -324,6 +386,7 @@ const withInstance = <A, E, R>(
             hooks: yield* PluginHooks.Service,
             flags: yield* Flag.Service,
             embedding,
+            index,
             ref,
           })
         }).pipe(Effect.scoped, Effect.provide(locations.get(ref)))
@@ -376,7 +439,7 @@ describeSearch("repo_search full Instance acceptance", () => {
           embedding: Layer.succeed(RepoSearchEmbedding.Service, releaseFakes.embedding),
           fakes: releaseFakes,
         },
-        ({ sessions, tools, agents, flags, ref }) =>
+        ({ sessions, tools, agents, flags, index, ref }) =>
           Effect.gen(function* () {
             expect(flags.current().repo_search.enabled).toBe(true)
             const build = yield* agents.get(Agent.defaultID)
@@ -419,10 +482,16 @@ describeSearch("repo_search full Instance acceptance", () => {
             expect(lexicalOutput.results[0]!.snippet).toContain("checkPasswordHash")
             expect(textContent(lexical)).toContain(`${path.join(project, "src/auth.ts")}:1-3`)
 
-            // Activate the requesting session so the real background worker embeds all 3 documents.
+            // Activate the requesting session and wait for actual durable SQLite embeddings (not an empty-batch check).
             releaseFakes.active.add(session.id)
             yield* Queue.offer(releaseFakes.started, session.id)
-            yield* admissions(releaseFakes, 2)
+            yield* waitForEmbedded({
+              index,
+              root: realProject,
+              space: releaseFakes.embedder,
+              expected: Object.keys(FILES).length,
+              ready: releaseFakes.documentsEmbedded,
+            })
             expect(
               releaseFakes.embedCalls.filter((entry) => entry.purpose === "document").flatMap((entry) => entry.inputs),
             ).toHaveLength(3)
@@ -756,7 +825,9 @@ describeNative("repo_search full Instance native Arctic acceptance", () => {
         const fakes = yield* makeFakes
         const broker = createNativeProcessEmbedder()
         const seenPids = new Set<number>()
+        const documentsEmbedded = yield* Deferred.make<void>()
         const embedFailure = yield* Deferred.make<never, Error>()
+        const counts = { documents: 0 }
 
         const scopedNativeEmbeddings = Layer.effect(
           Embeddings.Service,
@@ -792,6 +863,11 @@ describeNative("repo_search full Instance native Arctic acceptance", () => {
                     yield* Deferred.fail(embedFailure, new Error(error.message))
                     return yield* error
                   }
+                  if (input.priority === "background") {
+                    counts.documents += input.inputs.length
+                    if (counts.documents >= Object.keys(FILES).length)
+                      Deferred.doneUnsafe(documentsEmbedded, Effect.void)
+                  }
                   return native
                 }),
             })
@@ -809,7 +885,7 @@ describeNative("repo_search full Instance native Arctic acceptance", () => {
               embedding: realEmbeddingLayer,
               fakes,
             },
-            ({ sessions, tools, agents, embedding, ref }) =>
+            ({ sessions, tools, agents, embedding, index, ref }) =>
               Effect.gen(function* () {
                 const resolved = yield* embedding.resolve
                 if (!("embedder" in resolved)) return yield* Effect.fail(new Error(resolved.unavailable))
@@ -833,10 +909,17 @@ describeNative("repo_search full Instance native Arctic acceptance", () => {
                 expect(lexicalOutput.results[0]!.path).toBe("src/auth.ts")
                 expect(lexicalOutput.coverage).toMatchObject({ scan: "complete", files: 3, chunks: 3, unreadable: 0 })
 
-                // Activate the requesting session so the real native Arctic worker embeds all 3 chunks.
+                // Activate the requesting session and wait for real durable SQLite embeddings from the Arctic worker.
                 fakes.active.add(session.id)
                 yield* Queue.offer(fakes.started, session.id)
-                yield* Effect.raceFirst(admissions(fakes, 2), Deferred.await(embedFailure))
+                yield* waitForEmbedded({
+                  index,
+                  root: realProject,
+                  space: { space: resolved.embedder.space, dimensions: resolved.embedder.dimensions },
+                  expected: Object.keys(FILES).length,
+                  ready: documentsEmbedded,
+                  failed: embedFailure,
+                })
 
                 const semantic = yield* executeSearch(snapshot, {
                   sessionID: session.id,
