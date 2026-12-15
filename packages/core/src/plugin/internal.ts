@@ -57,6 +57,7 @@ import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
 import { Permission } from "../permission.js"
 import { Reference } from "../reference.js"
+import { RepoSearch } from "../repo-search.js"
 import { WebSearch } from "../websearch.js"
 import { Ripgrep } from "../ripgrep.js"
 import { Messaging } from "../messaging.js"
@@ -81,6 +82,7 @@ import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
+import { RepoSearchTool } from "../tool/plugin/repo-search.js"
 import { ImageGenerateTool } from "../tool/plugin/image-generate.js"
 import { VideoGenerateTool } from "../tool/plugin/video-generate.js"
 import { CdTool } from "../tool/plugin/cd.js"
@@ -185,6 +187,7 @@ const nodes = [
   Permission.node,
   Form.node,
   Reference.node,
+  RepoSearch.node,
   WebSearch.node,
   Ripgrep.node,
   RipgrepBinary.node,
@@ -246,6 +249,7 @@ const pre = [
   EditTool.Plugin,
   GlobTool.Plugin,
   GrepTool.Plugin,
+  RepoSearchTool.Plugin,
   ImageGenerateTool.Plugin,
   VideoGenerateTool.Plugin,
   OpenCodeTools.Plugin,

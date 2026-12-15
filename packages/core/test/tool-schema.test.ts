@@ -27,6 +27,7 @@ import { PlanInfoTool } from "@opencode/core/tool/plugin/plan-info"
 import { PtyTool } from "@opencode/core/tool/plugin/pty"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { RepoSearchTool } from "@opencode/core/tool/plugin/repo-search"
 import { RouteAdjustTool } from "@opencode/core/tool/plugin/route-adjust"
 import { RouteStatsTool } from "@opencode/core/tool/plugin/route-stats"
 import { RouteUsageTool } from "@opencode/core/tool/plugin/route-usage"
@@ -52,6 +53,7 @@ const builtinInputs: ReadonlyArray<{ name: string; input: Info["input"] }> = [
   { name: "edit", input: EditTool.Input },
   { name: "glob", input: GlobTool.Input },
   { name: "grep", input: GrepTool.Input },
+  { name: "repo_search", input: RepoSearchTool.Input },
   { name: "opencode_list_mcp_resources", input: McpResourceTools.ListInput },
   { name: "opencode_read_mcp_resource", input: McpResourceTools.ReadInput },
   { name: "mcpx_exec", input: McpxTool.ExecInput },
