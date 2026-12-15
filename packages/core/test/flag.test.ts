@@ -118,6 +118,36 @@ describe("Flag.resolve", () => {
     })
   })
 
+  test.each(["local", "dev", "latest", "beta"])(
+    "a global repository-search disable survives an unrelated project experimental block in %s",
+    (channel) => {
+      // Oracle: an unrelated setting is not permission to re-enable persistent source indexing.
+      expect(
+        Flag.resolve({
+          entries: [document({ repo_search: false }), document({ subagent_depth: 2 })],
+          channel,
+        }).repo_search,
+      ).toEqual({ enabled: false, source: "config" })
+    },
+  )
+
+  test("repository-search per-key inheritance still honors an explicit project choice and environment override", () => {
+    const disabled = document({ repo_search: false })
+    expect(
+      Flag.resolve({ entries: [disabled, document({ repo_search: true })], channel: "latest" }).repo_search,
+    ).toEqual({ enabled: true, source: "config" })
+    expect(Flag.resolve({ entries: [disabled, document({ all_flags: true })], channel: "latest" }).repo_search).toEqual(
+      { enabled: false, source: "config" },
+    )
+    expect(
+      Flag.resolve({
+        entries: [disabled, document({ subagent_depth: 2 })],
+        channel: "latest",
+        overrides: "repo_search",
+      }).repo_search,
+    ).toEqual({ enabled: true, source: "env" })
+  })
+
   test.each(["full_codemode", "sqlite_fts"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
