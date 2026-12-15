@@ -236,10 +236,13 @@ describe("RepoSearchEmbedding", () => {
     }),
   )
 
-  it.live("reports native embeddings unavailable in the Node bundle without hashing the snapshot", () =>
+  it.live("reports native embeddings unavailable in the Node bundle before preparing or hashing the snapshot", () =>
     Effect.gen(function* () {
       const directory = yield* temp
-      yield* write(directory, SNAPSHOT)
+      const expected = {
+        unavailable:
+          "native-onnx embeddings are unsupported in the Node bundle; use the Bun build for native embeddings",
+      }
       const previous = process.env.OPENCODE_NODE_BUNDLE
       yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -251,13 +254,24 @@ describe("RepoSearchEmbedding", () => {
             else process.env.OPENCODE_NODE_BUNDLE = previous
           }),
       )
-      const { calls, service } = yield* adapter(modelAt(directory))
-      const resolved = yield* service.resolve
-      expect(resolved).toEqual({
-        unavailable:
-          "native-onnx embeddings are unsupported in the Node bundle; use the Bun build for native embeddings",
-      })
-      expect(calls).toEqual([])
+
+      // Oracle 1 (all platforms): an absent snapshot would fail preparation first if the guard ran after prepare().
+      const absent = yield* adapter(modelAt(path.join(directory, "absent")))
+      expect(yield* absent.service.resolve).toEqual(expected)
+      expect(absent.calls).toEqual([])
+
+      // Oracle 2 (POSIX non-root): required files exist and stat cleanly, but hashing the ONNX graph fails with EACCES.
+      if (process.platform === "win32" || process.getuid?.() === 0) return
+      const snapshot = path.join(directory, "unreadable")
+      yield* write(snapshot, SNAPSHOT)
+      const graph = path.join(snapshot, "onnx/model_int8.onnx")
+      yield* Effect.acquireRelease(
+        Effect.promise(() => fs.chmod(graph, 0o000)),
+        () => Effect.promise(() => fs.chmod(graph, 0o644)),
+      )
+      const unreadable = yield* adapter(modelAt(snapshot))
+      expect(yield* unreadable.service.resolve).toEqual(expected)
+      expect(unreadable.calls).toEqual([])
     }),
   )
 })
