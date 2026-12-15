@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
+import path from "node:path"
 import { createNativeProcessEmbedder, embeddingWorkerCommand, type EmbeddingWorker } from "../src/embeddings-process"
 import type { EmbeddingClock } from "../src/embeddings-cache"
+import { tmpdir } from "./fixture/tmpdir"
 
 class Clock implements EmbeddingClock {
   action?: () => void
@@ -131,4 +133,33 @@ test("compiled worker starts the executable; source worker starts the dedicated 
   const source = embeddingWorkerCommand("/bin/bun", false)
   expect(source[0]).toBe("/bin/bun")
   expect(source[1]).toEndWith("/embeddings-worker.ts")
+})
+
+// Oracle: the harness drives the real stdio transport against a child that received the request but
+// never answers, and reports the request's literal outcome once release has awaited the child's exit.
+test("releasing a real worker rejects its outstanding request by the time the child has exited", async () => {
+  await using dir = await tmpdir()
+  const harness = Bun.spawn(
+    [
+      process.execPath,
+      path.join(import.meta.dir, "fixture/embeddings-transport-harness.ts"),
+      path.join(import.meta.dir, "fixture/embeddings-transport-silent.ts"),
+      path.join(dir.path, "received.json"),
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  )
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(harness.stdout).text(),
+    new Response(harness.stderr).text(),
+    harness.exited,
+  ])
+  expect(stderr).toBe("")
+  expect(code).toBe(0)
+  expect(JSON.parse(stdout)).toEqual({
+    received: ["held"],
+    before: "pending",
+    after: "rejected: Native embedding worker was released",
+    alive: false,
+    childRunning: false,
+  })
 })

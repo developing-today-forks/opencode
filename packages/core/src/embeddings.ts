@@ -43,6 +43,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { ModelRouteLog } from "./model-route-log.js"
 import { embedNative } from "./embeddings-process.js"
+import type { EmbeddingPriority } from "./embeddings-queue.js"
 
 /** Native ONNX backend (#1554): the server supervises a local model worker,
  * with no HTTP hop. Its snapshot is an HF directory (tokenizer + ONNX graph).
@@ -232,6 +233,10 @@ export interface EmbedInput {
   readonly model: EmbeddingModel
   readonly inputs: ReadonlyArray<string>
   readonly dimensions?: number
+  /** Background work waits behind every waiting interactive call. Defaults to interactive. */
+  readonly priority?: EmbeddingPriority
+  /** A trusted caller's immutable snapshot identity; a change retires the worker loaded for the old one. */
+  readonly identity?: string
 }
 
 export interface EmbedResult {
@@ -270,13 +275,18 @@ export const layer = Layer.effect(
                 ),
               )
             const native = yield* Effect.tryPromise({
-              try: () =>
-                embedNative({
-                  backend: input.model.backend,
-                  inputs: input.inputs,
-                  ...(input.dimensions !== undefined ? { dimensions: input.dimensions } : {}),
-                  nativeDimensions: input.model.dimensions,
-                }),
+              // Interruption (including the timeout below) aborts only this caller's wait; the broker keeps
+              // the dispatched inference until it settles, so a retry cannot overlap it.
+              try: (signal) =>
+                embedNative(
+                  {
+                    backend: input.model.backend,
+                    inputs: input.inputs,
+                    ...(input.dimensions !== undefined ? { dimensions: input.dimensions } : {}),
+                    nativeDimensions: input.model.dimensions,
+                  },
+                  { priority: input.priority, identity: input.identity, signal },
+                ),
               catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
             })
             const expected = input.dimensions ?? input.model.dimensions

@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url"
 import { EmbeddingCache, embeddingIdleMs, type EmbeddingClock } from "./embeddings-cache.js"
 import { resolveSnapshotDir, type NativeEmbedInput, type NativeEmbedResult } from "./embeddings-native.js"
+import { EmbeddingQueue, type EmbeddingPriority } from "./embeddings-queue.js"
 
 export interface EmbeddingWorker {
   readonly pid?: number
@@ -17,13 +18,16 @@ const SHUTDOWN_TIMEOUT = 5000
 export const embeddingWorkerCommand = (executable: string, compiled: boolean) =>
   compiled ? [executable] : [executable, fileURLToPath(new URL("./embeddings-worker.ts", import.meta.url))]
 
-const startWorker = async (): Promise<EmbeddingWorker> => {
+/** Internal: starts one stdio worker. `command` exists for transport tests; production uses the default. */
+export const startEmbeddingWorker = async (
+  command = embeddingWorkerCommand(process.execPath, Bun.embeddedFiles.length > 0),
+): Promise<EmbeddingWorker> => {
   // Do not hand provider credentials to a worker that only needs local files and native libraries.
   const env: Record<string, string> = {}
   for (const name of ["PATH", "HOME", "TMPDIR", "NODE_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"])
     if (process.env[name] !== undefined) env[name] = process.env[name]!
   if (Bun.embeddedFiles.length > 0) env.OPENCODE_EMBEDDING_WORKER = "1"
-  const child = Bun.spawn(embeddingWorkerCommand(process.execPath, Bun.embeddedFiles.length > 0), {
+  const child = Bun.spawn(command, {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
@@ -44,13 +48,16 @@ const startWorker = async (): Promise<EmbeddingWorker> => {
     if (child.exitCode === null) child.kill("SIGKILL")
   }
   process.once("exit", stopOnExit)
-  const fail = (error: Error) => {
-    alive = false
+  const rejectPending = (error: Error) => {
     for (const request of pending.values()) {
       clearTimeout(request.timer)
       request.reject(error)
     }
     pending.clear()
+  }
+  const fail = (error: Error) => {
+    alive = false
+    rejectPending(error)
     if (child.exitCode === null) child.kill("SIGKILL")
     child.unref()
   }
@@ -132,6 +139,8 @@ const startWorker = async (): Promise<EmbeddingWorker> => {
       }),
     release: async () => {
       alive = false
+      // Disposal may stop a worker mid-request; its caller must not wait for the request timeout.
+      rejectPending(new Error("Native embedding worker was released"))
       child.ref()
       if (child.exitCode === null) child.kill("SIGTERM")
       const timer = setTimeout(stopOnExit, SHUTDOWN_TIMEOUT)
@@ -145,12 +154,22 @@ const startWorker = async (): Promise<EmbeddingWorker> => {
   }
 }
 
-/** One on-demand process per snapshot/graph, killed on idle so the OS reclaims its whole model heap. */
+export interface NativeEmbedRequest {
+  readonly priority?: EmbeddingPriority
+  /** Aborting stops this caller's wait; an inference already dispatched still holds the worker until it settles. */
+  readonly signal?: AbortSignal
+  /** A trusted caller's immutable snapshot identity; a change at the same path retires the loaded worker. */
+  readonly identity?: string
+}
+
+/** One on-demand process, killed on idle so the OS reclaims its whole model heap. Every call shares one
+ * queue, so at most one inference runs and only one snapshot/graph/identity worker is resident at a time. */
 export const createNativeProcessEmbedder = (
   options: {
     readonly clock?: EmbeddingClock
     readonly idleMs?: () => number
     readonly load?: () => Promise<EmbeddingWorker>
+    readonly maxPending?: number
   } = {},
 ) => {
   const workers = new Set<EmbeddingWorker>()
@@ -165,35 +184,71 @@ export const createNativeProcessEmbedder = (
       }
     },
   })
+  const queue = new EmbeddingQueue(options.maxPending)
+  let current: string | undefined
+  let running: string | undefined
+  let disposed = false
   const load = async () => {
-    const worker = await (options.load ?? startWorker)()
+    const worker = await (options.load ?? startEmbeddingWorker)()
     workers.add(worker)
     return worker
   }
   return {
-    embed: async (input: NativeEmbedInput) => {
+    embed: async (input: NativeEmbedInput, request: NativeEmbedRequest = {}) => {
       const snapshot = resolveSnapshotDir(input.backend)
       const graph = input.backend.onnxFile ?? "onnx/model_int8.onnx"
-      const key = JSON.stringify([snapshot, graph])
-      return cache.use(key, load, async (worker) => {
-        try {
-          return await worker.embed({
-            ...input,
-            backend: { ...input.backend, snapshotEnv: undefined, snapshotDir: snapshot, onnxFile: graph },
-          })
-        } catch (error) {
-          if (!worker.alive) cache.discard(key)
-          throw error
+      const key = JSON.stringify(
+        request.identity === undefined ? [snapshot, graph] : [snapshot, graph, request.identity],
+      )
+      // A caller can abort, or the broker be disposed, while this job waits for a release or a worker.
+      // Until inference is dispatched there is nothing to own, so skip any native work not yet started.
+      const proceed = () => {
+        if (disposed) throw disposedError()
+        request.signal?.throwIfAborted()
+      }
+      return queue.run(async () => {
+        // The queue runs one job at a time, so no other worker is in use; release it before loading this one.
+        if (current !== undefined && current !== key) await cache.dispose()
+        current = key
+        // The cache defers this load behind any same-key idle release still in progress.
+        const acquire = () => {
+          proceed()
+          return load()
         }
-      })
+        return cache.use(key, acquire, async (worker) => {
+          proceed()
+          running = key
+          try {
+            return await worker.embed({
+              ...input,
+              backend: { ...input.backend, snapshotEnv: undefined, snapshotDir: snapshot, onnxFile: graph },
+            })
+          } catch (error) {
+            if (!worker.alive) cache.discard(key)
+            throw error
+          } finally {
+            running = undefined
+          }
+        })
+      }, request)
     },
     get size() {
       return cache.size
     },
     pids: () => [...workers].filter((worker) => worker.alive && worker.pid !== undefined).map((worker) => worker.pid!),
     settled: () => cache.settled(),
-    dispose: () => cache.dispose(),
+    /** Terminal: rejects waiting calls, stops a dispatched inference instead of waiting out its request,
+     * lets a load already started settle (then releases it), and starts no load later. */
+    dispose: async () => {
+      disposed = true
+      const active = queue.close(disposedError())
+      if (running !== undefined) cache.discard(running)
+      await active
+      await cache.dispose()
+    },
   }
 }
 
 export const embedNative = createNativeProcessEmbedder().embed
+
+const disposedError = () => new Error("Native embedding broker was disposed")

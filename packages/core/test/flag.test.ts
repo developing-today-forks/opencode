@@ -31,9 +31,13 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
   })
 
 // todo is opt-in only, so the build defaults and both wildcards leave it off.
-const every = (state: Flag.State, local: Flag.State = { enabled: false, source: "default" }): Record<Flag.Key, Flag.State> => ({
+const every = (
+  state: Flag.State,
+  local: Flag.State = { enabled: false, source: "default" },
+): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
+  repo_search: state.source === "default" ? { enabled: true, source: "default" } : state,
   opencode_api: local,
   google_ai_plan: local,
 })
@@ -74,11 +78,74 @@ describe("Flag.resolve", () => {
     expect(resolve("dev", "-opencode_api")).toEqual({ enabled: false, source: "env" })
     expect(resolve("dev", undefined, { opencode_api: false })).toEqual({ enabled: false, source: "config" })
     for (const channel of ["beta", "latest", "my-branch", "unknown"])
-      expect([resolve(channel), resolve(channel, "opencode_api"), resolve(channel, undefined, { opencode_api: true })]).toEqual([
+      expect([
+        resolve(channel),
+        resolve(channel, "opencode_api"),
+        resolve(channel, undefined, { opencode_api: true }),
+      ]).toEqual([
         { enabled: false, source: "default" },
         { enabled: false, source: "default" },
         { enabled: false, source: "default" },
       ])
+  })
+
+  test.each(["local", "dev", "latest", "beta", "my-branch", "unknown"])(
+    "repository content search is explicitly default-on in %s without enabling tool discovery experiments",
+    (channel) => {
+      // Oracle: Drewry's 2026-12-14 release-default-on decision is for repository content only.
+      const flags = Flag.resolve({ entries: [], channel })
+      expect(flags.repo_search).toEqual({ enabled: true, source: "default" })
+      if (channel !== "local" && channel !== "dev") {
+        expect(flags.full_codemode).toEqual({ enabled: false, source: "default" })
+        expect(flags.sqlite_fts).toEqual({ enabled: false, source: "default" })
+      }
+    },
+  )
+
+  test("repository search preserves explicit disables and the existing environment/config precedence", () => {
+    const disabled = [document({ repo_search: false })]
+    expect(Flag.resolve({ entries: disabled, channel: "latest" }).repo_search).toEqual({
+      enabled: false,
+      source: "config",
+    })
+    expect(Flag.resolve({ entries: [], channel: "latest", overrides: "all,-repo_search" }).repo_search).toEqual({
+      enabled: false,
+      source: "env",
+    })
+    expect(Flag.resolve({ entries: disabled, channel: "latest", overrides: "repo_search" }).repo_search).toEqual({
+      enabled: true,
+      source: "env",
+    })
+  })
+
+  test.each(["local", "dev", "latest", "beta"])(
+    "a global repository-search disable survives an unrelated project experimental block in %s",
+    (channel) => {
+      // Oracle: an unrelated setting is not permission to re-enable persistent source indexing.
+      expect(
+        Flag.resolve({
+          entries: [document({ repo_search: false }), document({ subagent_depth: 2 })],
+          channel,
+        }).repo_search,
+      ).toEqual({ enabled: false, source: "config" })
+    },
+  )
+
+  test("repository-search per-key inheritance still honors an explicit project choice and environment override", () => {
+    const disabled = document({ repo_search: false })
+    expect(
+      Flag.resolve({ entries: [disabled, document({ repo_search: true })], channel: "latest" }).repo_search,
+    ).toEqual({ enabled: true, source: "config" })
+    expect(Flag.resolve({ entries: [disabled, document({ all_flags: true })], channel: "latest" }).repo_search).toEqual(
+      { enabled: false, source: "config" },
+    )
+    expect(
+      Flag.resolve({
+        entries: [disabled, document({ subagent_depth: 2 })],
+        channel: "latest",
+        overrides: "repo_search",
+      }).repo_search,
+    ).toEqual({ enabled: true, source: "env" })
   })
 
   test.each(["full_codemode", "sqlite_fts"] as const)(
@@ -198,6 +265,22 @@ const it = testEffect(
 )
 
 describe("Flag.enabled", () => {
+  it.effect("repository search observes a live disable and returns to its default on re-enable", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      expect(yield* Flag.enabled("repo_search")).toBe(true)
+      yield* config.setEntries([document({ artifacts: true, repo_search: false })])
+      yield* bus.publish(Event.Updated, { sections: ["experimental"] })
+      yield* drain
+      expect(yield* Flag.enabled("repo_search")).toBe(false)
+      yield* config.setEntries([document({ artifacts: true })])
+      yield* bus.publish(Event.Updated, { sections: ["experimental"] })
+      yield* drain
+      expect(yield* Flag.enabled("repo_search")).toBe(true)
+    }),
+  )
+
   it.effect("publishes only enabled-state flips, batching keys and refreshing sources on no-op edits", () =>
     Effect.gen(function* () {
       const config = yield* Config.Test
