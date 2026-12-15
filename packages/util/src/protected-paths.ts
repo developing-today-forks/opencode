@@ -381,6 +381,58 @@ export function activeDatabases(): ReadonlyArray<string> {
   return [...activeDatabaseCounts.keys()]
 }
 
+function isLeafSymlink(file: string): boolean {
+  try {
+    return lstatSync(file).isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+function isSafeAllowedDir(
+  candidate: string,
+  expectedParent: string | undefined,
+  protectedSets: {
+    readonly dataRoots: ReadonlyArray<string>
+    readonly deniedDirs: ReadonlyArray<string>
+    readonly deniedFiles: ReadonlyArray<string>
+    readonly alwaysDeniedFiles: ReadonlyArray<string>
+  },
+): boolean {
+  const lexical = path.resolve(candidate)
+  // Never allow a symlinked allowlist folder entry itself (prevents chats -> backup / data / ~ escape).
+  if (isLeafSymlink(lexical)) return false
+  let canon: string
+  try {
+    canon = canonical(lexical)
+  } catch {
+    return false
+  }
+  const forms = unique([lexical, canon])
+  const parentForms = new Set(expectedParent ? bothForms(expectedParent).map(normPath) : [])
+
+  for (const form of forms) {
+    // Refuse if equal to, inside, or containing any dataRoot (would reopen DB/protected data).
+    for (const root of protectedSets.dataRoots) {
+      if (isPathInside(root, form) || isStrictAncestor(form, root)) return false
+    }
+    // Refuse if equal to, inside, or containing any protected file or active DB/sidecar.
+    for (const file of [...protectedSets.deniedFiles, ...protectedSets.alwaysDeniedFiles]) {
+      if (normPath(form) === normPath(file) || isPathInside(form, file) || isPathInside(file, form)) return false
+    }
+    // Refuse if equal to or containing any deniedDir, or inside any deniedDir other than its own
+    // expected OpenChamber parent (e.g. ~/.config/openchamber/chats is strictly inside ~/.config/openchamber).
+    for (const dir of protectedSets.deniedDirs) {
+      if (normPath(form) === normPath(dir) || isStrictAncestor(form, dir)) return false
+      if (isPathInside(dir, form)) {
+        const isExpectedParent = parentForms.has(normPath(dir)) && isStrictAncestor(dir, form)
+        if (!isExpectedParent) return false
+      }
+    }
+  }
+  return true
+}
+
 export function buildPolicy(input: PolicyInput = {}): Policy {
   const env = input.env ?? process.env
   const serverEnv = process.env
@@ -481,6 +533,8 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
   const alwaysDeniedFiles = unique(dbCandidates.flatMap((db) => dbSiblings(db).flatMap(bothForms)))
 
   // Explicit allowlist under OpenChamber config/data dirs for Chat session folders.
+  // Every candidate is validated so a symlinked or misconfigured chats dir can NEVER reopen
+  // any protected file, directory, or ancestor containing protected paths.
   const allowedChatParents = unique([
     ...homes.flatMap((home) => [
       path.join(home, ".config", "openchamber"),
@@ -488,11 +542,15 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ]),
     ...(env.OPENCHAMBER_DATA_DIR ? [env.OPENCHAMBER_DATA_DIR] : []),
   ])
+  const protectedSets = { dataRoots, deniedDirs, deniedFiles, alwaysDeniedFiles }
+  const allowedCandidates: Array<{ readonly dir: string; readonly parent?: string }> = [
+    ...allowedChatParents.map((parent) => ({ dir: path.join(parent, "chats"), parent })),
+    ...(env.OPENCHAMBER_CHATS_DIR ? [{ dir: env.OPENCHAMBER_CHATS_DIR }] : []),
+  ]
   const allowedDirs = unique(
-    [
-      ...allowedChatParents.map((dir) => path.join(dir, "chats")),
-      ...(env.OPENCHAMBER_CHATS_DIR ? [env.OPENCHAMBER_CHATS_DIR] : []),
-    ].flatMap(bothForms),
+    allowedCandidates
+      .filter((entry) => isSafeAllowedDir(entry.dir, entry.parent, protectedSets))
+      .flatMap((entry) => bothForms(entry.dir)),
   )
 
   // Ancestor metadata protection: deny rename/unlink/replacement of protected ancestor dirs
@@ -537,7 +595,11 @@ function matchesDirectDeny(candidate: string, policy: Policy): string | undefine
   for (const file of policy.deniedFiles) {
     if (normalized === normPath(file)) return "server-owned protected file"
   }
-  const inAllowed = policy.allowedDirs.some((dir) => isPathInside(dir, candidate))
+  // Reject unlinking, replacing, or renaming an allowlist folder entry itself (blocks symlink swaps).
+  for (const dir of policy.allowedDirs) {
+    if (normalized === normPath(dir)) return `allowlist directory entry ${dir} (locked against symlink replacement)`
+  }
+  const inAllowed = policy.allowedDirs.some((dir) => isStrictAncestor(dir, candidate))
   if (!inAllowed) {
     for (const dir of policy.deniedDirs) {
       if (isPathInside(dir, candidate)) return `inside protected directory ${dir}`
@@ -618,7 +680,8 @@ function matchesDeviceInodeDeny(resolved: string, policy: Policy): string | unde
   while (true) {
     const id = fileIdentity(cursor)
     if (id) {
-      if (allowedIds.has(id)) return undefined
+      // Only descendants strictly inside an allowedDir inherit the allowlist (never the folder entry itself).
+      if (cursor !== resolved && allowedIds.has(id)) return undefined
       const deniedDir = deniedDirIds.get(id)
       if (deniedDir) return `same inode subtree as protected directory ${deniedDir}`
     }
@@ -753,7 +816,20 @@ function formatSbplRegex(pattern: string): string {
 export function buildMacosSandboxProfile(policy: Policy): string {
   const lines: string[] = ["(version 1)", "(allow default)"]
 
+  // 1. Deny directories that contain allowlisted subfolders (e.g. ~/.config/openchamber) before allows.
   for (const dir of policy.deniedDirs) {
+    lines.push(`(deny file-write* (subpath ${JSON.stringify(dir)}))`)
+  }
+
+  // 2. Explicit allowlist for validated non-symlink OpenChamber chats/ folders (last-match wins in SBPL).
+  for (const dir of policy.allowedDirs) {
+    lines.push(`(allow file-write* (subpath ${JSON.stringify(dir)}))`)
+  }
+
+  // 3. Emit ALL protective denies AFTER allows (last-match wins) so no allow rule can ever reopen
+  // protected directories, files, data-root DB patterns, or active DBs.
+  for (const dir of policy.deniedDirs) {
+    if (policy.allowedDirs.some((allowed) => isStrictAncestor(dir, allowed))) continue
     lines.push(`(deny file-write* (subpath ${JSON.stringify(dir)}))`)
   }
   for (const file of policy.deniedFiles) {
@@ -767,22 +843,17 @@ export function buildMacosSandboxProfile(policy: Policy): string {
     lines.push(`(deny file-write* (regex ${formatSbplRegex(pattern)}))`)
   }
 
-  // Explicit allowlist for OpenChamber chats/ (last-match wins in Seatbelt SBPL).
-  for (const dir of policy.allowedDirs) {
-    lines.push(`(allow file-write* (subpath ${JSON.stringify(dir)}))`)
-  }
-
   // Active DB & siblings always denied after allow rules (both literal and case-insensitive leaf regex).
   for (const file of policy.alwaysDeniedFiles) {
     lines.push(`(deny file-write* (literal ${JSON.stringify(file)}))`)
     lines.push(`(deny file-write* (regex ${formatSbplRegex(caseInsensitiveLeafRegex(file))}))`)
   }
 
-  // Ancestor metadata protection: block rename/unlink/replacement of ancestor dirs
-  // containing protected paths while allowing descendant writes in allowlisted subdirs.
-  for (const ancestor of policy.protectedAncestors) {
-    lines.push(`(deny file-write-unlink (literal ${JSON.stringify(ancestor)}))`)
-    lines.push(`(deny file-write-create (literal ${JSON.stringify(ancestor)}))`)
+  // 4. Lock allowlist folder entries themselves (e.g. chats/) against unlink/rename/symlink swaps
+  // while still permitting file creation/writes inside them, and lock all protected ancestors.
+  for (const locked of unique([...policy.allowedDirs, ...policy.protectedAncestors])) {
+    lines.push(`(deny file-write-unlink (literal ${JSON.stringify(locked)}))`)
+    lines.push(`(deny file-write-create (literal ${JSON.stringify(locked)}))`)
   }
 
   lines.push("")

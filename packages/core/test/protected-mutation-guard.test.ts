@@ -659,4 +659,92 @@ describe("Built-in file mutation protected-path guard", () => {
       expect(() => ProtectedPaths.assertWritable(sibling, policy)).not.toThrow()
     },
   )
+
+  // Independent oracle: a symlinked or misconfigured allowlist folder (openchamber/chats or
+  // OPENCHAMBER_CHATS_DIR) that equals, contains, or lies inside a protected path must NEVER
+  // enter policy.allowedDirs or reopen protected data in SBPL or assertWritable; valid chats/
+  // entries are locked against symlink-swap rename/unlink while descendants remain writable.
+  test.skipIf(process.platform === "win32")(
+    "refuses symlinked or overlapping allowlist chats/ dirs and locks valid chats/ against symlink swaps",
+    async () => {
+      const base = process.env.DB_PREVENTION_EVIDENCE_ROOT || os.tmpdir()
+      const root = await fs.realpath(await fs.mkdtemp(path.join(base, "allowlist-symlink-")))
+      const home = path.join(root, "home")
+      const data = path.join(home, ".local", "share", "opencode")
+      const backup = path.join(data, "backup")
+      const state = path.join(home, ".local", "state", "opencode")
+      const config = path.join(home, ".config", "opencode")
+      const cache = path.join(home, ".cache", "opencode")
+      for (const dir of [backup, state, config, cache]) await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(backup, "snap.db"), "SENTINEL-backup\n")
+      await fs.writeFile(path.join(data, "opencode.db"), "SENTINEL-db\n")
+
+      // 1. Symlinked chats -> backup, chats -> dataRoot, chats -> home, chats -> openchamber itself
+      const targets = [
+        { name: "backup", target: backup, probe: path.join("snap.db") },
+        { name: "dataRoot", target: data, probe: path.join("opencode.db") },
+        { name: "home", target: home, probe: path.join(".local", "share", "opencode", "opencode.db") },
+      ]
+      for (const item of targets) {
+        const chamber = path.join(root, `chamber-${item.name}`)
+        await fs.mkdir(chamber, { recursive: true })
+        const chatsLink = path.join(chamber, "chats")
+        await fs.symlink(item.target, chatsLink)
+        const policy = ProtectedPaths.buildPolicy({
+          home,
+          data,
+          state,
+          config,
+          cache,
+          env: { OPENCHAMBER_DATA_DIR: chamber },
+        })
+        expect(policy.allowedDirs).not.toContain(chatsLink)
+        expect(policy.allowedDirs).not.toContain(item.target)
+        const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+        expect(sbpl).not.toContain(`(allow file-write* (subpath ${JSON.stringify(item.target)}))`)
+        expect(sbpl).not.toContain(`(allow file-write* (subpath ${JSON.stringify(chatsLink)}))`)
+        expect(() => ProtectedPaths.assertWritable(path.join(chatsLink, item.probe), policy)).toThrow(
+          ProtectedPaths.ProtectedPathError,
+        )
+      }
+
+      // 2. Direct OPENCHAMBER_CHATS_DIR pointing at backup, dataRoot, openchamber, or home
+      const validChamber = path.join(root, "chamber-valid")
+      const validChats = path.join(validChamber, "chats")
+      await fs.mkdir(validChats, { recursive: true })
+      for (const badChatsEnv of [backup, data, validChamber, home, state, config]) {
+        const policy = ProtectedPaths.buildPolicy({
+          home,
+          data,
+          state,
+          config,
+          cache,
+          env: { OPENCHAMBER_DATA_DIR: validChamber, OPENCHAMBER_CHATS_DIR: badChatsEnv },
+        })
+        expect(policy.allowedDirs, `bad OPENCHAMBER_CHATS_DIR=${badChatsEnv} must be refused`).not.toContain(badChatsEnv)
+      }
+
+      // 3. Valid non-symlink chats/: descendant allowed, chats/ entry itself locked, protective denies emitted AFTER allows.
+      const validPolicy = ProtectedPaths.buildPolicy({
+        home,
+        data,
+        state,
+        config,
+        cache,
+        env: { OPENCHAMBER_DATA_DIR: validChamber },
+      })
+      expect(validPolicy.allowedDirs).toContain(validChats)
+      expect(() => ProtectedPaths.assertWritable(path.join(validChats, "session.md"), validPolicy)).not.toThrow()
+      expect(() => ProtectedPaths.assertWritable(validChats, validPolicy)).toThrow(ProtectedPaths.ProtectedPathError)
+      const validSbpl = ProtectedPaths.buildMacosSandboxProfile(validPolicy)
+      const allowIdx = validSbpl.indexOf(`(allow file-write* (subpath ${JSON.stringify(validChats)}))`)
+      const backupDenyIdx = validSbpl.lastIndexOf(`(deny file-write* (subpath ${JSON.stringify(backup)}))`)
+      const dataRegexIdx = validSbpl.lastIndexOf("[oO][pP][eE][nN][cC][oO][dD][eE]")
+      expect(allowIdx).toBeGreaterThan(-1)
+      expect(backupDenyIdx).toBeGreaterThan(allowIdx)
+      expect(dataRegexIdx).toBeGreaterThan(allowIdx)
+      expect(validSbpl).toContain(`(deny file-write-unlink (literal ${JSON.stringify(validChats)}))`)
+      expect(validSbpl).toContain(`(deny file-write-create (literal ${JSON.stringify(validChats)}))`)
+    },
+  )
 })
