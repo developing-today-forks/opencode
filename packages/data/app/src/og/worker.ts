@@ -9,7 +9,8 @@ import harfbuzz from "./harfbuzz.wasm"
 import resvg from "./resvg.wasm"
 import layout from "./satori-layout.wasm"
 import sprite from "../../../../ui/src/components/provider-icons/sprite.svg"
-import { ogFontFamilies, type OgCard } from "./card"
+import { ogFontFamilies } from "./card"
+import { readOgCard } from "./request"
 import { renderOgPng } from "./render-png"
 
 // Satori shapes text with HarfBuzz, whose Wasm it inlines as bytes and compiles at runtime, which Workers forbid. The
@@ -33,7 +34,8 @@ const fonts = [
 
 export default {
   async fetch(request: Request) {
-    const card = (await request.json()) as OgCard
+    const card = await readOgCard(request)
+    if (card instanceof Response) return card
     const png = await renderOgPng(card, { layout, resvg, fonts, sprite })
     return new Response(png, { headers: { "Content-Type": "image/png" } })
   },
