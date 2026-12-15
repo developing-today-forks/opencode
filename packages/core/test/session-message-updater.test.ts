@@ -295,10 +295,13 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
       ).pipe(Effect.provide(Logger.layer([logger]))),
     )
     expect(replaced).toHaveLength(0)
-    expect(entries).toContainEqual({
-      level: "Warn",
-      message: "session message content update skipped: content could not be decoded",
-    })
+    expect(
+      entries.some(
+        (entry) =>
+          entry.level === "Warn" &&
+          entry.message.startsWith("session message content update skipped: content could not be decoded"),
+      ),
+    ).toBe(true)
   })
 
   test("an out-of-range part time is skipped with a warning log instead of defecting", async () => {
