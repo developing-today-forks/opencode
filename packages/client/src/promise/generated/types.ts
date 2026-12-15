@@ -3976,6 +3976,7 @@ export type ConfigEntry =
           mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
+          repo_search?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
           video_generate?:
