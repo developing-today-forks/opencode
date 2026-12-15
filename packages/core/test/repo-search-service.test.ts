@@ -3,8 +3,9 @@ import { describe, expect } from "bun:test"
 import { existsSync, readdirSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { Embeddings } from "@opencode/core/embeddings"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { RepoSearch } from "@opencode/core/repo-search"
 import { RepoSearchEmbedding } from "@opencode/core/repo-search-embedding"
@@ -20,6 +21,8 @@ import { it } from "./lib/effect"
 
 const describeLocal = Bun.which("rg") || existsSync(path.join(Global.Path.bin, "rg")) ? describe : describe.skip
 const posixUser = process.platform !== "win32" && process.getuid?.() !== 0
+// Directory-permission faults need POSIX modes and a non-root user; elsewhere the case is reported as skipped.
+const itPosix = posixUser ? it.effect : it.effect.skip
 
 const SESSION = "ses_repo_search_service"
 
@@ -232,11 +235,17 @@ const take = <A>(queue: Queue.Queue<A, never>, count: number) =>
  * admission), then confirms durable SQLite commit via the real index store's status. Only the polling sleep uses
  * the live clock so `RepoSearchIndex`'s `RcRef` idle timer stays on `TestClock`.
  */
-const settled = (index: RepoSearchIndex.Interface, root: string, fake: Fakes, expected = 3, admissions = 1) =>
+const settled = (
+  index: RepoSearchIndex.Interface,
+  root: string,
+  fake: Fakes,
+  expected = 3,
+  admissions = 1,
+  space: RepoSearchStore.Space = { space: fake.state.space, dimensions: 3 },
+) =>
   Effect.gen(function* () {
     if (admissions > 0) yield* take(fake.memoryCalls, admissions)
     const ref: RepoSearchStore.RootRef = { environment: "local", path: root }
-    const space: RepoSearchStore.Space = { space: fake.state.space, dimensions: 3 }
     const deadline = Date.now() + 10_000
     for (;;) {
       const status = yield* Effect.scoped(Effect.flatMap(index.store, (store) => store.status(ref, space))).pipe(
@@ -1627,6 +1636,148 @@ describeLocal("RepoSearch service", () => {
         [touchObserver],
       )
     }),
+  )
+
+  // B2 through the real worker: the real RepoSearchEmbedding adapter over a tiny private snapshot, behind a controlled
+  // broker that returns 768-dimensional one-hot vectors. No native model or worker. The snapshot's GRAPH DIRECTORY
+  // becomes unsearchable during inference, so the adapter's post-inference generation check fails with EACCES.
+  itPosix(
+    "keeps the real worker alive through an unreadable snapshot during background and query inference, then resumes hybrid",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        const snapshot = yield* temp("repo-search-model-")
+        yield* write(project, FILES)
+        yield* write(snapshot, {
+          "tokenizer.json": '{"model":"unigram-v1"}',
+          "tokenizer_config.json": '{"model_max_length":8192}',
+          "onnx/model_int8.onnx": "graph-bytes-v1",
+        })
+        const graphDirectory = path.join(snapshot, "onnx")
+        // Registered after the temp directories, so it runs first and they can be removed however the test ends.
+        yield* Effect.acquireRelease(Effect.void, () => Effect.promise(() => fs.chmod(graphDirectory, 0o755)))
+        const fake = yield* fakes(global)
+
+        // Literal one-hot vectors by known words; the real store ranks them. Queries arrive with "query: ".
+        const slots: ReadonlyArray<readonly [string, number]> = [
+          ["verifyCredentials", 0],
+          ["Invoices", 1],
+          ["JobQueue", 2],
+          ["Refunds", 3],
+          ["payment", 1],
+        ]
+        const oneHot = (text: string) => {
+          const slot = slots.find(([word]) => text.includes(word))?.[1] ?? 767
+          return Array.from({ length: 768 }, (_, at) => (at === slot ? 1 : 0))
+        }
+        const fault = { document: false, query: false }
+        const faulted = yield* Deferred.make<void>()
+        const broker = Embeddings.Service.of({
+          embed: (input) =>
+            Effect.promise(async () => {
+              const query = input.priority === "interactive"
+              if (query ? fault.query : fault.document) {
+                if (query) fault.query = false
+                else fault.document = false
+                await fs.chmod(graphDirectory, 0o000)
+                Deferred.doneUnsafe(faulted, Effect.void)
+              }
+              return { vectors: input.inputs.map(oneHot), promptTokens: 0 }
+            }),
+        })
+        const arctic = Embeddings.DEFAULT_EMBEDDING_MODEL!
+        const model = { ...arctic, backend: { ...arctic.backend, snapshotEnv: undefined, snapshotDir: snapshot } }
+        const adapterContext = yield* Layer.build(
+          RepoSearchEmbedding.layer(model).pipe(Layer.provide(Layer.succeed(Embeddings.Service, broker))),
+        )
+        const adapter = Context.get(adapterContext, RepoSearchEmbedding.Service)
+        const graphAccess = Effect.promise(() =>
+          fs.realpath(path.join(graphDirectory, "model_int8.onnx")).then(
+            () => "resolved",
+            (error: NodeJS.ErrnoException) => error.code ?? "unknown",
+          ),
+        )
+
+        yield* withService(
+          fake,
+          (service, index) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+
+              // 1. The first background batch loses access to the graph while the broker runs.
+              fault.document = true
+              const first = yield* search(held.claim, project, "invoices")
+              expect(first.hits[0]?.path).toBe("docs/billing.md")
+              const fired = yield* TestClock.withLive(Deferred.await(faulted).pipe(Effect.timeoutOption("20 seconds")))
+              expect(Option.isSome(fired)).toBe(true)
+              // The one admission that preceded the faulted batch.
+              yield* take(fake.memoryCalls, 1)
+              // Precondition, so the fault cannot be vacuous: the graph no longer resolves.
+              expect(yield* graphAccess).toBe("EACCES")
+
+              // Worker survival: a new file is reconciled and answered through the same claim while still unreadable.
+              yield* write(project, { "docs/refunds.md": "# Refunds\n\nRefunds are issued within five days.\n" })
+              const pending = yield* search(held.claim, project, "refunds").pipe(Effect.forkChild)
+              // A live worker answers within real milliseconds. A dead one leaves the search waiting on its five-second
+              // bound, which only TestClock time can end, so this never sleeps through that bound in real time.
+              const prompt = yield* TestClock.withLive(Fiber.await(pending).pipe(Effect.timeoutOption("20 seconds")))
+              if (Option.isNone(prompt)) yield* TestClock.adjust(RepoSearch.RECONCILE_WAIT)
+              const survived = yield* Fiber.join(pending)
+              expect({
+                state: survived.coverage.state,
+                first: survived.hits[0]?.path,
+                method: survived.method,
+                files: survived.coverage.status.files,
+              }).toEqual({ state: "current", first: "docs/refunds.md", method: "lexical", files: 4 })
+              expect(survived.reason).toStartWith("local embedding model snapshot unreadable")
+
+              // 2. Access restored; the requesting Session starts again and the same worker embeds all four chunks.
+              yield* Effect.promise(() => fs.chmod(graphDirectory, 0o755))
+              const restored = yield* adapter.resolve
+              if (!("embedder" in restored)) return yield* Effect.die(new Error(restored.unavailable))
+              yield* Queue.offer(fake.started, SESSION)
+              yield* settled(index, project, fake, 4, 1, { space: restored.embedder.space, dimensions: 768 })
+              expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
+              // Independent oracle: four durable 768-dimension float32 vectors (3,072 bytes each) in the real file.
+              expect(
+                inspect(global, (db) =>
+                  db
+                    .query("SELECT count(*) AS n, min(length(value)) AS lo, max(length(value)) AS hi FROM vector")
+                    .get(),
+                ),
+              ).toEqual({ n: 4, lo: 3072, hi: 3072 })
+              const hybrid = yield* search(held.claim, project, "payment statements")
+              expect({ method: hybrid.method, first: hybrid.hits[0]?.path }).toEqual({
+                method: "hybrid",
+                first: "docs/billing.md",
+              })
+
+              // 3. A query loses access during its own inference: typed lexical fallback, never a defect.
+              fault.query = true
+              const fallback = yield* search(held.claim, project, "payment invoices")
+              expect(fault.query).toBe(false)
+              expect({ method: fallback.method, first: fallback.hits[0]?.path }).toEqual({
+                method: "lexical",
+                first: "docs/billing.md",
+              })
+              expect(fallback.hits[0]?.text).toContain("Monthly invoices")
+              expect(fallback.reason).toStartWith(`query embedding failed: ${RepoSearchEmbedding.SNAPSHOT_CHANGED}`)
+
+              yield* Effect.promise(() => fs.chmod(graphDirectory, 0o755))
+              const again = yield* search(held.claim, project, "payment statements")
+              expect({ method: again.method, first: again.hits[0]?.path }).toEqual({
+                method: "hybrid",
+                first: "docs/billing.md",
+              })
+              yield* Scope.close(held.scope, Exit.void)
+            }),
+          undefined,
+          [RepoSearchEmbedding.node.replace(Layer.succeed(RepoSearchEmbedding.Service, adapter))],
+        )
+      }),
+    // Controlled inference exercises filesystem and SQLite across five searches; failure probes have real watchdogs.
+    60_000,
   )
 })
 
