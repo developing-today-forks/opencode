@@ -319,12 +319,17 @@ function failed(
     ...(event.type === "fetch.timed-out" ? [{ type: "fetch.cancel" as const, server: state.server }] : []),
   ]
 
-  // A failed refresh keeps the list it shows.
-  if (state.status === "refreshing")
+  // A failed refresh keeps the list it shows. A refresh queued while it ran is not dropped with
+  // the failure: it runs once more now that the failed attempt has settled, exactly as the
+  // success path does, so a stale list is not left waiting for a later event.
+  if (state.status === "refreshing") {
+    if (state.queued) return refetch(state, state.reveal, settle)
+
     return {
       state: { status: "ready", issued: state.issued, server: state.server, reveal: state.reveal },
       effects: settle,
     }
+  }
 
   const failure: HomeSessionsFailure =
     event.type === "fetch.failed" ? { type: "rejected", message: event.message } : { type: "timeout" }
