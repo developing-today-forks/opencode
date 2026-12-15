@@ -202,7 +202,11 @@ const layer = Layer.effect(
         rawEnv.LANG = "C.UTF-8"
       }
       const env = ChildSandbox.stripEnv(rawEnv, global)
-      const wrapped = yield* ChildSandbox.wrapForOrigin(options?.origin, command, args, global, rawEnv).pipe(
+      // Native #pty (node-pty) does not go through Node's child_process, so do not assume
+      // libuv's POSIX_SPAWN_CLOEXEC_DEFAULT when FFI FD_CLOEXEC marking is unavailable.
+      const wrapped = yield* ChildSandbox.wrapForOrigin(options?.origin, command, args, global, rawEnv, {
+        spawnerClosesNonStdioFds: false,
+      }).pipe(
         Effect.mapError((error) => new UnavailableError({ message: error.message })),
       )
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })

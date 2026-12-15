@@ -1045,13 +1045,23 @@ export function wrapChildCommand(
     readonly platform?: NodeJS.Platform
     readonly sandboxExecutable?: string
     readonly cloexecCandidates?: ReadonlyArray<string>
+    /**
+     * Whether the spawner itself is proven to close inherited non-stdio FDs on exec
+     * (e.g. Node/Electron libuv `child_process` on macOS via `POSIX_SPAWN_CLOEXEC_DEFAULT`).
+     * Defaults to `true` only on macOS under Node (`!("Bun" in globalThis)` with
+     * `process.versions.node`); callers using non-`child_process` spawners (e.g. native PTY)
+     * pass `false` so missing FFI fails closed.
+     */
+    readonly spawnerClosesNonStdioFds?: boolean
   },
 ): { readonly command: string; readonly args: string[] } {
   const platform = options?.platform ?? process.platform
-  // On macOS tool-child wraps, FD_CLOEXEC hygiene MUST fail closed so a missing FFI library
-  // or unreadable /dev/fd never silently drops inherited-descriptor protection.
+  const runningOnNode = !("Bun" in globalThis) && typeof process.versions?.node === "string"
+  const spawnerCloses = options?.spawnerClosesNonStdioFds ?? (runningOnNode && platform === "darwin")
+  // On macOS tool-child wraps, fail closed unless FFI FD_CLOEXEC marking succeeds OR the
+  // launch goes through a proven-closing spawner (Node's child_process).
   markNonStdioCloexec({
-    strict: platform === "darwin",
+    strict: platform === "darwin" && !spawnerCloses,
     candidates: options?.cloexecCandidates,
   })
   if (platform !== "darwin") {

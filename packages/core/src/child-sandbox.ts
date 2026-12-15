@@ -8,6 +8,7 @@ export type WrapFn = (
   program: string,
   args: ReadonlyArray<string>,
   policy: ProtectedPaths.Policy,
+  options?: { readonly spawnerClosesNonStdioFds?: boolean },
 ) => { readonly command: string; readonly args: string[] }
 
 export type LaunchOrigin = ProtectedPaths.LaunchOrigin
@@ -31,18 +32,21 @@ export type LaunchOrigin = ProtectedPaths.LaunchOrigin
  *   hygiene, and all in-process write guards still apply to user-origin launches.
  *
  * Known residual (developing-today-forks/opencode#3227):
- * User-origin terminals and shells are identified by which HTTP route created them. Because the
- * macOS Seatbelt profile blocks protected file writes rather than local network calls, a sandboxed
- * agent that deliberately calls one of the user-origin routes above over the local server API with
- * valid credentials can obtain an unsandboxed shell. Env stripping (no `OPENCODE_DB` or data-dir
- * variables) and the in-process write guards still apply. Tracked for follow-up in #3227.
+ * User terminals are decided by the route that created them. The sandbox blocks writes, not
+ * network, so an agent can get an unsandboxed shell by (1) calling a user-terminal route over
+ * the local API (Code Mode is already authenticated in-process, and agent children inherit
+ * `OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD`), or (2) in OpenCode, using the `pty` tool
+ * to type into a terminal the user already opened in the same session. Env stripping still
+ * removes `OPENCODE_DB` and data-dir variables, but the in-process write guards cover only
+ * OpenCode's built-in tools: an unsandboxed shell can write the live database directly.
+ * Follow-up: developing-today-forks/opencode#3227.
  *
  * Production default is unconditionally fail-closed with no environment-variable skip flag.
  * Tests running under a proven outer sandbox may explicitly provide `outerSandboxTestAdapter`
  * via Effect service injection.
  */
 export class Wrapper extends Context.Reference<WrapFn>("@opencode/ChildSandbox/Wrapper", {
-  defaultValue: () => (program, args, policy) => ProtectedPaths.wrapChildCommand(program, args, policy),
+  defaultValue: () => (program, args, policy, options) => ProtectedPaths.wrapChildCommand(program, args, policy, options),
 }) {}
 
 export function policyFor(
@@ -71,11 +75,12 @@ export const wrap = Effect.fnUntraced(function* (
   args: ReadonlyArray<string>,
   global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: { readonly spawnerClosesNonStdioFds?: boolean },
 ) {
   const wrapper = yield* Wrapper
   const policy = policyFor(global, env)
   return yield* Effect.try({
-    try: () => wrapper(program, args, policy),
+    try: () => wrapper(program, args, policy, options),
     catch: (cause) =>
       cause instanceof ProtectedPaths.ChildSandboxError
         ? cause
@@ -98,12 +103,13 @@ export const wrapForOrigin = Effect.fnUntraced(function* (
   args: ReadonlyArray<string>,
   global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: { readonly spawnerClosesNonStdioFds?: boolean },
 ) {
   if (!ProtectedPaths.shouldSandboxOrigin(origin)) {
     ProtectedPaths.markNonStdioCloexec()
     return { command: program, args: [...args] }
   }
-  return yield* wrap(program, args, global, env)
+  return yield* wrap(program, args, global, env, options)
 })
 
 /**
@@ -115,8 +121,8 @@ export const wrapForOrigin = Effect.fnUntraced(function* (
 export function outerSandboxTestAdapter(
   onWrapped?: (spec: { readonly command: string; readonly args: string[]; readonly policy: ProtectedPaths.Policy }) => void,
 ): WrapFn {
-  return (program, args, policy) => {
-    const wrapped = ProtectedPaths.wrapChildCommand(program, args, policy)
+  return (program, args, policy, options) => {
+    const wrapped = ProtectedPaths.wrapChildCommand(program, args, policy, options)
     onWrapped?.({ command: wrapped.command, args: wrapped.args, policy })
     return { command: program, args: [...args] }
   }

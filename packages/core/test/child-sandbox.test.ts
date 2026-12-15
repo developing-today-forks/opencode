@@ -372,14 +372,81 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
       ).toThrow(ProtectedPaths.ChildSandboxError)
 
       // F1 regression: macOS tool-child wrap (wrapChildCommand) MUST fail closed when FFI/libc
-      // is unavailable rather than silently dropping inherited-descriptor hygiene.
+      // is unavailable and the spawner is not proven to close inherited non-stdio FDs.
       const policy = ProtectedPaths.buildPolicy()
       expect(() =>
         ProtectedPaths.wrapChildCommand("/bin/echo", ["hi"], policy, {
           platform: "darwin",
+          sandboxExecutable: process.execPath,
           cloexecCandidates: ["libc.nonexistent-musl-sim.so.99"],
+          spawnerClosesNonStdioFds: false,
         }),
-      ).toThrow(ProtectedPaths.ChildSandboxError)
+      ).toThrow(/FD_CLOEXEC|ioctl/)
+
+      // O1 regression (real Node runtime, no bun:ffi): under Node's child_process on macOS,
+      // wrapChildCommand succeeds (libuv closes inherited non-stdio FDs), a spawned child
+      // cannot write to an inherited writable FD (sentinel unchanged), while a fake/unproven
+      // spawner (spawnerClosesNonStdioFds: false) still fails closed.
+      const nodeBin = Bun.which("node")
+      if (process.platform === "darwin" && nodeBin) {
+        const mirror = await makeMirror()
+        const sentinel = mirror.protectedFiles.auth
+        const before = statSync(sentinel)
+        const protectedPathsSource = path.resolve(import.meta.dir, "..", "..", "util", "src", "protected-paths.ts")
+        const nodeBundleDir = path.join(mirror.root, "node-bundle")
+        const built = await Bun.build({
+          entrypoints: [protectedPathsSource],
+          outdir: nodeBundleDir,
+          target: "node",
+          format: "esm",
+        })
+        expect(built.success).toBe(true)
+        const protectedPathsBundle = path.join(nodeBundleDir, "protected-paths.js")
+        const nodeScript = `
+          const assert = require("node:assert/strict");
+          const { spawnSync } = require("node:child_process");
+          const { pathToFileURL } = require("node:url");
+          (async () => {
+            assert.equal("Bun" in globalThis, false, "Must run under real Node without Bun");
+            const { ProtectedPaths } = await import(pathToFileURL(${JSON.stringify(protectedPathsBundle)}).href);
+            const policy = ProtectedPaths.buildPolicy({
+              home: ${JSON.stringify(mirror.home)},
+              data: ${JSON.stringify(mirror.data)},
+              state: ${JSON.stringify(mirror.state)},
+              config: ${JSON.stringify(mirror.config)},
+              cache: ${JSON.stringify(mirror.cache)},
+            });
+            // 1. Default Node child_process wrap succeeds even though bun:ffi is unavailable.
+            const wrapped = ProtectedPaths.wrapChildCommand("/bin/sh", ["-c", "printf CLOBBER >&42 2>&1"], policy);
+            assert.equal(wrapped.command, ProtectedPaths.MACOS_SANDBOX_EXEC);
+            assert.equal(wrapped.args[0], "-p");
+            // 2. Spawning through Node child_process closes inherited non-stdio FD 42.
+            const child = spawnSync("/bin/sh", ["-c", "printf CLOBBER >&42 2>&1"], { encoding: "utf8" });
+            assert.notEqual(child.status, 0);
+            assert.match((child.stdout || "") + (child.stderr || ""), /Bad file descriptor|EBADF/i);
+            // 3. A fake/unproven spawner (spawnerClosesNonStdioFds: false) still fails closed.
+            assert.throws(
+              () => ProtectedPaths.wrapChildCommand("/bin/echo", ["hi"], policy, { spawnerClosesNonStdioFds: false }),
+              /FD_CLOEXEC|ioctl/,
+            );
+            console.log("NODE_O1_OK");
+          })().catch((err) => { console.error(err); process.exit(1); });
+        `
+        // Pass an open non-cloexec writable FD 42 pointing to the temp sentinel into the Node process.
+        const proc = Bun.spawn(
+          ["/bin/sh", "-c", `"$1" -e "$2" 42>>"$3"`, "_", nodeBin, nodeScript, sentinel],
+          { stdout: "pipe", stderr: "pipe" },
+        )
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ])
+        expect(exitCode, `Node O1 probe failed: ${stderr}`).toBe(0)
+        expect(stdout.trim()).toBe("NODE_O1_OK")
+        expect(statSync(sentinel).ino).toBe(before.ino)
+        expect(await fs.readFile(sentinel, "utf8")).toBe("SANDBOX-SENTINEL-auth\n")
+      }
 
       // Non-tool CrossSpawnSpawner child continues to spawn cleanly.
       const output = await Effect.runPromise(
