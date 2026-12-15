@@ -7,6 +7,7 @@ import { execFile, spawn } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 
 import { McpxSubagent } from "./mcpx-subagent.js"
 export * as McpxSubagent from "./mcpx-subagent.js"
@@ -114,11 +115,16 @@ export const parseMcpxDaemonAutostart = (output: string): boolean | undefined =>
  */
 export const mcpxDaemonAutostart = async (timeoutMs = 5000): Promise<boolean> => {
   try {
+    const wrapped = ProtectedPaths.wrapChildCommand(
+      mcpxBinary(),
+      ["settings", "get", "daemon.autostart"],
+      ProtectedPaths.buildPolicy(),
+    )
     const output = await new Promise<string>((resolve, reject) => {
       execFile(
-        mcpxBinary(),
-        ["settings", "get", "daemon.autostart"],
-        { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+        wrapped.command,
+        wrapped.args,
+        { timeout: timeoutMs, maxBuffer: 1024 * 1024, env: ProtectedPaths.stripChildEnv(process.env) },
         (err, stdout, stderr) => {
           if (err) reject(err)
           else resolve(stdout || stderr)
@@ -194,10 +200,13 @@ const mcpxDurationNs = (value: string): bigint | undefined => {
 
 export const runCli = (args: string[], env?: Record<string, string | undefined>): Promise<string> =>
   new Promise((resolve, reject) => {
+    const rawEnv = env ? { ...process.env, ...env } : process.env
+    const policy = ProtectedPaths.buildPolicy({ env: rawEnv })
+    const wrapped = ProtectedPaths.wrapChildCommand(mcpxBinary(), args, policy)
     execFile(
-      mcpxBinary(),
-      args,
-      { maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
+      wrapped.command,
+      wrapped.args,
+      { maxBuffer: 16 * 1024 * 1024, env: ProtectedPaths.stripChildEnv(rawEnv, policy) },
       (err, stdout, stderr) => {
         if (err) {
           reject(new Error(stderr || stdout || err.message))
@@ -368,10 +377,11 @@ export const ensureDaemon = async (): Promise<void> => {
   // and an owner tag (`MCPX_OWNER=opencode:<pid>`) so `script/mcpx-cleanup.ts`
   // can find daemons opencode started (#14).
   try {
-    const child = spawn(mcpxBinary(), daemonSpawnArgs(), {
+    const wrapped = ProtectedPaths.wrapChildCommand(mcpxBinary(), daemonSpawnArgs(), ProtectedPaths.buildPolicy())
+    const child = spawn(wrapped.command, wrapped.args, {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, MCPX_OWNER: `opencode:${process.pid}` },
+      env: ProtectedPaths.stripChildEnv({ ...process.env, MCPX_OWNER: `opencode:${process.pid}` }),
     })
     // A missing binary (ENOENT) is reported as an async 'error' event, not a thrown exception.
     // Without a listener it crashes OpenCode for everyone who has not installed mcpx.

@@ -3,7 +3,12 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
 import { Location } from "@opencode/core/location"
 import { RelativePath } from "@opencode/core/schema"
-import { FileNotFoundError, FileTooLargeError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import {
+  FileNotFoundError,
+  FileTooLargeError,
+  InvalidRequestError,
+  ServiceUnavailableError,
+} from "@opencode/protocol/errors"
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -62,6 +67,8 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
             return yield* fs.write({ path: ctx.query.path, data: ctx.payload }).pipe(
               Effect.mapError((error) => {
                 if (error._tag === "FileSystem.UnavailableError") return serviceUnavailable(error)
+                if (error._tag === "FileSystem.ProtectedPathError")
+                  return new InvalidRequestError({ message: error.message })
                 if (error._tag === "FileSystem.WriteTooLargeError")
                   return new FileTooLargeError({
                     path: error.path,

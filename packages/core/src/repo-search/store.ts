@@ -1,10 +1,11 @@
 export * as RepoSearchStore from "./store.js"
 
 import { createHash } from "node:crypto"
-import { closeSync, openSync } from "node:fs"
+import { closeSync, lstatSync, openSync, readdirSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { sqliteLayer } from "#sqlite"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Array, Clock, Context, Effect, Layer, Schema, Semaphore, Stream } from "effect"
 import { SqlClient } from "effect/sql/SqlClient"
 import type { SqlError } from "effect/sql/SqlError"
@@ -831,16 +832,37 @@ const pickChunk = (
   return semantic > lexical ? row.semantic_chunk : row.lexical_chunk
 }
 
-// A missing index file is created owner-only before SQLite opens it; an existing file is not touched here.
+// A missing index file is created exclusively owner-only before SQLite opens it,
+// refusing creation if orphan DB group siblings (-wal/-shm/-journal/temp) already exist;
+// an existing file is validated as non-symlink and singly-linked without touching it.
 async function createIfMissing(filename: string) {
-  await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 })
-  const existing = await fs.stat(filename).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined
-    throw error
-  })
-  if (existing) return existing.size
-  closeSync(openSync(filename, "a", 0o600))
-  return 0
+  const dir = path.dirname(filename)
+  const base = path.basename(filename)
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+  let mainExists = true
+  try {
+    lstatSync(filename)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") mainExists = false
+    else throw error
+  }
+  if (!mainExists) {
+    for (const entry of readdirSync(dir)) {
+      if (entry !== base && (entry.startsWith(`${base}-`) || entry.startsWith(`${base}.`))) {
+        throw new Error(
+          `Refusing to create fresh repository index ${filename}: found pre-existing orphan sibling ${path.join(dir, entry)}`,
+        )
+      }
+    }
+  }
+  try {
+    closeSync(openSync(filename, "wx", 0o600))
+    return 0
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error
+  }
+  ProtectedPaths.assertNotAliased(filename, "repository search index")
+  return (await fs.stat(filename)).size
 }
 
 // The index holds source text: owner-only database and sidecars, once the file is known to be this index.

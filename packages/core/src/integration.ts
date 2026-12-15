@@ -19,6 +19,8 @@ import {
   Types,
 } from "effect"
 import { Integration } from "@opencode/schema/integration"
+import { Global } from "@opencode/util/global"
+import { ChildSandbox } from "./child-sandbox.js"
 import { Credential } from "./credential.js"
 import { State } from "./state.js"
 import { Bus } from "./bus.js"
@@ -700,9 +702,16 @@ const layer = Layer.effect(
       wakeCommand()
 
       yield* Effect.gen(function* () {
+        const launched = yield* ChildSandbox.wrap(
+          method.command[0],
+          method.command.slice(1),
+          Global.Path,
+          process.env,
+        )
         const handle = yield* processes.spawn(
-          ChildProcess.make(method.command[0], method.command.slice(1), {
-            extendEnv: true,
+          ChildProcess.make(launched.command, launched.args, {
+            env: ChildSandbox.stripEnv(process.env, Global.Path),
+            extendEnv: false,
             stdin: "ignore",
           }),
         )

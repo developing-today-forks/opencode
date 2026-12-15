@@ -489,7 +489,7 @@ smoke(
 )
 
 smoke(
-  "isolates servers sharing a database and preserves terminals only through explicit restart handoff",
+  "refuses duplicate database ownership and preserves terminals through explicit restart handoff",
   () =>
     Effect.gen(function* () {
       const fixture = yield* testDirectory()
@@ -527,10 +527,12 @@ smoke(
         ptyID: first.id,
       })
 
-      const independent = yield* ServerProcess.start<never, never>(options)
-      const otherBase = HttpServer.formatAddress(independent.address)
-      expect((yield* request(otherBase, "GET", `/api/experimental/session/${sessionID}/terminal`)).data).toEqual([])
-      expect((yield* request(otherBase, "GET", `/api/experimental/session/${sessionID}/terminal/read`)).data).toBeNull()
+      const independent = yield* Effect.scoped(ServerProcess.start<never, never>(options)).pipe(Effect.exit)
+      expect(Exit.isFailure(independent)).toBe(true)
+      // Refusing the competing runtime must not disturb the owner's terminals.
+      expect((yield* request(base, "GET", `/api/experimental/session/${sessionID}/terminal`)).data).toMatchObject([
+        { id: first.id },
+      ])
 
       const handoff = Schema.decodeUnknownSync(PersistentPty.Handoff)(
         (yield* request(base, "POST", "/api/experimental/persistent-pty/handoff")).handoff,
@@ -543,9 +545,10 @@ smoke(
       expect(process.kill(first.pid, 0)).toBeTrue()
 
       const replacementScope = yield* Scope.fork(scope)
-      const replacement = yield* ServerProcess.start<never, never>({ ...options, pty: { ...options.pty, handoff } }).pipe(
-        Effect.provideService(Scope.Scope, replacementScope),
-      )
+      const replacement = yield* ServerProcess.start<never, never>({
+        ...options,
+        pty: { ...options.pty, handoff },
+      }).pipe(Effect.provideService(Scope.Scope, replacementScope))
       const replacementBase = HttpServer.formatAddress(replacement.address)
       expect(
         (yield* request(replacementBase, "GET", `/api/experimental/session/${sessionID}/terminal`)).data,

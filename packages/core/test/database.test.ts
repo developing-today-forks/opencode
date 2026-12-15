@@ -44,9 +44,13 @@ describe.skipIf(process.platform === "win32")("Database file permissions", () =>
   test("tightens an existing database and sidecars", async () => {
     await using tmp = await tmpdir()
     const filename = path.join(tmp.path, "opencode.db")
+    // Create a legitimate OpenCode DB first, then loosen permissions on main + sidecars.
+    await openModes(filename)
     await Promise.all(
       ["", "-wal", "-shm"].map(async (suffix) => {
-        await writeFile(filename + suffix, "")
+        if (suffix !== "" && !(await Bun.file(filename + suffix).exists())) {
+          await writeFile(filename + suffix, "")
+        }
         await chmod(filename + suffix, 0o644)
       }),
     )

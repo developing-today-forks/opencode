@@ -550,6 +550,7 @@ export const Plugin = {
                 environment: target.environment,
                 timeout,
                 shell: yield* compatibleShell,
+                origin: "agent",
                 // A background command's own timeout is published so watchers can tell a bounded job from
                 // one with none (OpenChamber's goal loop asks about the latter). A foreground command loses
                 // its timeout when it moves to the background, so only background starts carry it.

@@ -15,7 +15,9 @@ import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
+import { ChildSandbox } from "../../child-sandbox.js"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { ConfigMarkdown } from "../markdown.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
@@ -200,20 +202,23 @@ function evaluateTemplate(
       matches,
       (match) => {
         const source = match[1] ?? ""
-        return services.processes
-          .run(
-            ChildProcess.make(shell, ShellSelect.args(shell, source), {
+        return Effect.gen(function* () {
+          const launched = yield* ChildSandbox.wrap(shell, ShellSelect.args(shell, source), Global.Path, process.env)
+          return yield* services.processes.run(
+            ChildProcess.make(launched.command, launched.args, {
               cwd: services.location.directory,
+              env: ChildSandbox.stripEnv(process.env, Global.Path),
+              extendEnv: false,
               stdin: "ignore",
             }),
             { combineOutput: true },
           )
-          .pipe(
-            Effect.map((result) => (result.output ?? Buffer.concat([result.stdout, result.stderr])).toString("utf8")),
-            Effect.mapError(
-              (error) => new Error(`Shell interpolation failed for ${JSON.stringify(source)}: ${error.message}`),
-            ),
-          )
+        }).pipe(
+          Effect.map((result) => (result.output ?? Buffer.concat([result.stdout, result.stderr])).toString("utf8")),
+          Effect.mapError(
+            (error) => new Error(`Shell interpolation failed for ${JSON.stringify(source)}: ${error.message}`),
+          ),
+        )
       },
       { concurrency: 2 },
     )

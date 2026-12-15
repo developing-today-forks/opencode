@@ -5,8 +5,11 @@ import { Cause, Duration, Effect, Fiber, Option, Queue, Result, Scope, Stream } 
 import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
 import { Environment } from "../environment/index.js"
+import { ChildSandbox } from "../child-sandbox.js"
 import { Text } from "../util/text.js"
 import { FileAccess } from "../file-access.js"
+import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 
 /** Mirrors StdioClientTransport: wait this long for a graceful exit after stdin closes. */
 const CLOSE_GRACE = Duration.seconds(2)
@@ -103,11 +106,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       state.phase = "starting"
       return runPromise(
         Effect.gen(function* () {
+          const mergedEnv = environment.local
+            ? ChildSandbox.stripEnv({ ...process.env, ...options.environment }, Global.Path)
+            : options.environment
+          const launched = environment.local
+            ? yield* ChildSandbox.wrap(options.command, [...options.args], Global.Path, {
+                ...process.env,
+                ...options.environment,
+              })
+            : { command: options.command, args: [...options.args] }
           const handle = yield* environment.spawner.spawn(
-            ChildProcess.make(options.command, [...options.args], {
+            ChildProcess.make(launched.command, launched.args, {
               cwd: options.cwd,
-              env: options.environment,
-              extendEnv: true,
+              env: mergedEnv,
+              extendEnv: !environment.local,
               stdin: { stream: Stream.encodeText(Stream.fromQueue(outgoing)), endOnDone: true },
               stdout: "pipe",
               stderr: "pipe",
@@ -215,7 +227,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                   onSome: (code) => `MCP server process exited with code ${code}`,
                 })
                 const output = stderr.trim()
-                transport.onerror?.(new Error(output ? `${exited}: ${output}` : exited))
+                const exitNum = Option.isSome(code) ? code.value : undefined
+                const diagnostic = ProtectedPaths.diagnoseSandboxFailure(exitNum, output)
+                const detail = diagnostic ? `${output ? `${output}\n` : ""}${diagnostic}` : output
+                transport.onerror?.(new Error(detail ? `${exited}: ${detail}` : exited))
                 yield* Effect.promise(close)
               }
               transport.onclose?.()

@@ -56,6 +56,13 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
 
+    const assertWritableTarget = (target: FileAccess.Target) =>
+      fileMutation.assertWritable(target).pipe(
+        Effect.mapError(
+          (error) => new ToolFailure({ message: error.cause instanceof Error ? error.cause.message : error.message }),
+        ),
+      )
+
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
@@ -102,6 +109,7 @@ export const Plugin = {
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
+                yield* assertWritableTarget(target)
                 if (!target.externalDirectory) return target
                 yield* access.authorizeExternal([target], context, {
                   filepath: target.absolute,
@@ -216,6 +224,8 @@ export const Plugin = {
                   Effect.gen(function* () {
                     const moveTarget = change.type === "update" ? change.moveTarget : undefined
                     const target = moveTarget ?? change.target
+                    yield* assertWritableTarget(change.target)
+                    if (moveTarget) yield* assertWritableTarget(moveTarget)
                     // On macOS and Windows a move that only changes case targets the same file, so the new name already
                     // exists, and writing it then removing the old one would delete the file. Such a move writes in
                     // place and renames. Symlinks keep the write-and-remove path, which leaves their target alone.

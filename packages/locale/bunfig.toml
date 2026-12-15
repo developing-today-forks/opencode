@@ -1,2 +1,3 @@
 [test]
 root = "./test"
+preload = ["../../script/test-preload.ts"]

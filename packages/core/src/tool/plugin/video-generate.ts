@@ -6,6 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import type { VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
@@ -156,6 +157,22 @@ export const track = Effect.fnUntraced(function* (input: {
               return actual.absolute
             })
           : file
+        if (auth === undefined || auth.base.environment.id === Environment.localID) {
+          yield* Effect.try({
+            try: () =>
+              ProtectedPaths.assertWritable(
+                saved,
+                ProtectedPaths.buildPolicy({
+                  home: Global.Path.home,
+                  data: Global.Path.data,
+                  state: Global.Path.state,
+                  config: Global.Path.config,
+                  cache: Global.Path.cache,
+                }),
+              ),
+            catch: (error) => new Error(error instanceof Error ? error.message : String(error)),
+          })
+        }
         const content = yield* input.blobs.content(blob.id)
         yield* input.files.write(saved, new Uint8Array())
         yield* content.pipe(Stream.runForEach((chunk) => input.files.append(saved, chunk)))

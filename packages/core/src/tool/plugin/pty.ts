@@ -186,6 +186,7 @@ export const Plugin = {
         env: { AGENT: "1", OPENCODE: "1", AI_AGENT: "opencode", OPENCODE_SESSION_ID: context.sessionID },
         cols: input.cols ?? DEFAULT_COLS,
         rows: input.rows ?? DEFAULT_ROWS,
+        origin: "agent",
       })
       return toolResult({
         output: `Started terminal ${info.id} (${info.title}) in ${info.cwd}. Use read to see its screen and write to type into it.`,
