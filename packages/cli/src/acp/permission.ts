@@ -154,7 +154,8 @@ function ranges(patch: StructuredPatch) {
 }
 
 // Core trims the patch tool's diffs for display, which breaks `applyPatch`, so its previews come from its own hunks.
-const permissionPreviews = Effect.fnUntraced(function* (
+// Exported so the preview bounds can be unit-tested without the ACP wire fixture.
+export const permissionPreviews = Effect.fnUntraced(function* (
   toolName: string,
   input: ToolInput,
   metadata: ToolInput | undefined,
