@@ -1106,7 +1106,569 @@ describeLocal("RepoSearch service", () => {
       )
     }),
   )
+
+  it.effect(
+    "pauses a background lexical scan once the requesting Session goes idle after warming, then resumes on Started without rehashing committed files",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        const initialFiles = {
+          "a.md": "alpha baseline document\n",
+          "b.md": "bravo baseline document\n",
+          "c.md": "charlie baseline document\n",
+        }
+        yield* write(project, initialFiles)
+        const fake = yield* fakes(global)
+        fake.state.unavailable = "no model"
+
+        const reads: Record<string, number> = {}
+        let armed = false
+        let gating = false
+        let firstPath: string | undefined
+        let inventoryDone = false
+        const entered = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const options: RepoSearch.Options = {
+          source: (input) =>
+            RepoSearchSource.local(input).pipe(
+              Effect.map((source) => ({
+                ...source,
+                inventory: Stream.unwrap(
+                  Effect.sync(() => {
+                    if (!armed) return source.inventory
+                    inventoryDone = false
+                    return source.inventory.pipe(
+                      Stream.ensuring(
+                        Effect.sync(() => {
+                          inventoryDone = true
+                        }),
+                      ),
+                    )
+                  }),
+                ),
+                read: (relative) =>
+                  Stream.unwrap(
+                    Effect.gen(function* () {
+                      if (!armed) return source.read(relative)
+                      reads[relative] = (reads[relative] ?? 0) + 1
+                      if (firstPath === undefined) firstPath = relative
+                      if (gating && relative !== firstPath && reads[relative] === 1) {
+                        yield* Deferred.succeed(entered, undefined)
+                        yield* Deferred.await(gate)
+                      }
+                      return source.read(relative)
+                    }),
+                  ),
+              })),
+            ),
+        }
+
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              const first = yield* search(held.claim, project, "baseline")
+              expect(first.coverage).toMatchObject({ state: "current", status: { files: 3, scan: "complete" } })
+              const beforeDocs = fileDocIDs(global)
+
+              const updatedFiles: Record<string, string> = {
+                "a.md": "alpha UPDATED_MARKER_A extended content\n",
+                "b.md": "bravo UPDATED_MARKER_B extended content\n",
+                "c.md": "charlie UPDATED_MARKER_C extended content\n",
+              }
+              yield* write(project, updatedFiles)
+              armed = true
+              gating = true
+
+              const pending = yield* search(held.claim, project, "UPDATED_MARKER_A").pipe(Effect.forkChild)
+              // By the time the second distinct file starts reading, `firstPath` is committed (2 reads).
+              yield* Deferred.await(entered)
+              yield* TestClock.adjust(RepoSearch.RECONCILE_WAIT)
+              const warming = yield* Fiber.join(pending)
+              expect(warming.coverage.state).toBe("warming")
+
+              // Session goes idle before releasing the gate; remaining files must not finish indexing or prune.
+              fake.state.active.clear()
+              yield* Deferred.succeed(gate, undefined)
+              yield* advance(() => {
+                const row = rootRow(global, first.root)
+                return inventoryDone && (row?.scan === "complete" || row?.scan_error?.startsWith("paused:") === true)
+              })
+
+              const pausedRow = rootRow(global, first.root)
+              expect(pausedRow?.scan).toBe("partial")
+              expect(pausedRow?.scan_error).toBe(`paused: ${RepoSearch.IDLE}`)
+              expect(firstPath).toBeDefined()
+              expect(reads[firstPath!]).toBe(2)
+
+              const others = (["a.md", "b.md", "c.md"] as const).filter((file) => file !== firstPath)
+              const pausedDocs = fileDocIDs(global)
+              expect(pausedDocs[firstPath!]).not.toBe(beforeDocs[firstPath!])
+              for (const file of others) {
+                expect(reads[file] ?? 0).toBeLessThanOrEqual(1)
+                expect(pausedDocs[file]).toBe(beforeDocs[file])
+                const marker = `UPDATED_MARKER_${file[0]!.toUpperCase()}`
+                expect(
+                  inspect(global, (db) =>
+                    db.query("SELECT count(*) AS n FROM chunk_fts WHERE body LIKE ?").get(`%${marker}%`),
+                  ),
+                ).toEqual({ n: 0 })
+              }
+              expect(inspect(global, (db) => db.query("SELECT count(*) AS n FROM file").get())).toEqual({ n: 3 })
+              // 3 Phase A documents + firstPath's new document = 4; old document survives because prune did not run.
+              expect(inspect(global, (db) => db.query("SELECT count(*) AS n FROM document").get())).toEqual({ n: 4 })
+              expect(fake.embedCalls).toEqual([])
+              expect(yield* Queue.size(fake.memoryCalls)).toBe(0)
+
+              // Started resumes and completes without re-reading the already-committed firstPath.
+              const readsBeforeResume = { ...reads }
+              gating = false
+              fake.state.active.add(SESSION)
+              yield* Queue.offer(fake.started, SESSION)
+              // The complete inventory is published before its following prune transaction commits.
+              // Wait for both observable completion conditions before asserting the retained document count.
+              yield* advance(
+                () =>
+                  rootRow(global, first.root)?.scan === "complete" &&
+                  (inspect(global, (db) => db.query("SELECT count(*) AS n FROM document").get()) as { n: number }).n ===
+                    3,
+              )
+
+              expect(reads[firstPath!]).toBe(2)
+              for (const file of others) expect((reads[file] ?? 0) - (readsBeforeResume[file] ?? 0)).toBe(2)
+              expect(inspect(global, (db) => db.query("SELECT count(*) AS n FROM document").get())).toEqual({ n: 3 })
+              const resumed = yield* search(held.claim, project, `UPDATED_MARKER_${others[0]![0]!.toUpperCase()}`)
+              expect(resumed.coverage.state).toBe("current")
+              expect(resumed.hits[0]?.path).toBe(others[0])
+              yield* Scope.close(held.scope, Exit.void)
+            }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined))),
+          options,
+        )
+      }),
+  )
+
+  it.effect(
+    "pauses mid-read inside a ~1 MiB file when the requesting Session goes idle after warming, then resumes cleanly",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, { "a.md": "alpha small baseline\n", "big.md": "big old baseline\n" })
+        const fake = yield* fakes(global)
+        fake.state.unavailable = "no model"
+
+        let armed = false
+        let gating = false
+        let bigPieces = 0
+        let inventoryDone = false
+        const entered = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const options: RepoSearch.Options = {
+          source: (input) =>
+            RepoSearchSource.local(input).pipe(
+              Effect.map((source) => ({
+                ...source,
+                inventory: Stream.unwrap(
+                  Effect.sync(() => {
+                    if (!armed) return source.inventory
+                    inventoryDone = false
+                    return source.inventory.pipe(
+                      Stream.ensuring(
+                        Effect.sync(() => {
+                          inventoryDone = true
+                        }),
+                      ),
+                    )
+                  }),
+                ),
+                read: (relative) => {
+                  if (!armed || relative !== "big.md") return source.read(relative)
+                  return source.read(relative).pipe(
+                    Stream.tap(() =>
+                      Effect.gen(function* () {
+                        bigPieces++
+                        if (gating && bigPieces === 1) {
+                          yield* Deferred.succeed(entered, undefined)
+                          yield* Deferred.await(gate)
+                        }
+                      }),
+                    ),
+                  )
+                },
+              })),
+            ),
+        }
+
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              const first = yield* search(held.claim, project, "baseline")
+              expect(first.coverage).toMatchObject({ state: "current", status: { files: 2 } })
+              const beforeBigDoc = fileDocIDs(global)["big.md"]
+
+              // ~1.05 MiB (~17 x 64 KiB read pieces): entry-only pause checks would still read every piece.
+              const largeBody = `HUGE_FRESH_LINE ${"z".repeat(100)}\n`.repeat(9_000)
+              yield* write(project, { "big.md": largeBody })
+              armed = true
+              gating = true
+
+              const pending = yield* search(held.claim, project, "HUGE_FRESH_LINE").pipe(Effect.forkChild)
+              yield* Deferred.await(entered)
+              yield* TestClock.adjust(RepoSearch.RECONCILE_WAIT)
+              const warming = yield* Fiber.join(pending)
+              expect(warming.coverage.state).toBe("warming")
+
+              fake.state.active.clear()
+              yield* Deferred.succeed(gate, undefined)
+              yield* advance(() => {
+                const row = rootRow(global, first.root)
+                return inventoryDone && (row?.scan === "complete" || row?.scan_error?.startsWith("paused:") === true)
+              })
+
+              const pausedRow = rootRow(global, first.root)
+              expect(pausedRow?.scan).toBe("partial")
+              expect(pausedRow?.scan_error).toBe(`paused: ${RepoSearch.IDLE}`)
+              expect(pausedRow?.unreadable).toBe(0)
+              expect(bigPieces).toBeLessThanOrEqual(2)
+              expect(fileDocIDs(global)["big.md"]).toBe(beforeBigDoc)
+              expect(
+                inspect(global, (db) =>
+                  db.query("SELECT count(*) AS n FROM chunk_fts WHERE body LIKE '%HUGE_FRESH_LINE%'").get(),
+                ),
+              ).toEqual({ n: 0 })
+
+              gating = false
+              fake.state.active.add(SESSION)
+              yield* Queue.offer(fake.started, SESSION)
+              yield* advance(() => rootRow(global, first.root)?.scan === "complete")
+
+              const resumed = yield* search(held.claim, project, "HUGE_FRESH_LINE")
+              expect(resumed.coverage.state).toBe("current")
+              expect(resumed.hits[0]?.path).toBe("big.md")
+              yield* Scope.close(held.scope, Exit.void)
+            }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined))),
+          options,
+        )
+      }),
+  )
+
+  it.effect(
+    "serves a complete pass when a foreground search arrives before an idle-paused pass finishes settling",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, { "a.md": "alpha initial\n", "b.md": "bravo initial\n" })
+        const fake = yield* fakes(global)
+        fake.state.unavailable = "no model"
+
+        let passes = 0
+        let firstPath: string | undefined
+        let secondPath: string | undefined
+        let finalizerReached = false
+        const entered = yield* Deferred.make<void>()
+        const gate = yield* Deferred.make<void>()
+        const finalizerGate = yield* Deferred.make<void>()
+        const touched = yield* Deferred.make<void>()
+        let signalTouch = false
+        const touchObserver = observeTouch(() => (signalTouch ? Deferred.succeed(touched, undefined) : Effect.void))
+
+        const options: RepoSearch.Options = {
+          source: (input) =>
+            RepoSearchSource.local(input).pipe(
+              Effect.map((source) => ({
+                ...source,
+                inventory: Stream.unwrap(
+                  Effect.sync(() => {
+                    const pass = ++passes
+                    if (pass !== 2) return source.inventory
+                    return source.inventory.pipe(
+                      Stream.ensuring(
+                        Effect.gen(function* () {
+                          finalizerReached = true
+                          yield* Deferred.await(finalizerGate)
+                        }),
+                      ),
+                    )
+                  }),
+                ),
+                read: (relative) =>
+                  Stream.unwrap(
+                    Effect.gen(function* () {
+                      if (passes !== 2) return source.read(relative)
+                      if (firstPath === undefined) firstPath = relative
+                      if (relative !== firstPath && secondPath === undefined) {
+                        secondPath = relative
+                        yield* Deferred.succeed(entered, undefined)
+                        yield* Deferred.await(gate)
+                      }
+                      return source.read(relative)
+                    }),
+                  ),
+              })),
+            ),
+        }
+
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              yield* search(held.claim, project, "initial")
+              expect(passes).toBe(1)
+
+              yield* write(project, {
+                "a.md": "alpha RACE_FRESH_A content\n",
+                "b.md": "bravo RACE_FRESH_B content\n",
+              })
+              const firstSearch = yield* search(held.claim, project, "RACE_FRESH_A").pipe(Effect.forkChild)
+              yield* Deferred.await(entered)
+              yield* TestClock.adjust(RepoSearch.RECONCILE_WAIT)
+              expect((yield* Fiber.join(firstSearch)).coverage.state).toBe("warming")
+
+              // Clear active so pass 2 pauses, then hold pass 2 inside its inventory finalizer while root.current is live.
+              fake.state.active.clear()
+              yield* Deferred.succeed(gate, undefined)
+              yield* advance(() => finalizerReached)
+              expect(secondPath).toBeDefined()
+              const secondMarker = `RACE_FRESH_${secondPath![0]!.toUpperCase()}`
+              // Premise: pass 2 paused before indexing secondPath.
+              expect(
+                inspect(global, (db) =>
+                  db.query("SELECT count(*) AS n FROM chunk_fts WHERE body LIKE ?").get(`%${secondMarker}%`),
+                ),
+              ).toEqual({ n: 0 })
+
+              // Foreground search arrives while pass 2 is still tearing down and active is still empty.
+              signalTouch = true
+              const waiter = yield* search(held.claim, project, secondMarker).pipe(Effect.forkChild)
+              yield* Deferred.await(touched)
+              yield* Effect.yieldNow
+              yield* Deferred.succeed(finalizerGate, undefined)
+
+              const answer = yield* Fiber.join(waiter)
+              // Oracle: waiter runs its own complete non-paused follow-up pass (pass 3) and answers current with fresh content.
+              expect(answer.coverage.state).toBe("current")
+              expect(answer.hits[0]?.path).toBe(secondPath)
+              expect(passes).toBe(3)
+              yield* Scope.close(held.scope, Exit.void)
+            }).pipe(
+              Effect.ensuring(
+                Effect.all([Deferred.succeed(gate, undefined), Deferred.succeed(finalizerGate, undefined)], {
+                  discard: true,
+                }),
+              ),
+            ),
+          options,
+          [touchObserver],
+        )
+      }),
+  )
+
+  it.effect(
+    "labels a failed first reconciliation on a never-scanned root stale without a hidden retry, then recovers on the next healthy search",
+    () =>
+      Effect.gen(function* () {
+        const project = yield* temp("repo-search-svc-")
+        const global = yield* temp("repo-search-global-")
+        yield* write(project, FILES)
+        const fake = yield* fakes(global)
+        fake.state.active.clear()
+
+        let inventorySubscriptions = 0
+        let failedBorrows = 0
+        const fault = { armReconciles: 1, failNextBorrow: false }
+        const faultyIndex = RepoSearchIndex.node.replace(
+          RepoSearchIndex.node.mapLayer((base) =>
+            Layer.effect(
+              RepoSearchIndex.Service,
+              Effect.map(RepoSearchIndex.Service, (service) =>
+                RepoSearchIndex.Service.of({
+                  filename: service.filename,
+                  store: Effect.gen(function* () {
+                    if (fault.failNextBorrow) {
+                      fault.failNextBorrow = false
+                      failedBorrows++
+                      return yield* new RepoSearchIndex.UnavailableError({
+                        reason: "busy",
+                        message: "index lease temporarily busy",
+                      })
+                    }
+                    const store = yield* service.store
+                    return {
+                      ...store,
+                      touch: (root) =>
+                        store.touch(root).pipe(
+                          Effect.tap(() =>
+                            Effect.sync(() => {
+                              if (fault.armReconciles <= 0) return
+                              fault.armReconciles--
+                              fault.failNextBorrow = true
+                            }),
+                          ),
+                        ),
+                    }
+                  }),
+                }),
+              ),
+            ).pipe(Layer.provide(base)),
+          ),
+        )
+
+        yield* withService(
+          fake,
+          (service) =>
+            Effect.gen(function* () {
+              const held = yield* claim(service)
+              // N1 oracle (single failure): initial reconcile borrow fails before store.reconcile runs
+              // (0 inventory subscriptions), real store.search still succeeds with scan=never, and the response
+              // is stale with reconcileError and no hidden missing-root retry.
+              const failed = yield* search(held.claim, project, "invoices")
+              expect(failed.coverage.state).toBe("stale")
+              expect(failed.coverage.watch).toBe("watching")
+              expect(failed.coverage.reconcileError).toBe("index lease temporarily busy")
+              expect(failed.coverage.paused).toBeUndefined()
+              expect(failed.coverage.status.scan).toBe("never")
+              expect(failed.hits).toEqual([])
+              expect(failedBorrows).toBe(1)
+              expect(inventorySubscriptions).toBe(0)
+
+              // A second search whose own reconcile borrow fails again is still stale (never warming with reconcileError).
+              fault.armReconciles = 1
+              const stillFailed = yield* search(held.claim, project, "invoices")
+              expect(stillFailed.coverage.state).toBe("stale")
+              expect(stillFailed.coverage.reconcileError).toBe("index lease temporarily busy")
+              expect(stillFailed.hits).toEqual([])
+              expect(failedBorrows).toBe(2)
+              expect(inventorySubscriptions).toBe(0)
+
+              // Next healthy search runs one real inventory pass and recovers cleanly.
+              const recovered = yield* search(held.claim, project, "invoices")
+              expect(recovered.coverage.state).toBe("current")
+              expect(recovered.coverage.reconcileError).toBeUndefined()
+              expect(recovered.hits.map((hit) => hit.path)).toEqual(["docs/billing.md"])
+              expect(inventorySubscriptions).toBe(1)
+              yield* Scope.close(held.scope, Exit.void)
+            }),
+          hooked(
+            Effect.sync(() => {
+              inventorySubscriptions++
+            }),
+          ),
+          [faultyIndex],
+        )
+      }),
+  )
+
+  it.effect("does not emit reused metadata when a watch-triggered scan is already in flight on a large root", () =>
+    Effect.gen(function* () {
+      const project = yield* temp("repo-search-svc-")
+      const global = yield* temp("repo-search-global-")
+      yield* write(project, FILES)
+      const fake = yield* fakes(global)
+      fake.state.unavailable = "no model"
+
+      const passes = { count: 0, slow: false, holdPass: 0 }
+      const entered = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const touched = yield* Deferred.make<void>()
+      let signalTouch = false
+      const touchObserver = observeTouch(() => (signalTouch ? Deferred.succeed(touched, undefined) : Effect.void))
+
+      const before = Effect.suspend(() => {
+        passes.count++
+        const hold =
+          passes.count === passes.holdPass
+            ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+            : Effect.void
+        const delay = passes.slow ? TestClock.adjust("200 millis") : Effect.void
+        return hold.pipe(Effect.andThen(delay))
+      })
+
+      yield* withService(
+        fake,
+        (service) =>
+          Effect.gen(function* () {
+            const held = yield* claim(service)
+            yield* search(held.claim, project, "invoices")
+            passes.slow = true
+            const measured = yield* search(held.claim, project, "invoices")
+            expect([passes.count, measured.coverage.reused]).toEqual([2, undefined])
+
+            const watch = yield* Queue.take(fake.watches)
+            yield* TestClock.adjust("5 seconds")
+
+            // Start a watch-triggered pass (pass 3) and hold it in flight while root.dirty is false.
+            passes.holdPass = 3
+            yield* write(project, { "docs/billing.md": "# Refunds\n\nRefunds are processed on request.\n" })
+            yield* Queue.offer(watch.updates, { path: path.join(project, "docs/billing.md"), type: "update" })
+            yield* Deferred.await(entered)
+
+            // Foreground search arrives while pass 3 is in flight; await store.touch so reuse check runs mid-pass.
+            signalTouch = true
+            const pending = yield* search(held.claim, project, "refunds").pipe(Effect.forkChild)
+            yield* Deferred.await(touched)
+            yield* Effect.yieldNow
+            yield* Deferred.succeed(gate, undefined)
+
+            const fresh = yield* Fiber.join(pending)
+            // N2 oracle: must not emit reused metadata, must mark dirty and wait for its own follow-up pass (pass 4).
+            expect(fresh.coverage.reused).toBeUndefined()
+            expect(fresh.coverage.state).toBe("current")
+            expect(fresh.hits[0]?.path).toBe("docs/billing.md")
+            expect(passes.count).toBe(4)
+            yield* Scope.close(held.scope, Exit.void)
+          }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined))),
+        hooked(before),
+        [touchObserver],
+      )
+    }),
+  )
 })
+
+const observeTouch = (after: () => Effect.Effect<unknown>) =>
+  RepoSearchIndex.node.replace(
+    RepoSearchIndex.node.mapLayer((base) =>
+      Layer.effect(
+        RepoSearchIndex.Service,
+        Effect.map(RepoSearchIndex.Service, (service) =>
+          RepoSearchIndex.Service.of({
+            filename: service.filename,
+            store: Effect.map(service.store, (store) => ({
+              ...store,
+              touch: (root) => store.touch(root).pipe(Effect.tap(after)),
+            })),
+          }),
+        ),
+      ).pipe(Layer.provide(base)),
+    ),
+  )
+
+const rootRow = (global: string, root: string) =>
+  inspect(
+    global,
+    (db) =>
+      db.query("SELECT scan, scan_error, scanned_at, unreadable FROM root WHERE path = ?").get(root) as {
+        scan: string
+        scan_error: string | null
+        scanned_at: number | null
+        unreadable: number
+      } | null,
+  )
+
+const fileDocIDs = (global: string) =>
+  Object.fromEntries(
+    (
+      inspect(global, (db) => db.query("SELECT path, document_id FROM file ORDER BY path").all()) as Array<{
+        path: string
+        document_id: number
+      }>
+    ).map((row) => [row.path, row.document_id]),
+  )
 
 describe("RepoSearchIndex lease", () => {
   it.live("lets one owner use the index file and degrades a second owner explicitly", () =>

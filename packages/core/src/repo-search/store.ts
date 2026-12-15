@@ -35,6 +35,11 @@ export class OpenError extends Schema.TaggedError<OpenError>()("RepoSearchStore.
   message: Schema.String,
 }) {}
 
+/** Internal control flow: a paused read is neither an unreadable file nor a completed inventory. */
+class ReconcilePaused extends Schema.TaggedError<ReconcilePaused>()("RepoSearchStore.ReconcilePaused", {
+  message: Schema.String,
+}) {}
+
 export interface RootRef {
   readonly environment: string
   /** Canonical root path. */
@@ -69,6 +74,8 @@ export interface Status {
 
 export interface ReconcileResult {
   readonly status: Status
+  /** Why a pass stopped early; committed files remain and unseen mappings were not swept. */
+  readonly paused?: string
   readonly unchanged: number
   readonly hashed: number
   readonly chunked: number
@@ -119,7 +126,10 @@ export interface Interface {
    * Name and stat every inventoried file; hash and chunk only files whose size, mtime or change token differ.
    * The scan is recorded as partial until a complete inventory sweeps unseen files.
    */
-  readonly reconcile: (source: RepoSearchSource.Source) => Effect.Effect<ReconcileResult, SqlError>
+  readonly reconcile: (
+    source: RepoSearchSource.Source,
+    options?: { readonly pause?: Effect.Effect<string | undefined> },
+  ) => Effect.Effect<ReconcileResult, SqlError>
   /** Embed missing current chunks in bounded batches, committing each batch. Never runs inside a transaction. */
   readonly embed: (input: {
     readonly root: RootRef
@@ -349,9 +359,13 @@ const make = (sql: SqlClient): Interface => {
     )
 
   // Pass one: hash and check that every chunk is text, storing nothing.
-  const inspect = (source: RepoSearchSource.Source, relative: string) =>
+  const inspect = (
+    source: RepoSearchSource.Source,
+    relative: string,
+    checkpoint: Effect.Effect<void, ReconcilePaused>,
+  ) =>
     Stream.runFold(
-      source.read(relative),
+      source.read(relative).pipe(Stream.tap(() => checkpoint)),
       () => ({ hash: createHash("sha256"), chunker: RepoSearchChunk.make(), textual: true }),
       (state, piece) => {
         state.hash.update(piece)
@@ -367,7 +381,13 @@ const make = (sql: SqlClient): Interface => {
     )
 
   // Pass two: stream chunks and FTS rows for a new document, then confirm the bytes still match pass one.
-  const ingest = (source: RepoSearchSource.Source, relative: string, key: Uint8Array, digest: string) =>
+  const ingest = (
+    source: RepoSearchSource.Source,
+    relative: string,
+    key: Uint8Array,
+    digest: string,
+    checkpoint: Effect.Effect<void, ReconcilePaused>,
+  ) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const [document] = yield* sql<{ id: number }>`
@@ -383,7 +403,7 @@ const make = (sql: SqlClient): Interface => {
               RETURNING id`
             yield* sql`INSERT INTO chunk_fts (rowid, path, body) VALUES (${row!.id}, ${relative}, ${decoder.decode(chunk.bytes)})`
           })
-        yield* Stream.runForEach(source.read(relative), (piece) => {
+        yield* Stream.runForEach(source.read(relative).pipe(Stream.tap(() => checkpoint)), (piece) => {
           hash.update(piece)
           return Effect.forEach(chunker.push(piece), insert, { discard: true })
         })
@@ -394,9 +414,23 @@ const make = (sql: SqlClient): Interface => {
       }),
     )
 
-  const reconcile: Interface["reconcile"] = (source) =>
+  const reconcile: Interface["reconcile"] = (source, options = {}) =>
     mapping.withPermit(
       Effect.gen(function* () {
+        const counts = { unchanged: 0, hashed: 0, chunked: 0, reused: 0, removed: 0, skipped: 0, unreadable: 0 }
+        const before = options.pause ? yield* options.pause : undefined
+        // A pre-work pause must not invalidate an existing complete root or even subscribe the inventory.
+        if (before !== undefined)
+          return {
+            ...counts,
+            paused: before,
+            status: yield* status({ environment: source.environment, path: source.root }),
+          }
+        const checkpoint = options.pause
+          ? Effect.flatMap(options.pause, (reason) =>
+              reason === undefined ? Effect.void : Effect.fail(new ReconcilePaused({ message: reason })),
+            )
+          : Effect.void
         const now = yield* Clock.currentTimeMillis
         const [root] = yield* sql<{ id: number; generation: number }>`
           INSERT INTO root (environment, path, generation, scan, scan_error, used_at)
@@ -406,12 +440,12 @@ const make = (sql: SqlClient): Interface => {
           RETURNING id, generation`
         const rootID = root!.id
         const generation = root!.generation
-        const counts = { unchanged: 0, hashed: 0, chunked: 0, reused: 0, removed: 0, skipped: 0, unreadable: 0 }
         const touch = (relative: string) =>
           sql`UPDATE file SET seen = ${generation} WHERE root_id = ${rootID} AND path = ${relative}`
 
         const visit = (entry: RepoSearchSource.Entry) =>
           Effect.gen(function* () {
+            yield* checkpoint
             if (
               !RepoSearchSource.eligiblePath(entry.path) ||
               RepoSearchSource.credentialPath(path.join(source.root, entry.path))
@@ -437,18 +471,20 @@ const make = (sql: SqlClient): Interface => {
               if (existing) yield* touch(entry.path)
             })
             counts.hashed++
-            const inspected = yield* inspect(source, entry.path).pipe(Effect.result)
-            if (inspected._tag === "Failure") return yield* preserve
-            if (!inspected.success.textual) {
+            const inspected = yield* inspect(source, entry.path, checkpoint).pipe(
+              Effect.catchTag("RepoSearchSource.ReadError", () => Effect.succeed(undefined)),
+            )
+            if (inspected === undefined) return yield* preserve
+            if (!inspected.textual) {
               counts.skipped++
               return
             }
-            const key = sha256(`${RepoSearchChunk.VERSION}\0${entry.path}\0${inspected.success.digest}`)
+            const key = sha256(`${RepoSearchChunk.VERSION}\0${entry.path}\0${inspected.digest}`)
             const [document] = yield* sql<{ id: number }>`SELECT id FROM document WHERE key = ${key}`
             if (document) counts.reused++
             const documentID =
               document?.id ??
-              (yield* ingest(source, entry.path, key, inspected.success.digest).pipe(
+              (yield* ingest(source, entry.path, key, inspected.digest, checkpoint).pipe(
                 Effect.tap(() => Effect.sync(() => counts.chunked++)),
                 Effect.catchTag("RepoSearchSource.ReadError", () => Effect.succeed(undefined)),
               ))
@@ -461,11 +497,21 @@ const make = (sql: SqlClient): Interface => {
                 change = excluded.change, seen = excluded.seen`
           })
 
+        let paused: string | undefined
         const partial = yield* Stream.runForEach(source.inventory, visit).pipe(
           Effect.as(undefined),
           Effect.catchTag("RepoSearchSource.ScanError", (error) => Effect.succeed(error.message)),
+          Effect.catchTag("RepoSearchStore.ReconcilePaused", (error) =>
+            Effect.sync(() => {
+              paused = error.message
+              return `paused: ${error.message}`
+            }),
+          ),
         )
-        if (partial !== undefined)
+        if (paused !== undefined)
+          yield* sql`UPDATE root SET scan = 'partial', scan_error = ${partial}, unreadable = ${counts.unreadable}
+            WHERE id = ${rootID}`
+        else if (partial !== undefined)
           yield* sql`UPDATE root SET scan = 'partial', scan_error = ${partial}, unreadable = ${counts.unreadable},
             scanned_at = ${now} WHERE id = ${rootID}`
         if (partial === undefined)
@@ -477,7 +523,11 @@ const make = (sql: SqlClient): Interface => {
                 scanned_at = ${now} WHERE id = ${rootID}`
             }),
           )
-        return { ...counts, status: yield* status({ environment: source.environment, path: source.root }) }
+        return {
+          ...counts,
+          ...(paused !== undefined ? { paused } : {}),
+          status: yield* status({ environment: source.environment, path: source.root }),
+        }
       }),
     )
 

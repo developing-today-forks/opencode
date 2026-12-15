@@ -2,7 +2,7 @@ export * as RepoSearch from "./repo-search.js"
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Clock, Context, Deferred, Effect, Layer, Option, Queue, RcMap, Schema, Scope, Stream } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Queue, RcMap, Schema, Scope, Stream } from "effect"
 import type { SqlError } from "effect/sql/SqlError"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -135,6 +135,8 @@ interface Root {
   next: Deferred.Deferred<void> | undefined
   /** Resolved when the running reconciliation finishes. */
   current: Deferred.Deferred<void> | undefined
+  /** Foreground callers actually waiting for reconciliation, including idle SDK callers. */
+  waiters: number
   reconcileError: string | undefined
   paused: Paused | undefined
   /** The last pure stat pass was slower than SLOW_SCAN_MS. */
@@ -190,7 +192,20 @@ export const layerWith = (options: Options = {}) =>
           yield* withStore((store) =>
             Effect.gen(function* () {
               const started = yield* Clock.currentTimeMillis
-              const result = yield* store.reconcile(root.source)
+              const result = yield* store.reconcile(root.source, {
+                pause: Effect.suspend(() =>
+                  root.waiters > 0
+                    ? Effect.succeed(undefined)
+                    : Effect.map(requested(root), (active) => (active ? undefined : IDLE)),
+                ),
+              })
+              if (result.paused !== undefined) {
+                // Mark dirty before resolving this pass: a new caller must wait for its own resumable pass.
+                root.dirty = true
+                root.scannedAt = undefined
+                root.paused = { kind: result.paused === IDLE ? "idle" : "other", message: result.paused }
+                return
+              }
               const finished = yield* Clock.currentTimeMillis
               // Only a pass that hashed nothing measures the root's size; hashing changed files is not repeated.
               if (result.hashed === 0) root.slow = finished - started > SLOW_SCAN_MS
@@ -266,12 +281,24 @@ export const layerWith = (options: Options = {}) =>
       const wake = (root: Root) => void Queue.offerUnsafe(root.wake, undefined)
 
       /** Waits for the reconciliation a dirty root needs, or one already running; true when it outlasted the wait. */
-      const settle = (root: Root) =>
+      const settle = (root: Root, deadline: number) =>
         Effect.gen(function* () {
           const waiting = root.dirty ? (root.next ??= Deferred.makeUnsafe<void>()) : root.current
           if (!waiting) return false
-          wake(root)
-          return Option.isNone(yield* Deferred.await(waiting).pipe(Effect.timeoutOption(RECONCILE_WAIT)))
+          return yield* Effect.acquireUseRelease(
+            Effect.sync(() => {
+              root.waiters++
+              wake(root)
+            }),
+            () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) =>
+                  Deferred.await(waiting).pipe(Effect.timeoutOption(Math.max(0, deadline - now))),
+                ),
+                Effect.map(Option.isNone),
+              ),
+            () => Effect.sync(() => void root.waiters--),
+          )
         })
 
       const roots = yield* RcMap.make({
@@ -296,6 +323,7 @@ export const layerWith = (options: Options = {}) =>
               dirty: true,
               next: undefined,
               current: undefined,
+              waiters: 0,
               reconcileError: undefined,
               paused: undefined,
               slow: false,
@@ -383,7 +411,11 @@ export const layerWith = (options: Options = {}) =>
           // unless a watch event invalidated it; the result says so.
           const now = yield* Clock.currentTimeMillis
           const age =
-            !root.dirty && root.watch === "watching" && root.slow && root.scannedAt !== undefined
+            !root.dirty &&
+            root.current === undefined &&
+            root.watch === "watching" &&
+            root.slow &&
+            root.scannedAt !== undefined
               ? now - root.scannedAt
               : undefined
           const reused = age !== undefined && age >= 0 && age <= SCAN_REUSE_MS ? age : undefined
@@ -399,13 +431,15 @@ export const layerWith = (options: Options = {}) =>
             }),
           )
           const reconciling = root.dirty || root.current !== undefined
-          let warming = yield* settle(root)
+          // A missing-root rebuild shares this deadline instead of adding another five-second foreground wait.
+          const deadline = now + Duration.toMillis(RECONCILE_WAIT)
+          let warming = yield* settle(root, deadline)
           let answer = yield* query
           // A root pruned or deleted since its last scan has no rows: rebuild it rather than answer empty.
-          const missing = answer.result.status.scan === "never" && !warming
+          const missing = answer.result.status.scan === "never" && !warming && root.reconcileError === undefined
           if (missing) {
             root.dirty = true
-            warming = yield* settle(root)
+            warming = yield* settle(root, deadline)
             answer = yield* query
           }
           const resolved = answer.resolved
@@ -414,14 +448,17 @@ export const layerWith = (options: Options = {}) =>
           if ("embedder" in resolved && root.paused?.kind === "model") root.paused = undefined
           // The worker embeds after the reconciliation this search requested; otherwise resume pending embedding now.
           if (!reconciling) wake(root)
-          const state: Coverage["state"] =
-            warming || result.status.scan === "never"
-              ? "warming"
-              : result.status.scan === "partial"
-                ? "partial"
-                : root.reconcileError !== undefined || root.watch !== "watching"
-                  ? "stale"
-                  : "current"
+          const state: Coverage["state"] = warming
+            ? "warming"
+            : root.reconcileError !== undefined
+              ? "stale"
+              : result.status.scan === "never"
+                ? "warming"
+                : result.status.scan === "partial"
+                  ? "partial"
+                  : root.watch !== "watching"
+                    ? "stale"
+                    : "current"
           const reason = "unavailable" in resolved ? resolved.unavailable : result.reason
           return {
             root: root.ref.path,

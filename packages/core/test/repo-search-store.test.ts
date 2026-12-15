@@ -1385,7 +1385,241 @@ describe("repository index over an injected source", () => {
       expect(model.calls.length).toBe(before)
     }),
   )
+
+  it.effect("reconcile entry pause commits earlier files, retains unseen mappings, and resumes without rehashing", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      const files = memory("/virtual/pause-entry", {
+        "a.md": "alpha old\n",
+        "b.md": "bravo old\n",
+        "c.md": "charlie old\n",
+      })
+      const initial = yield* store.reconcile(files.source)
+      expect(initial.status).toMatchObject({ scan: "complete", files: 3, unreadable: 0 })
+      const beforeDocs = fileDocIDs(database)
+      const beforeScannedAt = initial.status.scannedAt
+      yield* TestClock.adjust("10 seconds")
+
+      files.set("a.md", "alpha fresh\n")
+      files.set("b.md", "bravo fresh\n")
+      files.set("c.md", "charlie fresh\n")
+      const fresh: Record<string, string> = {
+        "a.md": "alpha fresh\n",
+        "b.md": "bravo fresh\n",
+        "c.md": "charlie fresh\n",
+      }
+      // Same size, mtime (version 1) and empty change token as memory()'s own inventory would report.
+      const entries: ReadonlyArray<RepoSearchSource.Entry> = Object.entries(fresh).map(([file, text]) => ({
+        path: file,
+        size: Buffer.byteLength(text),
+        mtime: 1,
+      }))
+      const reads: Record<string, number> = {}
+      const flag = { reason: undefined as string | undefined }
+      const trackedRead = (relative: string) =>
+        Stream.unwrap(
+          Effect.sync(() => {
+            reads[relative] = (reads[relative] ?? 0) + 1
+            return files.source.read(relative)
+          }),
+        )
+      // Concatenated per-entry effects ensure a.md is fully visited before b.md flips the pause flag.
+      const gated: RepoSearchSource.Source = {
+        ...files.source,
+        inventory: oneByOne(entries, (entry) => {
+          if (entry.path === "b.md") flag.reason = "idle"
+        }),
+        read: trackedRead,
+      }
+      const paused = yield* store.reconcile(gated, { pause: Effect.sync(() => flag.reason) })
+      // S1 oracle: a.md committed, b.md/c.md unread and unswept, scan partial with paused reason and prior scannedAt.
+      expect(paused.paused).toBe("idle")
+      expect(paused).toMatchObject({ unreadable: 0, removed: 0 })
+      expect(paused.status).toMatchObject({
+        scan: "partial",
+        scanError: "paused: idle",
+        scannedAt: beforeScannedAt,
+        files: 3,
+        unreadable: 0,
+      })
+      expect(reads).toEqual({ "a.md": 2 })
+      const midDocs = fileDocIDs(database)
+      expect(midDocs["a.md"]).not.toBe(beforeDocs["a.md"])
+      expect(midDocs["b.md"]).toBe(beforeDocs["b.md"])
+      expect(midDocs["c.md"]).toBe(beforeDocs["c.md"])
+      const paths = (query: string) =>
+        store.search({ root: ref(files.source), query }).pipe(Effect.map((r) => r.hits.map((h) => h.path).sort()))
+      expect(yield* paths("fresh")).toEqual(["a.md"])
+      expect(yield* paths("old")).toEqual(["b.md", "c.md"])
+
+      // S4 oracle: resuming completes the scan without re-reading committed a.md.
+      flag.reason = undefined
+      const readsBeforeResume = { ...reads }
+      const resumed = yield* store.reconcile(
+        { ...files.source, inventory: oneByOne(entries), read: trackedRead },
+        { pause: Effect.sync(() => flag.reason) },
+      )
+      expect(resumed.paused).toBeUndefined()
+      expect(resumed).toMatchObject({ unchanged: 1, hashed: 2, chunked: 2, removed: 0, unreadable: 0 })
+      expect(resumed.status).toMatchObject({ scan: "complete", files: 3, unreadable: 0 })
+      expect(resumed.status.scanError).toBeUndefined()
+      expect(reads["a.md"]).toBe(readsBeforeResume["a.md"])
+      expect(reads["b.md"]).toBe(2)
+      expect(reads["c.md"]).toBe(2)
+      expect(yield* paths("fresh")).toEqual(["a.md", "b.md", "c.md"])
+      expect(yield* paths("old")).toEqual([])
+    }),
+  )
+
+  for (const phase of ["inspect", "ingest"] as const) {
+    it.effect(`reconcile mid-file pause during ${phase} avoids unreadable count and rolls back partial writes`, () =>
+      Effect.gen(function* () {
+        const dir = yield* temp
+        const database = path.join(dir, "index.sqlite")
+        const store = yield* RepoSearchStore.open(database)
+        const files = memory(`/virtual/pause-${phase}`, {
+          "a.md": "alpha steady\n",
+          "b.md": "bravo old marker\n",
+        })
+        const initial = yield* store.reconcile(files.source)
+        const beforeCounts = tableCounts(database)
+        const beforeDoc = fileDocIDs(database)["b.md"]
+        const beforeScannedAt = initial.status.scannedAt
+        yield* TestClock.adjust("10 seconds")
+
+        // Four >2 KiB pieces ensure piece 0 inserts document/chunk/FTS rows inside ingest before piece 1 pauses.
+        const encoder = new TextEncoder()
+        const pieces = Array.from({ length: 4 }, (_, index) =>
+          encoder.encode(`bravo fresh piece ${index} ${"x".repeat(2020)}\n`),
+        )
+        const totalSize = pieces.reduce((sum, piece) => sum + piece.length, 0)
+        const flag = { reason: undefined as string | undefined }
+        const pulled: number[] = []
+        let attempts = 0
+        const entries: ReadonlyArray<RepoSearchSource.Entry> = [
+          { path: "a.md", size: Buffer.byteLength("alpha steady\n"), mtime: 0 },
+          { path: "b.md", size: totalSize, mtime: 1 },
+        ]
+        const source: RepoSearchSource.Source = {
+          ...files.source,
+          inventory: oneByOne(entries),
+          read: (relative) => {
+            if (relative !== "b.md") return files.source.read(relative)
+            return Stream.unwrap(
+              Effect.sync(() => {
+                const attempt = ++attempts
+                pulled.push(0)
+                const targetAttempt = phase === "inspect" ? 1 : 2
+                return oneByOne(pieces, (_piece, index) => {
+                  pulled[attempt - 1] = pulled[attempt - 1]! + 1
+                  if (attempt === targetAttempt && index === 1) flag.reason = "idle"
+                })
+              }),
+            )
+          },
+        }
+
+        const paused = yield* store.reconcile(source, { pause: Effect.sync(() => flag.reason) })
+        // S2/S3 oracle: stopped mid-stream without marking unreadable, preserving old document and rolling back ingest.
+        expect(paused.paused).toBe("idle")
+        expect(paused).toMatchObject({ unreadable: 0, removed: 0 })
+        expect(paused.status).toMatchObject({
+          scan: "partial",
+          scanError: "paused: idle",
+          scannedAt: beforeScannedAt,
+          files: 2,
+          unreadable: 0,
+        })
+        if (phase === "inspect") {
+          expect(attempts).toBe(1)
+          expect(pulled[0]).toBeLessThanOrEqual(2)
+        }
+        if (phase === "ingest") {
+          expect(attempts).toBe(2)
+          expect(pulled[0]).toBe(4)
+          expect(pulled[1]).toBeLessThanOrEqual(2)
+        }
+        expect(tableCounts(database)).toEqual(beforeCounts)
+        expect(fileDocIDs(database)["b.md"]).toBe(beforeDoc)
+        expect((yield* store.search({ root: ref(files.source), query: "bravo old marker" })).hits[0]?.path).toBe("b.md")
+        expect((yield* store.search({ root: ref(files.source), query: "piece" })).hits).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("reconcile pre-work pause never subscribes inventory and leaves a complete root untouched", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      const files = memory("/virtual/pause-prework", { "a.md": "alpha steady\n" })
+      const initial = yield* store.reconcile(files.source)
+      expect(initial.status).toMatchObject({ scan: "complete", files: 1 })
+      const beforeRoot = inspect(database, (db) =>
+        db.query("SELECT generation, scan, scan_error, scanned_at, unreadable FROM root").get(),
+      )
+      yield* TestClock.adjust("10 seconds")
+
+      let subscribed = 0
+      const wrapped: RepoSearchSource.Source = {
+        ...files.source,
+        inventory: Stream.unwrap(
+          Effect.sync(() => {
+            subscribed++
+            return files.source.inventory
+          }),
+        ),
+      }
+      const paused = yield* store.reconcile(wrapped, { pause: Effect.succeed("idle") })
+      // S5 oracle: zero inventory subscriptions, zero mutations to root generation/scan/scanned_at.
+      expect(paused).toMatchObject({
+        paused: "idle",
+        unchanged: 0,
+        hashed: 0,
+        chunked: 0,
+        reused: 0,
+        removed: 0,
+        skipped: 0,
+        unreadable: 0,
+        status: { scan: "complete", files: 1, unreadable: 0 },
+      })
+      expect(paused.status.scanError).toBeUndefined()
+      expect(subscribed).toBe(0)
+      expect(
+        inspect(database, (db) =>
+          db.query("SELECT generation, scan, scan_error, scanned_at, unreadable FROM root").get(),
+        ),
+      ).toEqual(beforeRoot)
+    }),
+  )
 })
+
+const oneByOne = <A>(items: ReadonlyArray<A>, before?: (item: A, index: number) => void): Stream.Stream<A> =>
+  items.reduce<Stream.Stream<A>>(
+    (stream, item, index) =>
+      Stream.concat(
+        stream,
+        Stream.fromEffect(
+          Effect.sync(() => {
+            before?.(item, index)
+            return item
+          }),
+        ),
+      ),
+    Stream.empty,
+  )
+
+const fileDocIDs = (file: string) =>
+  Object.fromEntries(
+    (
+      inspect(file, (db) => db.query("SELECT path, document_id FROM file ORDER BY path").all()) as Array<{
+        path: string
+        document_id: number
+      }>
+    ).map((row) => [row.path, row.document_id]),
+  )
 
 const fakeRgSpawner = (stdout: string) =>
   ChildProcessSpawner.make(() =>

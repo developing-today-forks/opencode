@@ -63,6 +63,15 @@ warming and covers only committed progress. This bounds the reconciliation wait,
 inference: a running native batch is not preemptible. A failed reconciliation must not label the
 previous complete scan as current.
 
+Lexical scanning checks activity before each entry and between read pieces in both hashing and
+ingestion. A foreground caller without an active Session may make progress while its timed wait is
+open; missing-root recovery shares the same five-second deadline. Once no foreground waiter or
+requesting Session remains active, scanning records a resumable partial pause, rolls back an
+unfinished file, retains completed files and unseen old mappings, and does no pruning or embedding.
+A new search or Session-start event resumes the dirty root by stat without rehashing committed files.
+Expected snapshot-inspection failures likewise stay typed pauses or lexical fallbacks, not defects
+that terminate the root worker.
+
 ## Retrieval and resource bounds
 
 The first implementation uses SQLite FTS5 BM25 for path/body lexical retrieval and exact streamed
