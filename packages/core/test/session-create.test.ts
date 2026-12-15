@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Effect, Layer, Schedule, Stream } from "effect"
+import { Cause, DateTime, Effect, Layer, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Money } from "@opencode/schema/money"
 import { Shell } from "@opencode/schema/shell"
@@ -30,7 +30,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionFleetContext } from "@opencode/core/session/fleet-context"
-import { SessionTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { Workspace } from "@opencode/core/workspace"
@@ -1882,6 +1882,44 @@ describe("SessionTransfer", () => {
       expect(exit._tag).toBe("Failure")
       expect((yield* session.get(existing.id)).title).toBe("Existing")
       expect(yield* session.messages({ sessionID: existing.id })).toEqual([])
+    }),
+  )
+
+  it.effect("concurrent imports sharing a message ID yield one typed conflict and no partial rows (#3108)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const { db } = yield* Database.Service
+      const template = yield* session.create({ location, title: "Race template" })
+      const sharedID = SessionMessage.ID.create()
+      const message = {
+        id: sharedID,
+        type: "user" as const,
+        text: "Shared",
+        time: { created: DateTime.makeUnsafe(1) },
+      }
+      const firstID = Session.ID.create()
+      const secondID = Session.ID.create()
+      const attempt = (id: Session.ID) =>
+        transfer.import({ data: { info: { ...template, id }, messages: [message] }, location }).pipe(Effect.exit)
+      const exits = yield* Effect.all([attempt(firstID), attempt(secondID)], { concurrency: "unbounded" })
+
+      expect(exits.filter((exit) => exit._tag === "Success")).toHaveLength(1)
+      const failure = exits.find((exit) => exit._tag === "Failure")
+      if (!failure || failure._tag !== "Failure") throw new Error("Expected exactly one failed import")
+      expect(Cause.squash(failure.cause)).toBeInstanceOf(SessionTransfer.MessageConflictError)
+
+      const winnerID = exits[0]!._tag === "Success" ? firstID : secondID
+      const loserID = winnerID === firstID ? secondID : firstID
+      expect((yield* session.messages({ sessionID: winnerID })).map((item) => item.id)).toEqual([sharedID])
+      expect(yield* session.get(loserID).pipe(Effect.exit)).toMatchObject({ _tag: "Failure" })
+      const rows = yield* db
+        .select({ id: SessionMessageTable.id, session_id: SessionMessageTable.session_id })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, sharedID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toEqual([{ id: sharedID, session_id: winnerID }])
     }),
   )
 
