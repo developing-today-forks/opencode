@@ -210,14 +210,17 @@ export const GoogleAIPlanPlugin = define({
               () => new Error(googleAIPlanErrorOversizedMessage),
             ),
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-        }).pipe(Effect.either)
-        const text = inspected._tag === "Right" ? inspected.right : undefined
-        if (inspected._tag === "Left" && inspected.left.message !== googleAIPlanErrorOversizedMessage)
+        }).pipe(
+          Effect.map((text) => ({ text }) as const),
+          Effect.catch((error) => Effect.succeed({ error } as const)),
+        )
+        const text = "text" in inspected ? inspected.text : undefined
+        if ("error" in inspected && inspected.error.message !== googleAIPlanErrorOversizedMessage)
           // A read failure is not an oversized body (#3191): keep the original
           // error visible instead of collapsing it into the oversized outcome.
           yield* Effect.logWarning("Google AI Plan error response body could not be read", {
             status,
-            cause: inspected.left,
+            cause: inspected.error,
           })
         if (text === undefined) {
           const retryAfterHeader = event.response.headers.get("retry-after")
