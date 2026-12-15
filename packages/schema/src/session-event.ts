@@ -55,6 +55,8 @@ export const Created = Event.durable({
     /** Fleet correlation id captured from the host environment; never contains credentials. */
     fleetCtxID: Schema.String.pipe(optional),
     subagentPolicy: SessionSubagentPolicy.pipe(optional),
+    /** Fork ancestry restored by a session transfer import; live forks are created by `session.forked` instead. */
+    fork: Schema.Struct({ sessionID: SessionID, boundary: SessionFork.Boundary }).pipe(optional),
     permissions: Permission.Ruleset.pipe(optional),
     /** Detached (non-interactive) mode, resolved at creation including inheritance from a parent. */
     detached: Schema.Literal(true).pipe(optional),

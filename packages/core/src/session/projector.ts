@@ -1073,6 +1073,8 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
             project_id: event.data.projectID,
             workspace_id: event.data.location.workspaceID ?? null,
             parent_id: event.data.parentID,
+            fork_session_id: event.data.fork?.sessionID,
+            fork_boundary: event.data.fork?.boundary,
             slug: event.data.slug,
             directory: event.data.location.directory,
             path: event.data.subpath,
