@@ -3173,6 +3173,17 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  // Oracle: the actual append hook must preserve family guidance but emit the
+  // self-switch capability only once in the model's final system message.
+  scenario("keeps self-model guidance once when a family prompt is appended", function* (s) {
+    s.currentModel = LanguageModel.make({ id: "claude-test", provider: "fake", api: OpenAIChat.api })
+    yield* s.llm.push(TestLLM.text("Done", "append-model-guidance"))
+    yield* s.runPrompt("First")
+    const text = s.requests.at(-1)?.system.map((part) => part.text).join("\n")
+    expect(text).toContain("# Code comments")
+    expect(text?.split("You can switch your own model")).toHaveLength(2)
+  })
+
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
     s.currentModel = LanguageModel.make({
       id: "gpt-5",

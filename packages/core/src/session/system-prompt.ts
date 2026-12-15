@@ -3,6 +3,18 @@ export * as SessionSystemPrompt from "./system-prompt.js"
 import PROMPT from "./runner/prompt/system.txt"
 import DELEGATION_PROMPT from "./runner/prompt/delegation.txt"
 
+const modelSwitchLine = DELEGATION_PROMPT.split("\n").find((line) => line.includes("`opencode.session_switch_model`"))
+
+/** One shared capability line, including templates without delegation and append-mode prompts. */
+export function withModelSwitchGuidance(prompt: string) {
+  if (!modelSwitchLine) throw new Error("Shared delegation must include self-model switch guidance")
+  const lines = prompt.split("\n")
+  const first = lines.indexOf(modelSwitchLine)
+  return first < 0
+    ? `${prompt.trimEnd()}\n\n${modelSwitchLine}`
+    : lines.filter((line, index) => line !== modelSwitchLine || index === first).join("\n")
+}
+
 export function make(tools: string[]) {
   return render(PROMPT, tools)
 }
@@ -25,7 +37,9 @@ export function render(prompt: string, tools: string[]) {
       "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
     )
   }
-  return prompt
-    .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
-    .replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))
+  return withModelSwitchGuidance(
+    prompt
+      .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
+      .replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n")),
+  )
 }
