@@ -203,6 +203,52 @@ test("a canceled active caller stops waiting while its operation still owns the 
   await run.backend.dispose()
 })
 
+test("a call canceled during worker acquisition never sends its input to the acquired worker", async () => {
+  const loading = deferred()
+  const run = harness({ loadGate: loading.promise })
+  const controller = new AbortController()
+  const canceled = observe(run.backend.embed(input("c1"), { signal: controller.signal }))
+  await until(() => run.state.loads === 1)
+  controller.abort()
+  await flush()
+  expect(canceled.settled).toBe(true)
+  expect(canceled.error).toBeDefined()
+  const surviving = run.backend.embed(input("s1"))
+  // The acquisition already started; it may finish, but the canceled input must not be dispatched.
+  loading.resolve()
+  await until(() => run.calls.length > 0)
+  expect(starts(run.log)).toEqual(["s1"])
+  await run.finish("s1")
+  expect((await surviving).vectors).toEqual([[1, 1]])
+  expect(starts(run.log)).toEqual(["s1"])
+  expect(run.state.loads).toBe(1)
+  await run.backend.dispose()
+})
+
+test("a call canceled while the previous snapshot releases loads nothing", async () => {
+  const gate = deferred()
+  let holdRelease = false
+  const run = harness({ releaseGate: () => (holdRelease ? gate.promise : Promise.resolve()) })
+  const first = run.backend.embed(input("a1", "/one"))
+  await until(() => run.calls.length === 1)
+  const controller = new AbortController()
+  const canceled = observe(run.backend.embed(input("b1", "/two"), { signal: controller.signal }))
+  holdRelease = true
+  await run.finish("a1")
+  await first
+  await flush()
+  expect(run.state.releases).toBe(0)
+  controller.abort()
+  await flush()
+  expect(canceled.settled).toBe(true)
+  gate.resolve()
+  await flush()
+  expect(run.state.releases).toBe(1)
+  expect(run.state.loads).toBe(1)
+  expect(starts(run.log)).toEqual(["a1"])
+  await run.backend.dispose()
+})
+
 test("a different snapshot waits for the previous worker's release before loading", async () => {
   const gate = deferred()
   let holdRelease = false

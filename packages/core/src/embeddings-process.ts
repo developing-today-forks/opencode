@@ -18,13 +18,16 @@ const SHUTDOWN_TIMEOUT = 5000
 export const embeddingWorkerCommand = (executable: string, compiled: boolean) =>
   compiled ? [executable] : [executable, fileURLToPath(new URL("./embeddings-worker.ts", import.meta.url))]
 
-const startWorker = async (): Promise<EmbeddingWorker> => {
+/** Internal: starts one stdio worker. `command` exists for transport tests; production uses the default. */
+export const startEmbeddingWorker = async (
+  command = embeddingWorkerCommand(process.execPath, Bun.embeddedFiles.length > 0),
+): Promise<EmbeddingWorker> => {
   // Do not hand provider credentials to a worker that only needs local files and native libraries.
   const env: Record<string, string> = {}
   for (const name of ["PATH", "HOME", "TMPDIR", "NODE_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"])
     if (process.env[name] !== undefined) env[name] = process.env[name]!
   if (Bun.embeddedFiles.length > 0) env.OPENCODE_EMBEDDING_WORKER = "1"
-  const child = Bun.spawn(embeddingWorkerCommand(process.execPath, Bun.embeddedFiles.length > 0), {
+  const child = Bun.spawn(command, {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
@@ -185,7 +188,7 @@ export const createNativeProcessEmbedder = (
   let current: string | undefined
   let disposed = false
   const load = async () => {
-    const worker = await (options.load ?? startWorker)()
+    const worker = await (options.load ?? startEmbeddingWorker)()
     workers.add(worker)
     return worker
   }
@@ -199,10 +202,14 @@ export const createNativeProcessEmbedder = (
       return queue.run(async () => {
         // The queue runs one job at a time, so no other worker is in use; release it before loading this one.
         if (current !== undefined && current !== key) await cache.dispose()
+        // A caller can abort while this job waits for that release or for worker acquisition; it has
+        // dispatched nothing yet, so skip new native work. Dispatched inference keeps the queue until it settles.
         if (disposed) throw disposedError()
+        request.signal?.throwIfAborted()
         current = key
         return cache.use(key, load, async (worker) => {
           if (disposed) throw disposedError()
+          request.signal?.throwIfAborted()
           try {
             return await worker.embed({
               ...input,
