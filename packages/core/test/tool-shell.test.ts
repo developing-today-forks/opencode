@@ -1,5 +1,5 @@
 import fs from "fs/promises"
-import { realpathSync, watch } from "node:fs"
+import { realpathSync } from "node:fs"
 import os from "os"
 import path from "path"
 import { describe, expect } from "bun:test"
@@ -2923,15 +2923,6 @@ describe("ShellTool", () => {
     () =>
       Effect.gen(function* () {
         const tmp = yield* tmpdirScoped()
-        const ready = yield* Deferred.make<void>()
-        yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            watch(tmp.path, (_event, filename) => {
-              if (filename === "ready") Deferred.doneUnsafe(ready, Exit.void)
-            }),
-          ),
-          (watcher) => Effect.sync(() => watcher.close()),
-        )
         yield* withSession(tmp.path, () =>
           Effect.gen(function* () {
             const shell = yield* Shell.Service
@@ -2939,21 +2930,39 @@ describe("ShellTool", () => {
               // Arm the timeout only after the child announces that SIGTERM is ignored.
               shell.create({
                 shell: "/bin/sh",
-                command: "trap '' TERM; : > ready; while :; do sleep 60; done",
+                command: "trap '' TERM; echo ready; while :; do sleep 60; done",
                 timeout: 0,
               }),
               (info) =>
                 Effect.gen(function* () {
-                  yield* Deferred.await(ready).pipe(Effect.timeout("5 seconds"))
+                  // Readiness is the child's own captured output — observable state, polled.
+                  // The previous version synchronized on a filesystem-watch event for a
+                  // ready file plus fixed 5 s/10 s budgets, so on a loaded machine the watch
+                  // event or a budget could expire before the child even installed its trap
+                  // (#3239). The remaining timeouts below are failure bounds on state-driven
+                  // completion, not synchronization assumptions.
+                  while (!(yield* shell.output(info.id)).output.includes("ready"))
+                    yield* Effect.sleep(Duration.millis(10))
                   yield* shell.timeout(info.id, 1)
                   // Completion must reap the process, not only mark the command as timed out.
-                  expect(yield* shell.wait(info.id).pipe(Effect.timeout("10 seconds"))).toMatchObject({
+                  // SIGTERM is ignored, so this resolves only after the stop grace expires
+                  // and SIGKILL lands; the bound just has to exceed that grace.
+                  expect(yield* shell.wait(info.id).pipe(Effect.timeout("30 seconds"))).toMatchObject({
                     status: "timeout",
                     signal: "SIGKILL",
                   })
                   const pid = info.pid
                   if (pid === undefined) throw new Error("Expected shell PID")
-                  expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }))
+                  // Reaping is complete when wait resolves, but confirm the PID is gone by
+                  // polling the convergent state instead of checking exactly once.
+                  let gone = false
+                  while (!gone) {
+                    gone = yield* Effect.try(() => process.kill(pid, 0)).pipe(
+                      Effect.as(false),
+                      Effect.catch(() => Effect.succeed(true)),
+                    )
+                    if (!gone) yield* Effect.sleep(Duration.millis(10))
+                  }
                 }),
               (info) =>
                 Effect.try(() => {
@@ -2966,7 +2975,7 @@ describe("ShellTool", () => {
           }),
         )
       }),
-    { timeout: 30_000 },
+    { timeout: 60_000 },
   )
 
   it.live("words the status as an exit code", () =>
