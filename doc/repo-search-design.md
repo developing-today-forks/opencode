@@ -65,6 +65,11 @@ cosine ranking over current document chunks. FTS5 is a repository-specific lexic
 it is not a modification of Code Mode's tool ranker, nor a claim to exactly reproduce the benchmark's
 tool-ranker adaptation. Known-answer repository fixtures must exercise the complete production path.
 
+BM25 term statistics belong to the shared, deduplicated chunk corpus. The root filters returned files
+and the per-query normalization population, not inverse document frequencies. Indexing unrelated new
+content can therefore change a root's lexical ranking. The rerun likewise passed the complete index
+to its lexical ranker while filtering candidate files by root; root-local IDF invariance is not assumed.
+
 Initial bounds are **2,000 UTF-8 bytes per content chunk**, **8 inputs and 16 KiB of input text per
 background batch**. These are conservative engineering defaults, not measured optimums. Bound
 database pages and result snippets too; do not retain all bodies or vectors in JavaScript. At 768
