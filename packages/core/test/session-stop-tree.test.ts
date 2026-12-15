@@ -42,6 +42,32 @@ const fakeJobs = {
   cancelSession: () => Effect.succeed([]),
 } as unknown as Job.Interface
 
+// A broken list implementation whose pages are always full (200 entries) and whose next cursor
+// is produced by `next(call)`: the traversal can never prove it reached the end of the children.
+function fullPageSessions(next: (call: number) => string | undefined, interrupted: SessionSchema.ID[]) {
+  let calls = 0
+  const list: Session.Interface["list"] = () =>
+    Effect.sync(() => {
+      calls++
+      return {
+        data: Array.from({ length: 200 }, (_, index) => ({ id: id(`child-${calls}-${index}`) }) as SessionSchema.Info),
+        cursor: { next: next(calls) as unknown as ListCursor | undefined },
+      }
+    })
+
+  return {
+    list,
+    inbox: () => Effect.succeed([]),
+    cancelInbox: () => Effect.void,
+    interrupt: (sessionID: SessionSchema.ID) =>
+      Effect.sync(() => {
+        interrupted.push(sessionID)
+      }),
+    wait: () => Effect.void,
+    active: Effect.succeed(new Set<SessionSchema.ID>()),
+  } as unknown as Session.Interface
+}
+
 describe("SessionStopTree", () => {
   test("stops children beyond the first list page", async () => {
     const parent = id("parent")
@@ -66,5 +92,33 @@ describe("SessionStopTree", () => {
     )
 
     expect(interrupted.filter((entry) => entry !== parent)).toEqual(childIDs)
+  })
+
+  test("surfaces a missing cursor on a full page instead of returning partial children", async () => {
+    const parent = id("parent")
+    const interrupted: SessionSchema.ID[] = []
+
+    await expect(
+      Effect.runPromise(
+        SessionStopTree.make(fullPageSessions(() => undefined, interrupted), fakeJobs).stopTree(parent),
+      ),
+    ).rejects.toThrow("did not advance")
+    // The incomplete traversal is not treated as a completed stop.
+    expect(interrupted).toEqual([])
+  })
+
+  test("surfaces a repeated cursor instead of returning partial children", async () => {
+    const parent = id("parent")
+    const interrupted: SessionSchema.ID[] = []
+
+    await expect(
+      Effect.runPromise(
+        SessionStopTree.make(
+          fullPageSessions(() => "200", interrupted),
+          fakeJobs,
+        ).stopTree(parent),
+      ),
+    ).rejects.toThrow("did not advance")
+    expect(interrupted).toEqual([])
   })
 })
