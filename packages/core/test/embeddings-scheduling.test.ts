@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createNativeProcessEmbedder } from "../src/embeddings-process"
 import type { EmbeddingClock } from "../src/embeddings-cache"
@@ -13,6 +13,12 @@ class Clock implements EmbeddingClock {
     return () => {
       this.tasks.delete(action)
     }
+  }
+  /** Expires every scheduled idle timer. */
+  fire() {
+    const tasks = [...this.tasks]
+    this.tasks.clear()
+    for (const task of tasks) task()
   }
 }
 
@@ -59,19 +65,26 @@ const observe = <Value>(promise: Promise<Value>) => {
 }
 
 const harness = (
-  options: { maxPending?: number; releaseGate?: () => Promise<void>; loadGate?: Promise<void> } = {},
+  options: {
+    maxPending?: number
+    releaseGate?: () => Promise<void>
+    loadGate?: Promise<void>
+    failLoad?: () => boolean
+  } = {},
 ) => {
   const log: string[] = []
   const calls: { text: string; worker: number; finish: () => void }[] = []
   const state = { loads: 0, alive: 0, maxAlive: 0, active: 0, maxActive: 0, releases: 0 }
+  const clock = new Clock()
   const backend = createNativeProcessEmbedder({
-    clock: new Clock(),
+    clock,
     idleMs: () => 10,
     maxPending: options.maxPending,
     load: async () => {
       const worker = ++state.loads
       log.push(`load ${worker}`)
       await options.loadGate
+      if (options.failLoad?.()) throw new Error("spawn failed")
       state.alive++
       state.maxAlive = Math.max(state.maxAlive, state.alive)
       let alive = true
@@ -119,7 +132,7 @@ const harness = (
     await until(() => calls.some((call) => call.text === text))
     calls.find((call) => call.text === text)!.finish()
   }
-  return { backend, log, calls, state, finish }
+  return { backend, log, calls, state, finish, clock }
 }
 
 const starts = (log: string[]) => log.filter((entry) => entry.startsWith("start ")).map((entry) => entry.slice(6))
@@ -321,6 +334,131 @@ test("the waiting queue is bounded and a canceled entry frees its place", async 
   await Promise.all([active, queued, admitted])
   expect(starts(run.log)).toEqual(["a1", "q1", "q4"])
   await run.backend.dispose()
+})
+
+test("a full queue displaces its newest waiting background call to admit an interactive one", async () => {
+  const run = harness({ maxPending: 2 })
+  const active = run.backend.embed(input("b0"), { priority: "background" })
+  await until(() => run.calls.length === 1)
+  const b1 = run.backend.embed(input("b1"), { priority: "background" })
+  const controller = new AbortController()
+  const b2 = observe(run.backend.embed(input("b2"), { priority: "background", signal: controller.signal }))
+  await flush()
+  expect(getEventListeners(controller.signal, "abort")).toHaveLength(1)
+  const i1 = run.backend.embed(input("i1"), { priority: "interactive" })
+  await flush()
+  expect(b2.settled).toBe(true)
+  expect(String(b2.error)).toContain("displaced")
+  expect(getEventListeners(controller.signal, "abort")).toHaveLength(0)
+  // Still full of waiting work, so later background calls are refused rather than displacing anything.
+  const late = observe(run.backend.embed(input("b3"), { priority: "background" }))
+  await flush()
+  expect(String(late.error)).toContain("queue is full")
+  await run.finish("b0")
+  await run.finish("i1")
+  await run.finish("b1")
+  expect((await active).vectors).toEqual([[1, 0]])
+  expect((await i1).vectors).toEqual([[1, 1]])
+  expect((await b1).vectors).toEqual([[1, 1]])
+  expect(starts(run.log)).toEqual(["b0", "i1", "b1"])
+  await run.backend.dispose()
+})
+
+test("a queue full of waiting interactive calls refuses another interactive call", async () => {
+  const run = harness({ maxPending: 1 })
+  const active = run.backend.embed(input("i0"))
+  await until(() => run.calls.length === 1)
+  const waiting = run.backend.embed(input("i1"))
+  const refused = observe(run.backend.embed(input("i2")))
+  await flush()
+  expect(String(refused.error)).toContain("queue is full")
+  await run.finish("i0")
+  await run.finish("i1")
+  await Promise.all([active, waiting])
+  expect(starts(run.log)).toEqual(["i0", "i1"])
+  await run.backend.dispose()
+})
+
+// A same-key reload waits inside the cache for the idle worker's release; the key-switch check never sees it.
+const idleReleasing = async (gate: Promise<void>) => {
+  let hold = false
+  const run = harness({ releaseGate: () => (hold ? gate : Promise.resolve()) })
+  const first = run.backend.embed(input("a1"))
+  await run.finish("a1")
+  await first
+  hold = true
+  run.clock.fire()
+  await flush()
+  expect(run.state.releases).toBe(0)
+  return run
+}
+
+test("disposal during a same-key idle release wait loads no new worker", async () => {
+  const gate = deferred()
+  const run = await idleReleasing(gate.promise)
+  const second = observe(run.backend.embed(input("a2")))
+  await flush()
+  expect(run.state.loads).toBe(1)
+  const disposed = run.backend.dispose()
+  gate.resolve()
+  await disposed
+  await flush()
+  expect(second.settled).toBe(true)
+  expect(second.error).toBeDefined()
+  expect(run.state.loads).toBe(1)
+  expect(run.state.alive).toBe(0)
+  expect(starts(run.log)).toEqual(["a1"])
+})
+
+test("a call aborted during a same-key idle release wait loads no new worker", async () => {
+  const gate = deferred()
+  const run = await idleReleasing(gate.promise)
+  const controller = new AbortController()
+  const second = observe(run.backend.embed(input("a2"), { signal: controller.signal }))
+  await flush()
+  controller.abort()
+  await flush()
+  expect(second.settled).toBe(true)
+  gate.resolve()
+  await flush()
+  expect(run.state.loads).toBe(1)
+  expect(run.state.alive).toBe(0)
+  expect(starts(run.log)).toEqual(["a1"])
+  await run.backend.dispose()
+  expect(run.state.loads).toBe(1)
+  expect(run.state.alive).toBe(0)
+})
+
+test("disposal during a started load that fails resolves and leaves no worker", async () => {
+  // The cache logs a release failure when a discarded entry's load rejects; disposal must not provoke one.
+  const warn = spyOn(console, "warn").mockImplementation(() => {})
+  try {
+    const loading = deferred()
+    const run = harness({ loadGate: loading.promise, failLoad: () => true })
+    const pending = observe(run.backend.embed(input("a1")))
+    await until(() => run.state.loads === 1)
+    const disposed = observe(run.backend.dispose())
+    loading.resolve()
+    await flush()
+    expect(disposed.settled).toBe(true)
+    expect(disposed.error).toBeUndefined()
+    expect(String(pending.error)).toContain("spawn failed")
+    expect(run.state.alive).toBe(0)
+    expect(warn).not.toHaveBeenCalled()
+  } finally {
+    warn.mockRestore()
+  }
+})
+
+test("disposal before a dispatched job's load is invoked never invokes it", async () => {
+  const run = harness()
+  const pending = observe(run.backend.embed(input("a1")))
+  const disposed = observe(run.backend.dispose())
+  await flush()
+  expect(disposed.settled).toBe(true)
+  expect(disposed.error).toBeUndefined()
+  expect(String(pending.error)).toContain("disposed")
+  expect(run.state.loads).toBe(0)
 })
 
 test("disposal stops active work, rejects queued calls, removes listeners and loads nothing later", async () => {

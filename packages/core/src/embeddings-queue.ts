@@ -26,9 +26,18 @@ export class EmbeddingQueue {
   ): Promise<Result> {
     if (this.closed) return Promise.reject(this.closed)
     if (options.signal?.aborted) return Promise.reject(aborted(options.signal.reason))
-    if (this.waiting.interactive.length + this.waiting.background.length >= this.limit)
-      return Promise.reject(new Error(`Native embedding queue is full (${this.limit} waiting requests)`))
-    const queue = this.waiting[options.priority ?? "interactive"]
+    const priority = options.priority ?? "interactive"
+    if (this.waiting.interactive.length + this.waiting.background.length >= this.limit) {
+      // Interactive work is never refused only because background work is waiting: the newest waiting
+      // background call gives up its place and its caller retries later. An active job is never displaced.
+      const displaced = priority === "interactive" ? this.waiting.background.pop() : undefined
+      if (!displaced)
+        return Promise.reject(new Error(`Native embedding queue is full (${this.limit} waiting requests)`))
+      displaced.reject(
+        new Error("Native embedding queue is full; a waiting background request was displaced by interactive work"),
+      )
+    }
+    const queue = this.waiting[priority]
     const signal = options.signal
     return new Promise<Result>((resolve, reject) => {
       const settle = (action: () => void) => {

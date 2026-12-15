@@ -186,6 +186,7 @@ export const createNativeProcessEmbedder = (
   })
   const queue = new EmbeddingQueue(options.maxPending)
   let current: string | undefined
+  let running: string | undefined
   let disposed = false
   const load = async () => {
     const worker = await (options.load ?? startEmbeddingWorker)()
@@ -199,17 +200,24 @@ export const createNativeProcessEmbedder = (
       const key = JSON.stringify(
         request.identity === undefined ? [snapshot, graph] : [snapshot, graph, request.identity],
       )
+      // A caller can abort, or the broker be disposed, while this job waits for a release or a worker.
+      // Until inference is dispatched there is nothing to own, so skip any native work not yet started.
+      const proceed = () => {
+        if (disposed) throw disposedError()
+        request.signal?.throwIfAborted()
+      }
       return queue.run(async () => {
         // The queue runs one job at a time, so no other worker is in use; release it before loading this one.
         if (current !== undefined && current !== key) await cache.dispose()
-        // A caller can abort while this job waits for that release or for worker acquisition; it has
-        // dispatched nothing yet, so skip new native work. Dispatched inference keeps the queue until it settles.
-        if (disposed) throw disposedError()
-        request.signal?.throwIfAborted()
         current = key
-        return cache.use(key, load, async (worker) => {
-          if (disposed) throw disposedError()
-          request.signal?.throwIfAborted()
+        // The cache defers this load behind any same-key idle release still in progress.
+        const acquire = () => {
+          proceed()
+          return load()
+        }
+        return cache.use(key, acquire, async (worker) => {
+          proceed()
+          running = key
           try {
             return await worker.embed({
               ...input,
@@ -218,6 +226,8 @@ export const createNativeProcessEmbedder = (
           } catch (error) {
             if (!worker.alive) cache.discard(key)
             throw error
+          } finally {
+            running = undefined
           }
         })
       }, request)
@@ -227,11 +237,12 @@ export const createNativeProcessEmbedder = (
     },
     pids: () => [...workers].filter((worker) => worker.alive && worker.pid !== undefined).map((worker) => worker.pid!),
     settled: () => cache.settled(),
-    /** Terminal: rejects waiting calls, stops the active worker instead of waiting out its request, and loads nothing later. */
+    /** Terminal: rejects waiting calls, stops a dispatched inference instead of waiting out its request,
+     * lets a load already started settle (then releases it), and starts no load later. */
     dispose: async () => {
       disposed = true
       const active = queue.close(disposedError())
-      if (current !== undefined) cache.discard(current)
+      if (running !== undefined) cache.discard(running)
       await active
       await cache.dispose()
     },
