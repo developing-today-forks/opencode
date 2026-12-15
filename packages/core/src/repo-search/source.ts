@@ -7,6 +7,7 @@ import path from "node:path"
 import { Effect, Fiber, Schema, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { collectStream } from "@opencode/util/process"
 
 export interface Entry {
@@ -295,19 +296,23 @@ const inventory = (root: string, rg: string, spawner: ChildProcessSpawner["Servi
   Stream.unwrap(
     Effect.gen(function* () {
       const scanError = (cause: unknown) => new ScanError({ message: `ripgrep inventory failed: ${String(cause)}` })
+      // Ripgrep emits a finite file inventory and leaves no descendant holding stdout; keep draining after exit so
+      // slow per-file indexing cannot silently truncate paths under the spawner's default post-exit deadline.
       const handle = yield* spawner
         .spawn(ChildProcess.make(rg, RG_ARGS, { cwd: root, extendEnv: true, stdin: "ignore" }))
-        .pipe(Effect.mapError(scanError))
+        .pipe(Effect.provideService(CrossSpawnSpawner.PostExitDrainMs, false), Effect.mapError(scanError))
       const stderr = yield* collectStream(handle.stderr, 4096).pipe(
         Effect.map((output) => output.buffer.toString("utf8").trim()),
         Effect.orElseSucceed(() => ""),
         Effect.forkScoped,
       )
+      let trailing = false
       const finish = Effect.gen(function* () {
         const code = yield* handle.exitCode.pipe(Effect.mapError(scanError))
         // 1 means no files; 2 means some directory or ignore file could not be read.
-        if (code === 0 || code === 1) return
-        return yield* new ScanError({ message: `ripgrep exited ${code}: ${yield* Fiber.join(stderr)}` })
+        if (code !== 0 && code !== 1)
+          return yield* new ScanError({ message: `ripgrep exited ${code}: ${yield* Fiber.join(stderr)}` })
+        if (trailing) return yield* new ScanError({ message: "ripgrep inventory ended with an incomplete path" })
       })
       return handle.stdout.pipe(
         Stream.mapError(scanError),
@@ -321,7 +326,13 @@ const inventory = (root: string, rg: string, spawner: ChildProcessSpawner["Servi
             if (end < 0) return [joined, []]
             return [joined.slice(end + 1), splitNul(joined.subarray(0, end))]
           },
-          { onHalt: (carry) => (carry.length > 0 ? [carry] : []) },
+          {
+            onHalt: (carry) => {
+              // Every complete `--null` record ends with NUL; trailing bytes mean the stream was truncated.
+              if (carry.length > 0) trailing = true
+              return []
+            },
+          },
         ),
         Stream.mapEffect((bytes) => entry(root, bytes)),
         Stream.filter((value) => value !== undefined),

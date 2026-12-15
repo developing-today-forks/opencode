@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Fiber, Stream } from "effect"
-import { ChildProcessSpawner } from "effect/process"
+import { Effect, Fiber, Scheduler, Sink, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { RepoSearchSource } from "../src/repo-search/source"
 import { RepoSearchStore } from "../src/repo-search/store"
 import { tmpdir } from "./fixture/tmpdir"
+import { drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(CrossSpawnSpawner.node))
@@ -625,7 +626,112 @@ describeLocal("repository index over a local fixture", () => {
       expect(tail.hits[0]?.text).toContain('"tail":"ZEBRA_TAIL_7781"')
     }),
   )
+
+  it.effect("drains a finite rg inventory completely when per-file indexing outlives the default post-exit bound", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      // 20 real files on disk plus ~240 KiB of skipped asset paths between first.md and tail-*.md so the child's
+      // NUL-delimited output exceeds Bun's 128 KiB stream+PassThrough buffer while staying fast on CI:
+      // the child exits 0 while proc.stdout still holds unread tail-*.md paths and proc.on("close") stays pending.
+      const tailFiles = Array.from({ length: 20 }, (_, index) => `tail-${String(index).padStart(2, "0")}.md`)
+      const files: Record<string, string> = {
+        "first.md": "kestrel first\n",
+        ...Object.fromEntries(tailFiles.map((file, index) => [file, `kestrel tail ${index}\n`])),
+      }
+      yield* write(root, files)
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const initial = yield* local(root)
+      expect((yield* store.reconcile(initial)).status).toMatchObject({ scan: "complete", files: tailFiles.length + 1 })
+
+      // Bump first.md so reconcile reads it before pulling the rest of the child's stdout.
+      const bumped = new Date(Date.now() + 60_000)
+      yield* Effect.promise(() => fs.utimes(path.join(root, "first.md"), bumped, bumped))
+
+      // Deterministic real-process handshake through the real CrossSpawnSpawner (preserving PostExitDrainMs from
+      // RepoSearchSource.local): emit first.md\0, wait for first.md's read to start, then write ~260 KiB and exit 0.
+      const release = path.join(dir, "release")
+      const payload = path.join(dir, "tail.bin")
+      const padding = Array.from(
+        { length: 2600 },
+        (_, index) => `${"assets/".repeat(18)}sprite-${String(index).padStart(4, "0")}.png`,
+      )
+      yield* Effect.promise(() => fs.writeFile(payload, `${[...padding, ...tailFiles].join("\0")}\0`))
+      const script = [
+        'const fs = require("node:fs")',
+        'process.stdout.write("first.md\\0")',
+        `const timer = setInterval(() => {`,
+        `  if (!fs.existsSync(${JSON.stringify(release)})) return`,
+        `  clearInterval(timer)`,
+        `  const buf = fs.readFileSync(${JSON.stringify(payload)})`,
+        `  let at = 0`,
+        `  const step = () => {`,
+        `    if (at >= buf.length) return process.exit(0)`,
+        `    const next = buf.subarray(at, at + 16384)`,
+        `    at += 16384`,
+        `    process.stdout.write(next, () => setTimeout(step, 2))`,
+        `  }`,
+        `  step()`,
+        `}, 2)`,
+      ].join("\n")
+
+      const real = yield* ChildProcessSpawner.ChildProcessSpawner
+      let spawned: ChildProcessSpawner.ChildProcessHandle | undefined
+      const handshaking = ChildProcessSpawner.make(() =>
+        real
+          .spawn(ChildProcess.make(process.execPath, ["-e", script], { cwd: root, extendEnv: true, stdin: "ignore" }))
+          .pipe(
+            Effect.tap((handle) =>
+              Effect.sync(() => {
+                spawned = handle
+              }),
+            ),
+          ),
+      )
+      const base = yield* RepoSearchSource.local({ root, rg, spawner: handshaking })
+      let stalled = false
+      const slow: RepoSearchSource.Source = {
+        ...base,
+        read: (relative) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              if (!stalled && relative === "first.md") {
+                stalled = true
+                // Let the child write the remaining ~260 KiB into the pipe and exit 0 while stdout is paused.
+                yield* Effect.promise(() => fs.writeFile(release, "go"))
+                const deadline = performance.now() + 10_000
+                while (performance.now() < deadline && (spawned === undefined || pidAlive(spawned.pid)))
+                  yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 2)))
+                expect(spawned).toBeDefined()
+                expect(pidAlive(spawned!.pid)).toBe(false)
+                // Premise check: child exited, pipe still has unread bytes so stream is not closed yet.
+                expect(yield* spawned!.isRunning.pipe(Effect.orDie)).toBe(true)
+                // Advance TestClock past CrossSpawnSpawner's 1s default post-exit drain bound.
+                yield* drain
+              }
+              return base.read(relative)
+            }),
+          ),
+      }
+
+      const second = yield* store.reconcile(slow)
+      // Oracle: every one of the 21 files on disk must survive the scan; none may be truncated or swept.
+      expect(second.removed).toBe(0)
+      expect(second.status).toMatchObject({ scan: "complete", files: tailFiles.length + 1 })
+      const last = yield* store.search({ root: ref(base), query: `tail ${tailFiles.length - 1}` })
+      expect(last.hits.some((hit) => hit.path === tailFiles.at(-1))).toBe(true)
+    }),
+  )
 })
+
+function pidAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 describe("credential and environment file policy", () => {
   // Oracle: a literal table of synthetic paths and the decision the documented policy requires for each.
@@ -1054,4 +1160,248 @@ describe("repository index over an injected source", () => {
       expect(shared.hits[0]?.path).toBe("shared.md")
     }),
   )
+
+  it.live("a trailing non-NUL rg inventory fragment marks the scan partial and preserves unseen files", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const root = path.join(dir, "repo")
+      yield* write(root, {
+        "one.md": "first heron\n",
+        "two.md": "second heron\n",
+        "three.md": "third heron\n",
+      })
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const complete = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two.md\0three.md\0"),
+      })
+      expect((yield* store.reconcile(complete)).status).toMatchObject({ scan: "complete", files: 3 })
+
+      // Truncated mid-path without a terminating NUL even though exit code is 0.
+      const truncated = yield* RepoSearchSource.local({
+        root,
+        rg: "fake-rg",
+        spawner: fakeRgSpawner("one.md\0two"),
+      })
+      const partial = yield* store.reconcile(truncated)
+      expect(partial.removed).toBe(0)
+      expect(partial.status).toMatchObject({ scan: "partial", files: 3 })
+      expect(partial.status.scanError).toContain("incomplete path")
+      const kept = yield* store.search({ root: ref(complete), query: "heron" })
+      expect(kept.hits.map((hit) => hit.path).sort()).toEqual(["one.md", "three.md", "two.md"])
+    }),
+  )
+
+  it.live("concurrent rename and prune during embed never stores an empty-string vector under a real chunk hash", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const database = path.join(dir, "index.sqlite")
+      const store = yield* RepoSearchStore.open(database)
+      // Independent oracle: real gold text maps to [1, 0], synthetic empty string maps to [0, 1].
+      const model = recording((text, purpose) =>
+        purpose === "query" || text.startsWith("falcon gold ") ? [1, 0] : [0, 1],
+      )
+      for (let round = 0; round < 16; round++) {
+        const gold = `falcon gold ${round}\n`
+        const departing = memory(`/virtual/race-old-${round}`, {
+          ...Object.fromEntries(
+            Array.from({ length: 7 }, (_, index) => [`f${index}.md`, `filler ${round} ${index}\n`]),
+          ),
+          "z-old.md": gold,
+        })
+        const surviving = memory(`/virtual/race-new-${round}`, { "z-new.md": gold })
+        yield* store.reconcile(departing.source)
+        yield* store.reconcile(surviving.source)
+        const pruneDeparting = Effect.gen(function* () {
+          for (let step = 0; step < round; step++) yield* Effect.yieldNow
+          yield* store.prune({
+            state: (root) => Effect.succeed(root.path === departing.source.root ? "missing" : "present"),
+          })
+        })
+        // Cooperative scheduling interleaves prune between chunk selection and FTS body reads.
+        yield* Effect.all([store.embed({ root: ref(departing.source), embedder: model.embedder }), pruneDeparting], {
+          concurrency: 2,
+        }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 16))
+        yield* store.embed({ root: ref(surviving.source), embedder: model.embedder })
+
+        expect(model.inputs()).not.toContain("")
+        const found = yield* store.search({
+          root: ref(surviving.source),
+          query: `falcon ${round}`,
+          embedder: model.embedder,
+        })
+        expect(found.method).toBe("hybrid")
+        expect(found.hits[0]).toMatchObject({ path: "z-new.md", semantic: 1, text: gold })
+      }
+    }),
+  )
+
+  it.live(
+    "concurrent delete, rename, prune and edit during suspended query embedding never emits ghost or cross-file hits",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* temp
+        const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+        const files = memory("/virtual/search-race", {
+          "alpha.md": "osprey alpha\n",
+          "beta.md": "osprey beta\n",
+        })
+        const base = recording((text, purpose) => (purpose === "query" || text.includes("osprey") ? [1, 0] : [0, 1]))
+        yield* store.reconcile(files.source)
+        yield* store.embed({ root: ref(files.source), embedder: base.embedder })
+
+        const racingEmbedder: RepoSearchStore.Embedder = {
+          ...base.embedder,
+          embed: (_inputs, purpose) =>
+            Effect.gen(function* () {
+              if (purpose === "query") {
+                files.remove("alpha.md")
+                files.remove("beta.md")
+                files.set("beta-moved.md", "osprey beta\n")
+                yield* store.reconcile(files.source)
+                yield* store.prune({ state: () => Effect.succeed("present") })
+                // Adding a new file after prune can reuse alpha.md's deleted chunk rowid in SQLite.
+                files.set("gamma.md", "unrelated pelican\n")
+                yield* store.reconcile(files.source)
+              }
+              return [[1, 0]]
+            }),
+        }
+
+        const result = yield* store.search({ root: ref(files.source), query: "osprey", embedder: racingEmbedder })
+        // Oracle: deleted alpha.md must not appear as a zero-line ghost or with gamma.md's text;
+        // beta-moved.md must be returned with its valid line range and content.
+        expect(result.hits.map((hit) => hit.path)).toEqual(["beta-moved.md"])
+        expect(result.hits[0]).toMatchObject({
+          path: "beta-moved.md",
+          startLine: 1,
+          endLine: 1,
+          text: "osprey beta\n",
+        })
+        for (const hit of result.hits) {
+          expect(hit.startLine).toBeGreaterThanOrEqual(1)
+          expect(hit.endLine).toBeGreaterThanOrEqual(hit.startLine)
+          expect(hit.text.length).toBeGreaterThan(0)
+        }
+      }),
+  )
+
+  it.live("store reconcile refuses credential roots even over an injected source", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      let reads = 0
+      const guarded = (root: string, entries: Record<string, string>): RepoSearchSource.Source => {
+        const backing = memory(root, entries)
+        return {
+          ...backing.source,
+          read: (relative) => {
+            reads++
+            return backing.source.read(relative)
+          },
+        }
+      }
+      const ssh = yield* store.reconcile(
+        guarded(path.join(path.sep, "home", "user", ".ssh"), { config: "Host prod\n", known_hosts: "example\n" }),
+      )
+      const gh = yield* store.reconcile(
+        guarded(path.join(path.sep, "home", "user", ".config", "gh"), { "hosts.yml": "oauth_token: SECRET\n" }),
+      )
+      expect(ssh).toMatchObject({ skipped: 2, hashed: 0, status: { files: 0 } })
+      expect(gh).toMatchObject({ skipped: 1, hashed: 0, status: { files: 0 } })
+      expect(reads).toBe(0)
+    }),
+  )
+
+  it.live("multi-chunk hybrid hits return the snippet from the channel contributing more to the 75/25 score", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const pad = "filler ".repeat(240)
+      const rescueLex = `alpha ${pad}\n`
+      const rescueSem = `dense answer ${pad}\n`
+      const strongLex = `alpha beta gamma ${pad}\n`
+      const strongSem = `secondary note ${pad}\n`
+      const baseline = `alpha ${pad}\n`
+      const files = memory("/virtual/chunks", {
+        "rescue.md": rescueLex + rescueSem,
+        "strong.md": strongLex + strongSem,
+        "baseline.md": baseline,
+      })
+      // Independent 75/25 oracle:
+      // - rescue.md ties baseline.md for lowest lexical BM25 (normLex = 0, contrib = 0), while chunk 2 has
+      //   cosine 1 (normSem = 1, contrib = 0.25 > 0) -> must return chunk 2 (line 2).
+      // - strong.md has highest lexical BM25 on chunk 1 (normLex = 1, contrib = 0.75 > 0.25), even though
+      //   chunk 2 has cosine 1 (contrib = 0.25) -> must return chunk 1 (line 1).
+      const model = recording((text, purpose) =>
+        purpose === "query" || text === rescueSem || text === strongSem ? [1, 0] : [0, 1],
+      )
+      yield* store.reconcile(files.source)
+      yield* store.embed({ root: ref(files.source), embedder: model.embedder })
+
+      const result = yield* store.search({
+        root: ref(files.source),
+        query: "alpha beta gamma",
+        embedder: model.embedder,
+      })
+      const byPath = new Map(result.hits.map((hit) => [hit.path, hit]))
+      expect(byPath.get("rescue.md")).toMatchObject({ startLine: 2, endLine: 2, text: rescueSem })
+      expect(byPath.get("strong.md")).toMatchObject({ startLine: 1, endLine: 1, text: strongLex })
+    }),
+  )
+
+  it.live("fully embedded root skips pause admission check and reports no pause under low memory", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/embedded", { "done.md": "already embedded kestrel\n" })
+      const model = recording()
+      yield* store.reconcile(files.source)
+      expect((yield* store.embed({ root: ref(files.source), embedder: model.embedder })).status.embeddings).toEqual({
+        embedded: 1,
+        pending: 0,
+        failed: 0,
+      })
+
+      let pauseChecks = 0
+      const before = model.calls.length
+      const idle = yield* store.embed({
+        root: ref(files.source),
+        embedder: model.embedder,
+        pause: Effect.sync(() => {
+          pauseChecks++
+          return "available memory below floor"
+        }),
+      })
+      // Oracle: with 0 pending chunks, admission/pause is never probed and no pause or inference is reported.
+      expect(idle.paused).toBeUndefined()
+      expect(idle).toMatchObject({
+        batches: 0,
+        inputs: 0,
+        status: { embeddings: { embedded: 1, pending: 0, failed: 0 } },
+      })
+      expect(pauseChecks).toBe(0)
+      expect(model.calls.length).toBe(before)
+    }),
+  )
 })
+
+const fakeRgSpawner = (stdout: string) =>
+  ChildProcessSpawner.make(() =>
+    Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        stdin: Sink.drain,
+        stdout: Stream.make(new TextEncoder().encode(stdout)),
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        isRunning: Effect.succeed(false),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+      }),
+    ),
+  )

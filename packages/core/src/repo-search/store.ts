@@ -411,7 +411,10 @@ const make = (sql: SqlClient): Interface => {
 
         const visit = (entry: RepoSearchSource.Entry) =>
           Effect.gen(function* () {
-            if (!RepoSearchSource.eligiblePath(entry.path)) {
+            if (
+              !RepoSearchSource.eligiblePath(entry.path) ||
+              RepoSearchSource.credentialPath(path.join(source.root, entry.path))
+            ) {
               counts.skipped++
               return
             }
@@ -495,33 +498,52 @@ const make = (sql: SqlClient): Interface => {
         let batches = 0
         let inputs = 0
         while (batches < limit) {
+          // Select pending chunks and read their exact FTS text atomically so concurrent prune cannot drop an
+          // FTS row mid-batch and replace it with an empty string under a real chunk hash.
+          const picked = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const rows = yield* sql<{ id: number; input: Uint8Array; bytes: number }>`
+                SELECT c.id, c.input, c.end_byte - c.start_byte AS bytes FROM chunk c
+                WHERE c.id > ${cursor}
+                  AND EXISTS (SELECT 1 FROM file f WHERE f.document_id = c.document_id AND f.root_id = ${root.id})
+                  AND NOT EXISTS (SELECT 1 FROM vector v WHERE v.space_id = ${spaceID} AND v.input = c.input)
+                  AND NOT EXISTS (SELECT 1 FROM vector_failure x WHERE x.space_id = ${spaceID} AND x.input = c.input)
+                ORDER BY c.id LIMIT ${PAGE}`
+              if (rows.length === 0) return undefined
+              const batch = new Map<string, { readonly id: number; readonly input: Uint8Array }>()
+              let bytes = 0
+              let nextCursor = cursor
+              for (const row of rows) {
+                const key = Buffer.from(row.input).toString("hex")
+                if (!batch.has(key)) {
+                  if (batch.size >= BATCH_INPUTS || bytes + row.bytes > BATCH_BYTES) break
+                  batch.set(key, row)
+                  bytes += row.bytes
+                }
+                nextCursor = row.id
+              }
+              const items = yield* Effect.forEach([...batch.values()], (row) =>
+                sql<{ body: string }>`SELECT body FROM chunk_fts WHERE rowid = ${row.id}`.pipe(
+                  Effect.map((found) => (found[0] === undefined ? undefined : { ...row, body: found[0].body })),
+                ),
+              )
+              return {
+                cursor: nextCursor,
+                selected: items.filter((item): item is NonNullable<typeof item> => item !== undefined),
+              }
+            }),
+          )
+          if (!picked) break
+          if (picked.selected.length === 0) {
+            cursor = picked.cursor
+            continue
+          }
+          // Check admission only when pending work exists, immediately before inference and outside any lock.
           const paused = input.pause ? yield* input.pause : undefined
           if (paused !== undefined) return yield* finish(batches, inputs, paused)
-          const rows = yield* sql<{ id: number; input: Uint8Array; bytes: number }>`
-            SELECT c.id, c.input, c.end_byte - c.start_byte AS bytes FROM chunk c
-            WHERE c.id > ${cursor}
-              AND EXISTS (SELECT 1 FROM file f WHERE f.document_id = c.document_id AND f.root_id = ${root.id})
-              AND NOT EXISTS (SELECT 1 FROM vector v WHERE v.space_id = ${spaceID} AND v.input = c.input)
-              AND NOT EXISTS (SELECT 1 FROM vector_failure x WHERE x.space_id = ${spaceID} AND x.input = c.input)
-            ORDER BY c.id LIMIT ${PAGE}`
-          if (rows.length === 0) break
-          const batch = new Map<string, { readonly id: number; readonly input: Uint8Array }>()
-          let bytes = 0
-          for (const row of rows) {
-            const key = Buffer.from(row.input).toString("hex")
-            if (!batch.has(key)) {
-              if (batch.size >= BATCH_INPUTS || bytes + row.bytes > BATCH_BYTES) break
-              batch.set(key, row)
-              bytes += row.bytes
-            }
-            cursor = row.id
-          }
-          const selected = [...batch.values()]
-          const texts = yield* Effect.forEach(selected, (row) =>
-            sql<{ body: string }>`SELECT body FROM chunk_fts WHERE rowid = ${row.id}`.pipe(
-              Effect.map((found) => found[0]?.body ?? ""),
-            ),
-          )
+          cursor = picked.cursor
+          const selected = picked.selected
+          const texts = selected.map((row) => row.body)
           const result = yield* input.embedder.embed(texts, "document").pipe(Effect.result)
           if (result._tag === "Failure") return yield* finish(batches, inputs, result.failure.message)
           // A count mismatch cannot be assigned safely to individual inputs. Leave them pending so a
@@ -556,121 +578,149 @@ const make = (sql: SqlClient): Interface => {
   const search: Interface["search"] = (input) =>
     searching.withPermit(
       Effect.gen(function* () {
-        const root = yield* findRoot(input.root)
-        const status = yield* statusOf(root, input.embedder)
-        if (!root) return { hits: [], method: "lexical", reason: "root has not been indexed", status } as SearchResult
+        const initialRoot = yield* findRoot(input.root)
+        const initialStatus = yield* statusOf(initialRoot, input.embedder)
+        if (!initialRoot)
+          return {
+            hits: [],
+            method: "lexical",
+            reason: "root has not been indexed",
+            status: initialStatus,
+          } as SearchResult
         // Only search renews retention; reconcile alone must not keep an unused root alive.
-        yield* sql`UPDATE root SET used_at = ${yield* Clock.currentTimeMillis} WHERE id = ${root.id}`
+        yield* sql`UPDATE root SET used_at = ${yield* Clock.currentTimeMillis} WHERE id = ${initialRoot.id}`
         const limit = Math.min(Math.max(Math.trunc(input.limit ?? 10), 1), 50)
+        // Resolve the query vector outside the mapping lock so reconcile/prune never block on native inference.
+        const query = yield* queryVector(input.embedder, input.query, initialStatus)
 
-        // Scores for every file in the root live in connection-local scratch tables, not in JavaScript.
-        // A file without a lexical match scores 0 on that channel; one without a vector has no semantic score.
-        yield* sql`DELETE FROM temp.search_score`
-        yield* sql`DELETE FROM temp.search_hit`
-        yield* sql`INSERT INTO temp.search_score (path) SELECT path FROM file WHERE root_id = ${root.id}`
-        const match = ftsQuery(input.query)
-        if (match) {
-          yield* sql`
-            INSERT INTO temp.search_hit (path, chunk, score)
-            SELECT f.path, c.id, -bm25(chunk_fts)
-            FROM chunk_fts
-            JOIN chunk c ON c.id = chunk_fts.rowid
-            JOIN file f ON f.document_id = c.document_id AND f.root_id = ${root.id}
-            WHERE chunk_fts MATCH ${match}`
-          yield* fold("lexical")
-        }
-
-        const query = yield* queryVector(input.embedder, input.query, status)
-        if (query.vector) {
-          const spaceID = (yield* findSpace(input.embedder!))!
-          yield* sql`DELETE FROM temp.search_hit`
-          // Exact cosine over current chunks a page at a time; each page keeps only its per-file maxima.
-          let cursor = 0
-          for (;;) {
-            const page = yield* sql<{ id: number; path: string; value: Uint8Array }>`
-              SELECT c.id AS id, f.path AS path, v.value AS value FROM chunk c
-              JOIN file f ON f.root_id = ${root.id} AND f.document_id = c.document_id
-              JOIN vector v ON v.space_id = ${spaceID} AND v.input = c.input
-              WHERE c.id > ${cursor} ORDER BY c.id LIMIT ${PAGE}`
-            if (page.length === 0) break
-            const best = new Map<string, { path: string; chunk: number; score: number }>()
-            for (const row of page) {
-              const score = RepoSearchRank.similarity(query.vector, new Float32Array(row.value.slice().buffer))
-              const previous = best.get(row.path)
-              if (!previous || score > previous.score) best.set(row.path, { path: row.path, chunk: row.id, score })
-            }
-            const maxima = [...best.values()]
-            if (Array.isArrayNonEmpty(maxima)) yield* sql`INSERT INTO temp.search_hit ${sql.insert(maxima)}`
-            cursor = page.at(-1)!.id
-          }
-          yield* fold("semantic")
-        }
-
-        const [bounds] = yield* sql<{
-          lexical_min: number | null
-          lexical_max: number | null
-          semantic_min: number | null
-          semantic_max: number | null
-        }>`SELECT min(lexical) AS lexical_min, max(lexical) AS lexical_max,
-            min(semantic) AS semantic_min, max(semantic) AS semantic_max FROM temp.search_score`
-        const ranges = {
-          lexical: { min: bounds?.lexical_min ?? 0, max: bounds?.lexical_max ?? 0 },
-          semantic: { min: bounds?.semantic_min ?? 0, max: bounds?.semantic_max ?? 0 },
-        }
-        // Blend page by page and keep only the best `limit` files.
-        const top: { path: string; score: number; lexical: number; semantic: number | null; chunk: number }[] = []
-        let after = ""
-        for (;;) {
-          const page = yield* sql<{
-            path: string
-            lexical: number
-            lexical_chunk: number | null
-            semantic: number | null
-            semantic_chunk: number | null
-          }>`SELECT path, lexical, lexical_chunk, semantic, semantic_chunk FROM temp.search_score
-            WHERE path > ${after} AND (lexical_chunk IS NOT NULL OR semantic_chunk IS NOT NULL)
-            ORDER BY path LIMIT ${PAGE}`
-          if (page.length === 0) break
-          for (const row of page) {
-            // A file without a vector contributes nothing on the semantic channel.
-            const score = RepoSearchRank.blend(row.lexical, row.semantic ?? ranges.semantic.min, ranges)
-            const at = top.findIndex((entry) => score > entry.score || (score === entry.score && row.path < entry.path))
-            top.splice(at < 0 ? top.length : at, 0, {
-              path: row.path,
-              score,
-              lexical: row.lexical,
-              semantic: row.semantic,
-              chunk: (row.lexical_chunk ?? row.semantic_chunk)!,
-            })
-            top.length = Math.min(top.length, limit)
-          }
-          after = page.at(-1)!.path
-        }
-        yield* sql`DELETE FROM temp.search_score`
-        yield* sql`DELETE FROM temp.search_hit`
-
-        const hits = yield* Effect.forEach(top, (entry) =>
+        return yield* mapping.withPermit(
           Effect.gen(function* () {
-            const [row] = yield* sql<{ start_line: number; end_line: number; body: string }>`
-              SELECT c.start_line, c.end_line, t.body FROM chunk c JOIN chunk_fts t ON t.rowid = c.id WHERE c.id = ${entry.chunk}`
+            const root = yield* findRoot(input.root)
+            const status = yield* statusOf(root, input.embedder)
+            if (!root)
+              return { hits: [], method: "lexical", reason: "root has not been indexed", status } as SearchResult
+            const spaceID =
+              query.vector && (status.embeddings?.embedded ?? 0) > 0 ? yield* findSpace(input.embedder!) : undefined
+            const useSemantic = query.vector !== undefined && spaceID !== undefined
+
+            // Scores for every file in the root live in connection-local scratch tables, not in JavaScript.
+            // A file without a lexical match scores 0 on that channel; one without a vector has no semantic score.
+            const clearScratch = Effect.ignore(
+              Effect.all([sql`DELETE FROM temp.search_score`, sql`DELETE FROM temp.search_hit`], { discard: true }),
+            )
+            const hits = yield* Effect.gen(function* () {
+              yield* sql`DELETE FROM temp.search_score`
+              yield* sql`DELETE FROM temp.search_hit`
+              yield* sql`INSERT INTO temp.search_score (path) SELECT path FROM file WHERE root_id = ${root.id}`
+              const match = ftsQuery(input.query)
+              if (match) {
+                yield* sql`
+                  INSERT INTO temp.search_hit (path, chunk, score)
+                  SELECT f.path, c.id, -bm25(chunk_fts)
+                  FROM chunk_fts
+                  JOIN chunk c ON c.id = chunk_fts.rowid
+                  JOIN file f ON f.document_id = c.document_id AND f.root_id = ${root.id}
+                  WHERE chunk_fts MATCH ${match}`
+                yield* fold("lexical")
+              }
+
+              if (useSemantic) {
+                yield* sql`DELETE FROM temp.search_hit`
+                // Exact cosine over current chunks a page at a time; each page keeps only its per-file maxima.
+                let cursor = 0
+                for (;;) {
+                  const page = yield* sql<{ id: number; path: string; value: Uint8Array }>`
+                    SELECT c.id AS id, f.path AS path, v.value AS value FROM chunk c
+                    JOIN file f ON f.root_id = ${root.id} AND f.document_id = c.document_id
+                    JOIN vector v ON v.space_id = ${spaceID} AND v.input = c.input
+                    WHERE c.id > ${cursor} ORDER BY c.id LIMIT ${PAGE}`
+                  if (page.length === 0) break
+                  const best = new Map<string, { path: string; chunk: number; score: number }>()
+                  for (const row of page) {
+                    const score = RepoSearchRank.similarity(query.vector!, new Float32Array(row.value.slice().buffer))
+                    const previous = best.get(row.path)
+                    if (!previous || score > previous.score)
+                      best.set(row.path, { path: row.path, chunk: row.id, score })
+                  }
+                  const maxima = [...best.values()]
+                  if (Array.isArrayNonEmpty(maxima)) yield* sql`INSERT INTO temp.search_hit ${sql.insert(maxima)}`
+                  cursor = page.at(-1)!.id
+                }
+                yield* fold("semantic")
+              }
+
+              const [bounds] = yield* sql<{
+                lexical_min: number | null
+                lexical_max: number | null
+                semantic_min: number | null
+                semantic_max: number | null
+              }>`SELECT min(lexical) AS lexical_min, max(lexical) AS lexical_max,
+                  min(semantic) AS semantic_min, max(semantic) AS semantic_max FROM temp.search_score`
+              const ranges = {
+                lexical: { min: bounds?.lexical_min ?? 0, max: bounds?.lexical_max ?? 0 },
+                semantic: { min: bounds?.semantic_min ?? 0, max: bounds?.semantic_max ?? 0 },
+              }
+              // Blend page by page and keep only the best `limit` files.
+              const top: { path: string; score: number; lexical: number; semantic: number | null; chunk: number }[] = []
+              let after = ""
+              for (;;) {
+                const page = yield* sql<{
+                  path: string
+                  lexical: number
+                  lexical_chunk: number | null
+                  semantic: number | null
+                  semantic_chunk: number | null
+                }>`SELECT path, lexical, lexical_chunk, semantic, semantic_chunk FROM temp.search_score
+                  WHERE path > ${after} AND (lexical_chunk IS NOT NULL OR semantic_chunk IS NOT NULL)
+                  ORDER BY path LIMIT ${PAGE}`
+                if (page.length === 0) break
+                for (const row of page) {
+                  // A file without a vector contributes nothing on the semantic channel.
+                  const score = RepoSearchRank.blend(row.lexical, row.semantic ?? ranges.semantic.min, ranges)
+                  const at = top.findIndex(
+                    (entry) => score > entry.score || (score === entry.score && row.path < entry.path),
+                  )
+                  top.splice(at < 0 ? top.length : at, 0, {
+                    path: row.path,
+                    score,
+                    lexical: row.lexical,
+                    semantic: row.semantic,
+                    chunk: pickChunk(row, ranges),
+                  })
+                  top.length = Math.min(top.length, limit)
+                }
+                after = page.at(-1)!.path
+              }
+
+              const resolved = yield* Effect.forEach(top, (entry) =>
+                Effect.gen(function* () {
+                  const [row] = yield* sql<{ start_line: number; end_line: number; body: string }>`
+                    SELECT c.start_line, c.end_line, t.body FROM chunk c JOIN chunk_fts t ON t.rowid = c.id WHERE c.id = ${entry.chunk}`
+                  if (!row) return undefined
+                  return {
+                    path: entry.path,
+                    score: entry.score,
+                    lexical: entry.lexical,
+                    ...(entry.semantic === null ? {} : { semantic: entry.semantic }),
+                    startLine: row.start_line,
+                    endLine: row.end_line,
+                    text: row.body,
+                  } satisfies Hit
+                }),
+              )
+              return resolved.filter((hit): hit is Hit => hit !== undefined)
+            }).pipe(Effect.ensuring(clearScratch))
+
+            const pending = (status.embeddings?.pending ?? 0) + (status.embeddings?.failed ?? 0)
+            const reason = useSemantic ? undefined : (query.reason ?? "no document embeddings yet")
             return {
-              path: entry.path,
-              score: entry.score,
-              lexical: entry.lexical,
-              ...(entry.semantic === null ? {} : { semantic: entry.semantic }),
-              startLine: row?.start_line ?? 0,
-              endLine: row?.end_line ?? 0,
-              text: row?.body ?? "",
-            } satisfies Hit
+              hits,
+              method: useSemantic ? (pending > 0 ? "partial-hybrid" : "hybrid") : "lexical",
+              ...(reason ? { reason } : {}),
+              status,
+            } satisfies SearchResult
           }),
         )
-        const pending = (status.embeddings?.pending ?? 0) + (status.embeddings?.failed ?? 0)
-        return {
-          hits,
-          method: query.vector ? (pending > 0 ? "partial-hybrid" : "hybrid") : "lexical",
-          ...(query.reason ? { reason: query.reason } : {}),
-          status,
-        } satisfies SearchResult
       }),
     )
 
@@ -761,6 +811,23 @@ const invalidVector = (vector: ReadonlyArray<number>, dimensions: number) => {
 
 /** Every word of the query as a quoted FTS5 term, so user text is never parsed as FTS syntax. */
 const ftsQuery = (query: string) => (query.match(/[\p{L}\p{N}]+/gu) ?? []).map((term) => `"${term}"`).join(" OR ")
+
+/** On a multi-chunk file, show the chunk from whichever channel contributed more to the 75/25 blended score. */
+const pickChunk = (
+  row: {
+    readonly lexical: number
+    readonly lexical_chunk: number | null
+    readonly semantic: number | null
+    readonly semantic_chunk: number | null
+  },
+  ranges: { readonly lexical: RepoSearchRank.Range; readonly semantic: RepoSearchRank.Range },
+) => {
+  if (row.lexical_chunk === null) return row.semantic_chunk!
+  if (row.semantic_chunk === null || row.semantic === null) return row.lexical_chunk
+  const lexical = (1 - RepoSearchRank.ARCTIC_WEIGHT) * RepoSearchRank.normalize(row.lexical, ranges.lexical)
+  const semantic = RepoSearchRank.ARCTIC_WEIGHT * RepoSearchRank.normalize(row.semantic, ranges.semantic)
+  return semantic > lexical ? row.semantic_chunk : row.lexical_chunk
+}
 
 // A missing index file is created owner-only before SQLite opens it; an existing file is not touched here.
 async function createIfMissing(filename: string) {

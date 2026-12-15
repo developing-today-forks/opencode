@@ -2,6 +2,7 @@ import { isArrayNonEmpty } from "effect/Array"
 import { fromWritable } from "@effect/platform-node/NodeSink"
 import { fromReadable } from "@effect/platform-node/NodeStream"
 import {
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -34,6 +35,20 @@ import { Teardown } from "./teardown.js"
 
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
 export const RELEASE_FORCE_KILL_AFTER = "3 seconds"
+
+const DEFAULT_POST_EXIT_DRAIN_MS = 1000
+
+/**
+ * Milliseconds that stdout and stderr keep draining after a child exits while its pipes are still open, read once per
+ * spawn. Afterwards capture stops and undelivered output is discarded, so a detached descendant that inherited the
+ * pipes cannot hang the call. `false` waits for the pipes to close instead, so a consumer slower than the child still
+ * receives every byte; the pipes' own backpressure bounds what is buffered meanwhile. Provide `false` only for a
+ * trusted command with finite output that leaves no descendant holding its pipes, such as a file inventory, since
+ * such a descendant would hold completion open until `kill` or the scope closes, which restore the default bound.
+ */
+export const PostExitDrainMs = Context.Reference<number | false>("@opencode/util/CrossSpawnSpawner/PostExitDrainMs", {
+  defaultValue: () => DEFAULT_POST_EXIT_DRAIN_MS,
+})
 
 // Process groups of running children. Exiting without stopping them (a shutdown deadline, a second signal, a
 // crash) would orphan them, so a synchronous exit hook kills whatever is left.
@@ -204,12 +219,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   })
 
   const env = (opts: ChildProcess.CommandOptions) => {
-    return mergeEnvironment(
-      globalThis.process.env,
-      opts.env,
-      opts.extendEnv,
-      globalThis.process.platform === "win32",
-    )
+    return mergeEnvironment(globalThis.process.env, opts.env, opts.extendEnv, globalThis.process.platform === "win32")
   }
 
   const input = (x: ChildProcess.CommandInput | undefined): NodeChildProcess.IOType | undefined =>
@@ -473,7 +483,9 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   ) {
     yield* Effect.logDebug("spawning process", { command: command.command, args: command.args, cwd: opts.cwd })
     const [proc, closed, exited, settle] = yield* launchProcess(command, yield* executable(command.command), opts)
+    const drain = yield* PostExitDrainMs
     const stopOutput = yield* Deferred.make<void>()
+    const terminating = yield* Deferred.make<void>()
     // Register before process release so the deadline remains active during termination.
     yield* Effect.forkScoped(
       Effect.gen(function* () {
@@ -482,13 +494,17 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         // Almost every ecosystem has tried to fix this; there's no single "good" answer here.
         // Calls that trigger this are e.g. dotnet build with warmed MSBuild processes, agent-browser, etc.
         // One shared deadline covers stdout and stderr, then the output pump finishes its file.
-        if ((yield* Effect.timeoutOption(Deferred.await(closed), "1 second"))._tag === "Some") return
+        // A caller that opted out for finite output gets the default deadline back once termination is requested, so
+        // `kill` and scope release still finish when a descendant holds the pipes.
+        if (drain === false) yield* Deferred.await(terminating)
+        const deadline = drain === false ? DEFAULT_POST_EXIT_DRAIN_MS : drain
+        if ((yield* Effect.timeoutOption(Deferred.await(closed), deadline))._tag === "Some") return
         yield* Deferred.succeed(stopOutput, undefined)
         discard(proc.stdout)
         discard(proc.stderr)
       }),
     )
-    return [proc, closed, exited, stopOutput, settle] as const
+    return [proc, closed, exited, stopOutput, terminating, settle] as const
   })
 
   const discard = (readable: NodeChildProcess.ChildProcess["stdout"]) => {
@@ -541,6 +557,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     proc: NodeChildProcess.ChildProcess,
     closed: ExitSignal,
     stopOutput: Deferred.Deferred<void>,
+    terminating: Deferred.Deferred<void>,
     opts: ChildProcess.KillOptions | undefined,
   ) => {
     const terminate = (signal: NodeJS.Signals) =>
@@ -552,7 +569,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         ),
         Effect.asVoid,
       )
-    const attempt = terminate(opts?.killSignal ?? "SIGTERM")
+    const attempt = Effect.andThen(Deferred.succeed(terminating, undefined), terminate(opts?.killSignal ?? "SIGTERM"))
     if (opts?.forceKillAfter === undefined) return attempt
     return Effect.timeoutOrElse(attempt, {
       duration: opts.forceKillAfter,
@@ -594,7 +611,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
           const extra = fds(command.options)
           const dir = yield* cwd(command.options)
 
-          const [proc, closed, exited, stopOutput] = yield* Effect.acquireRelease(
+          const [proc, closed, exited, stopOutput, terminating] = yield* Effect.acquireRelease(
             spawn(command, {
               cwd: dir,
               env: env(command.options),
@@ -604,7 +621,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               windowsHide: process.platform === "win32",
             }),
             Effect.fnUntraced(
-              function* ([proc, closed, exited, stopOutput]) {
+              function* ([proc, closed, exited, stopOutput, terminating]) {
                 const done = (yield* Deferred.isDone(closed)) || (yield* Deferred.isDone(stopOutput))
                 if (done) {
                   const [code] = yield* Deferred.await(exited)
@@ -615,13 +632,13 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
                   }
                 }
                 yield* Effect.ignore(
-                  stop(command, proc, closed, stopOutput, {
+                  stop(command, proc, closed, stopOutput, terminating, {
                     killSignal: command.options.killSignal,
                     forceKillAfter: command.options.forceKillAfter ?? RELEASE_FORCE_KILL_AFTER,
                   }),
                 )
               },
-              (effect, [proc, , , stopOutput, settle]) =>
+              (effect, [proc, , , stopOutput, , settle]) =>
                 effect.pipe(
                   Effect.ensuring(
                     Effect.gen(function* () {
@@ -659,7 +676,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
               // Node reports a signal whenever the exit code is null.
               return Effect.fail(toPlatformError("exitCode", new KilledBySignal(signal!), command))
             }),
-            kill: (opts?: ChildProcess.KillOptions) => stop(command, proc, closed, stopOutput, opts),
+            kill: (opts?: ChildProcess.KillOptions) => stop(command, proc, closed, stopOutput, terminating, opts),
             unref: Effect.sync(() => {
               if (ref) {
                 proc.unref()
