@@ -87,14 +87,14 @@ export const Plugin = define({
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
     const goals = ctx.rpc(Goal.Definition)
-    const eligible = Effect.fn("WarmingPlugin.eligible")(function* (session: Session.Info, newRequest = false) {
-      if (!sessionScope(session, newRequest).allowed) return false
-      // Native completion lives in the Goal plugin, not Session metadata. Never
-      // spend on an unreadable Goal state; a later real request may rearm safely.
-      return yield* goals.get({ sessionID: session.id }).pipe(
-        Effect.map((goal) => goal?.status !== "complete"),
+    const goalAllows = Effect.fn("WarmingPlugin.goalAllows")(function* (sessionID: Session.ID) {
+      // Best-effort warming gets a 250ms lookup budget, never an unbounded RPC.
+      // This also bounds cancellation while a loop is checking native completion.
+      return yield* goals.get({ sessionID }).pipe(
+        Effect.timeoutOption("250 millis"),
+        Effect.map((result) => Option.isSome(result) && result.value?.status !== "complete"),
         Effect.tapError((error) =>
-          Effect.logWarning("stopped warming: native Goal state could not be read", { sessionID: session.id, error }),
+          Effect.logWarning("stopped warming: native Goal state could not be read", { sessionID, error }),
         ),
         Effect.orElseSucceed(() => false),
       )
@@ -208,7 +208,7 @@ export const Plugin = define({
         // A fresh lightweight context avoids retaining a whole transcript and
         // bypasses resolveModel's per-context snapshot cache for this recheck.
         if ((yield* decide({ ...event, system: [], messages: [], tools: {}, options: {} }))._tag !== "Warm") return
-        if (!(yield* eligible(current.value))) return
+        if (!(yield* goalAllows(sessionID))) return
         sent = yield* Clock.currentTimeMillis
         yield* Effect.logInfo("warming session", { sessionID })
         const result = yield* ctx.session
@@ -242,24 +242,31 @@ export const Plugin = define({
             Effect.gen(function* () {
               // Our own ping runs these hooks too. Once generate exposes request metadata, tag it instead.
               if (text(event) === settings.prompt) return
-              if (!(yield* eligible(session, tracked))) return yield* stopWarming(event.sessionID)
               outlived.delete(event.sessionID)
-              if (!(yield* FiberMap.has(loops, event.sessionID)))
-                yield* Effect.logInfo("scheduled session warming", {
-                  sessionID: event.sessionID,
-                  interval: settings.interval,
-                })
-              // Replacing the loop restarts the interval and the window, and cancels a ping in flight.
+              const target = { sessionID: event.sessionID, agent: event.agent, model: event.model }
+              const alreadyWarming = yield* FiberMap.has(loops, target.sessionID)
+              const sent = yield* Clock.currentTimeMillis
+              // Track the eligibility read in the SAME scoped fiber as its timer.
+              // Completion can then cancel a pending stale read, and a real
+              // request never waits for this best-effort warming lookup.
               yield* FiberMap.run(
                 loops,
-                event.sessionID,
+                target.sessionID,
                 withoutParentSpan(
-                  warm(
-                    { sessionID: event.sessionID, agent: event.agent, model: event.model },
-                    settings,
-                    yield* Clock.currentTimeMillis,
+                  goalAllows(target.sessionID).pipe(
+                    Effect.flatMap((allowed) => {
+                      if (!allowed) return Effect.void
+                      const announce = alreadyWarming
+                        ? Effect.void
+                        : Effect.logInfo("scheduled session warming", {
+                            sessionID: target.sessionID,
+                            interval: settings.interval,
+                          })
+                      return announce.pipe(Effect.andThen(warm(target, settings, sent)))
+                    }),
                   ),
                 ),
+                { startImmediately: true },
               )
             }),
           Off: () => stop,
