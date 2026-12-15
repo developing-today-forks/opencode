@@ -1,6 +1,6 @@
 export * as GovernanceConfig from "./governance-config.js"
 
-import { Context, Effect, Option, type Scope } from "effect"
+import { Cause, Context, Effect, Option, type Scope } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Config } from "../config.js"
 import { ConfigAgentDocuments } from "../config/agent-documents.js"
@@ -55,7 +55,13 @@ export const load = (
         options.initialize && locations.contextEffect !== undefined
           ? yield* locations.contextEffect(location).pipe(
               Effect.map(Option.some),
-              Effect.catch(() => locations.contextEffectOption(location)),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
+                  : Effect.logWarning("governance location initialization failed", { location, cause }).pipe(
+                      Effect.andThen(locations.contextEffectOption(location)),
+                    ),
+              ),
             )
           : yield* locations.contextEffectOption(location)
       if (Option.isNone(context))

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Option } from "effect"
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises"
 import os from "os"
 import path from "path"
@@ -386,6 +386,22 @@ describe("Markdown-defined agents in governance (#1107)", () => {
     },
     60_000,
   )
+
+  test("a crash while initializing falls back to the passive read instead of failing creation", async () => {
+    const ref = Location.Ref.make({ directory: AbsolutePath.make("/crashing") })
+    const result = await Effect.runPromise(
+      GovernanceConfig.load(
+        {
+          contextEffect: () => Effect.die(new Error("boot crashed")),
+          contextEffectOption: () => Effect.succeed(Option.none()),
+        },
+        ref,
+        { initialize: true },
+      ),
+    )
+    expect(result.entries).toEqual([])
+    expect(result.catalog).toBeUndefined()
+  })
 
   test("a Markdown-defined agent is governed through directory expansion", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-"))
