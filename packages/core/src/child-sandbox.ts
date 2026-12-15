@@ -19,12 +19,23 @@ export type LaunchOrigin = ProtectedPaths.LaunchOrigin
  * - **Sandboxed** (`origin: "agent"` or omitted/unknown — fail closed): agent `shell` tool,
  *   agent `pty` tool, automation shells, MCP stdio servers, formatters, plugin commands,
  *   integrations, worktree commands, `mcpx`, and GitHub plugin child processes.
- * - **Unsandboxed** (`origin: "user"`): the user's own interactive PTY terminals
- *   (`persistentPty.create`, `pty.create` HTTP routes) and direct user-run shell actions
- *   (`SessionShell.start`, `shell.create` HTTP route), so user terminals can run nested
+ * - **Unsandboxed** (`origin: "user"`): the user's own interactive PTY terminals and direct
+ *   user-run shell actions, entered only through these HTTP routes:
+ *   - `POST /api/experimental/session/:sessionID/terminal` (`experimental.persistentPty.create`)
+ *   - `POST /api/pty` (`pty.create`)
+ *   - `POST /api/session/:sessionID/shell` (`session.shell`, via `SessionShell.start`)
+ *   - `POST /api/shell` (`shell.create`)
+ *   Keeping these user-origin routes outside the macOS sandbox lets user terminals run nested
  *   sandboxes (e.g. Claude Code), edit OpenCode config, and invoke the `opencode` CLI.
  *   Env stripping (`OPENCODE_DB`, `OPENCODE_DATA_DIR`, etc.), safe non-stdio `FD_CLOEXEC`
  *   hygiene, and all in-process write guards still apply to user-origin launches.
+ *
+ * Known residual (developing-today-forks/opencode#3227):
+ * User-origin terminals and shells are identified by which HTTP route created them. Because the
+ * macOS Seatbelt profile blocks protected file writes rather than local network calls, a sandboxed
+ * agent that deliberately calls one of the user-origin routes above over the local server API with
+ * valid credentials can obtain an unsandboxed shell. Env stripping (no `OPENCODE_DB` or data-dir
+ * variables) and the in-process write guards still apply. Tracked for follow-up in #3227.
  *
  * Production default is unconditionally fail-closed with no environment-variable skip flag.
  * Tests running under a proven outer sandbox may explicitly provide `outerSandboxTestAdapter`

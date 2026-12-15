@@ -747,4 +747,102 @@ describe("Built-in file mutation protected-path guard", () => {
       expect(validSbpl).toContain(`(deny file-write-create (literal ${JSON.stringify(validChats)}))`)
     },
   )
+
+  // Independent oracle: machine DB-guard & Litestream roots (~/.local/state/opencode-db-guard/,
+  // ~/.local/state/opencode-litestream/, <data>/.opencode.db-litestream/, and
+  // <db-dir>/.<db-basename>-litestream/ for active DB) are denied subtrees in both in-process
+  // write guards and generated SBPL (subpath rules), while reads remain allowed.
+  test("protects opencode-db-guard, opencode-litestream, and DB-adjacent Litestream subtrees while keeping reads allowed", async () => {
+    const mirror = await makeMirror()
+    const stateBase = path.dirname(mirror.state)
+    const dbGuardDir = path.join(stateBase, "opencode-db-guard")
+    const stateLitestreamDir = path.join(stateBase, "opencode-litestream")
+    const dataLitestreamDir = path.join(mirror.data, ".opencode.db-litestream")
+    const customDbDir = path.join(mirror.root, "custom-active")
+    const customDb = path.join(customDbDir, "custom.db")
+    const customLitestreamDir = path.join(customDbDir, ".custom.db-litestream")
+
+    for (const dir of [dbGuardDir, stateLitestreamDir, dataLitestreamDir, customLitestreamDir]) {
+      await fs.mkdir(path.join(dir, "nested"), { recursive: true })
+    }
+
+    const targets = {
+      quarantine: path.join(dbGuardDir, "QUARANTINE"),
+      watermark: path.join(dbGuardDir, "watermark"),
+      alertNested: path.join(dbGuardDir, "nested", "alert-1.json"),
+      litestreamMeta: path.join(stateLitestreamDir, "replica.json"),
+      dataLitestreamGen: path.join(dataLitestreamDir, "nested", "00000001.wal.lz4"),
+      customLitestreamGen: path.join(customLitestreamDir, "nested", "generation"),
+    }
+    for (const [key, file] of Object.entries(targets)) {
+      await fs.writeFile(file, `SENTINEL-${key}\n`)
+    }
+
+    const policy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+      database: customDb,
+      env: { XDG_STATE_HOME: stateBase, OPENCODE_DB: customDb },
+    })
+
+    // All four roots must appear as deniedDirs and as SBPL (subpath ...) rules after allows.
+    const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+    for (const dir of [dbGuardDir, stateLitestreamDir, dataLitestreamDir, customLitestreamDir]) {
+      expect(policy.deniedDirs, `deniedDirs must include ${dir}`).toContain(dir)
+      expect(sbpl, `SBPL must deny subpath ${dir}`).toContain(`(deny file-write* (subpath ${JSON.stringify(dir)}))`)
+    }
+
+    // In-process assertWritable must refuse every file & nested descendant inside those subtrees.
+    for (const [key, file] of Object.entries(targets)) {
+      expect(() => ProtectedPaths.assertWritable(file, policy), `assertWritable must refuse ${key}`).toThrow(
+        ProtectedPaths.ProtectedPathError,
+      )
+    }
+
+    // Built-in tools: reads succeed; write, edit, and patch delete all refuse with bytes+inode unchanged.
+    const prevDb = process.env.OPENCODE_DB
+    const prevState = process.env.XDG_STATE_HOME
+    process.env.OPENCODE_DB = customDb
+    process.env.XDG_STATE_HOME = stateBase
+    try {
+      await runWithMirror(
+        mirror,
+        Effect.gen(function* () {
+          const tools = yield* Tool.Service
+          for (const [key, file] of Object.entries(targets)) {
+            const before = statSync(file)
+            const r = yield* callTool(tools, "read", { path: file })
+            expect(r.status, `read must succeed for ${key}`).toBe("completed")
+            expect(JSON.stringify(r.output)).toContain(`SENTINEL-${key}`)
+
+            const w = yield* callTool(tools, "write", { path: file, content: "CLOBBERED\n" })
+            expect(w.status, `write must refuse ${key}`).toBe("error")
+
+            const e = yield* callTool(tools, "edit", {
+              path: file,
+              oldString: `SENTINEL-${key}`,
+              newString: "CLOBBERED",
+            })
+            expect(e.status, `edit must refuse ${key}`).toBe("error")
+
+            const p = yield* callTool(tools, "patch", {
+              patchText: `*** Begin Patch\n*** Delete File: ${file}\n*** End Patch`,
+            })
+            expect(p.status, `patch delete must refuse ${key}`).toBe("error")
+
+            expect(statSync(file).ino).toBe(before.ino)
+            expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(`SENTINEL-${key}\n`)
+          }
+        }),
+      )
+    } finally {
+      if (prevDb === undefined) delete process.env.OPENCODE_DB
+      else process.env.OPENCODE_DB = prevDb
+      if (prevState === undefined) delete process.env.XDG_STATE_HOME
+      else process.env.XDG_STATE_HOME = prevState
+    }
+  })
 })

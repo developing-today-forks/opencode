@@ -449,6 +449,13 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
   ])
   const dataRoots = unique(rawDataRoots.flatMap(bothForms))
 
+  const rawStateBases = unique([
+    ...homes.map((home) => path.join(home, ".local", "state")),
+    ...(input.state ? [path.dirname(input.state)] : []),
+    ...(env.XDG_STATE_HOME ? [env.XDG_STATE_HOME] : []),
+    ...(serverEnv.XDG_STATE_HOME ? [serverEnv.XDG_STATE_HOME] : []),
+  ])
+
   const rawStateRoots = unique([
     ...homes.map((home) => path.join(home, ".local", "state", "opencode")),
     ...(input.state ? [input.state] : []),
@@ -456,6 +463,12 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ...(serverEnv.OPENCODE_STATE_DIR ? [serverEnv.OPENCODE_STATE_DIR] : []),
     ...(env.XDG_STATE_HOME ? [path.join(env.XDG_STATE_HOME, "opencode")] : []),
     ...(serverEnv.XDG_STATE_HOME ? [path.join(serverEnv.XDG_STATE_HOME, "opencode")] : []),
+    // Machine DB-guard & Litestream replica metadata roots (quarantine marker, watermark,
+    // log-offset, alert-*, replica state) — denied subtrees so agents cannot defeat the start gate.
+    ...rawStateBases.flatMap((base) => [
+      path.join(base, "opencode-db-guard"),
+      path.join(base, "opencode-litestream"),
+    ]),
   ])
 
   const rawConfigRoots = unique([
@@ -488,8 +501,28 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ),
   )
 
+  const dbCandidates = resolveDbCandidates(
+    [
+      input.database,
+      ...(input.databases ?? []),
+      ...activeDatabaseCounts.keys(),
+      env.OPENCODE_DB,
+      serverEnv.OPENCODE_DB,
+    ],
+    rawDataRoots,
+  )
+  const alwaysDeniedFiles = unique(dbCandidates.flatMap((db) => dbSiblings(db).flatMap(bothForms)))
+
+  // Litestream sidecar directories next to default and active DBs (`<db-dir>/.<db-basename>-litestream/`).
+  // Protected as denied subtrees (not just filename regex) so files inside them are also denied.
+  const litestreamDirs = unique([
+    ...rawDataRoots.map((root) => path.join(root, ".opencode.db-litestream")),
+    ...dbCandidates.map((db) => path.join(path.dirname(db), `.${path.basename(db)}-litestream`)),
+  ])
+
   const deniedDirCandidates: string[] = [
     ...rawDataRoots.flatMap((root) => SERVER_OWNED_DATA_DIRS.map((sub) => path.join(root, sub))),
+    ...litestreamDirs,
     ...rawStateRoots,
     ...rawConfigRoots,
     ...rawOpenChamberDataRoots,
@@ -519,18 +552,6 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
       ...(serverEnv.OPENCODE_CONFIG ? [serverEnv.OPENCODE_CONFIG] : []),
     ].flatMap(bothForms),
   )
-
-  const dbCandidates = resolveDbCandidates(
-    [
-      input.database,
-      ...(input.databases ?? []),
-      ...activeDatabaseCounts.keys(),
-      env.OPENCODE_DB,
-      serverEnv.OPENCODE_DB,
-    ],
-    rawDataRoots,
-  )
-  const alwaysDeniedFiles = unique(dbCandidates.flatMap((db) => dbSiblings(db).flatMap(bothForms)))
 
   // Explicit allowlist under OpenChamber config/data dirs for Chat session folders.
   // Every candidate is validated so a symlinked or misconfigured chats dir can NEVER reopen
