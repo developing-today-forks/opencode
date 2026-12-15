@@ -892,6 +892,7 @@ describeSearch("repo_search tool", () => {
         const parent = yield* temp("repo-search-output-")
         const global = yield* temp("repo-search-global-")
         const project = path.join(parent, MULTIBYTE_NAME)
+        const errorFile = path.join(parent, "output-child.stderr")
         yield* write(project, {
           ...FILES,
           "docs/請求書.md": `# 請求書 invoices\n\n${"😀 Ω 請求書 invoices ".repeat(40)}\n`,
@@ -912,7 +913,11 @@ describeSearch("repo_search tool", () => {
               env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !SCRUBBED_ENV.has(name))),
               stdin: "ignore",
               stdout: "pipe",
-              stderr: "pipe",
+              // Keep diagnostics draining even while the parent waits for a protocol line.
+              stderr: Bun.file(errorFile),
+              // This native child deadline remains effective if the test runner abandons its Effect on timeout.
+              timeout: 75_000,
+              killSignal: "SIGKILL",
             }),
           ),
           (child) =>
@@ -924,7 +929,8 @@ describeSearch("repo_search tool", () => {
         const next = childLines(child.stdout)
         const stderr = Effect.promise(async () => {
           if (child.exitCode === null) child.kill("SIGKILL")
-          return new Response(child.stderr).text()
+          await child.exited
+          return Bun.file(errorFile).text()
         })
 
         // Readiness handshake: the harness booted and answered once, so a later silence is not a cold-boot failure.
@@ -981,7 +987,7 @@ describeSearch("repo_search tool", () => {
           ),
         ).toBe(true)
       }),
-    // One child boots the tool harness once (cold imports, ripgrep), then runs about 50 bounded searches.
+    // One child boots the harness and runs about 50 searches; its own 75s SIGKILL cap is below this runner deadline.
     90_000,
   )
 })
