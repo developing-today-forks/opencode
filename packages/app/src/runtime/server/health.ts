@@ -12,6 +12,7 @@ import {
   type ServerProbeResult,
 } from "./health-machine"
 import { endpointCredentials } from "./machine"
+import { createHealthProbeCache, probeHealthCached } from "./health-cache"
 import { ClientError, isUnauthorizedError, OpenCode } from "@opencode/client"
 import { Accessor, batch, createComputed, createSignal, onCleanup, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -29,69 +30,7 @@ const defaultRetryCount = 2
 
 const defaultRetryDelayMs = 100
 
-const cacheMs = 750
-
-/** Hard bound on retained probe entries; beyond it the oldest settled entries are evicted. */
-export const maxHealthCacheEntries = 32
-
-export type HealthCacheEntry = {
-  at: number
-  fetch: typeof globalThis.fetch
-  promise: Promise<ServerProbeResult>
-  settled: boolean
-}
-
-// `at` is when the probe started, then when it answered: a probe that hangs is shared only briefly.
-// Entries live in insertion order, so the first settled entries are the oldest. Expired entries are
-// dropped on sight and settled entries are evicted oldest-first past the bound, so endpoints that
-// are never probed again (re-resolved plugin servers, edited or removed servers) cannot retain
-// their credentials, fetch references and settled promises for the renderer's lifetime. In-flight
-// entries are never evicted: dropping one would start a duplicate probe for the same endpoint.
-const healthCache = new Map<string, HealthCacheEntry>()
-
-function pruneHealthCache(cache: Map<string, HealthCacheEntry>, now: number) {
-  for (const [key, entry] of cache) {
-    if (entry.settled && now - entry.at >= cacheMs) cache.delete(key)
-  }
-
-  while (cache.size > maxHealthCacheEntries) {
-    let evicted = false
-    for (const [key, entry] of cache) {
-      if (!entry.settled) continue
-      cache.delete(key)
-      evicted = true
-      break
-    }
-    if (!evicted) return
-  }
-}
-
-/** The probe-result cache behind `useCheckServerHealth`, exposed as a unit so its bound is testable. */
-export function probeHealthCached(
-  cache: Map<string, HealthCacheEntry>,
-  key: string,
-  fetch: typeof globalThis.fetch,
-  probe: () => Promise<ServerProbeResult>,
-) {
-  const now = Date.now()
-  const hit = cache.get(key)
-
-  if (hit && hit.fetch === fetch && now - hit.at < cacheMs) return hit.promise
-
-  // An expired or foreign-fetch entry is never reused; drop it instead of leaving it retained.
-  if (hit) cache.delete(key)
-
-  const entry: HealthCacheEntry = { at: now, fetch, promise: probe(), settled: false }
-  entry.promise = entry.promise.finally(() => {
-    entry.settled = true
-    if (cache.get(key) === entry) entry.at = Date.now()
-    pruneHealthCache(cache, Date.now())
-  })
-  cache.set(key, entry)
-  pruneHealthCache(cache, now)
-
-  return entry.promise
-}
+const healthCache = createHealthProbeCache()
 
 /** A signal that aborts after a timeout, and how to stop its timer early when one runs. */
 type Timeout = { readonly signal: AbortSignal; readonly clear?: () => void }
