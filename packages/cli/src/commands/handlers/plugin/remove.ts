@@ -6,14 +6,16 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { Config } from "../../../config"
-import { resolveConfigPath } from "../mcp/add"
+import { resolveConfigPaths } from "../mcp/add"
 
 export default Runtime.handler(
   Commands.commands.plugin.commands.remove,
   Effect.fn("cli.plugin.remove")(function* (input) {
     const global = yield* Global.Service
-    const configPath = yield* Effect.promise(() => resolveConfigPath(global.config))
-    const server = yield* removePluginConfig(configPath, input.package)
+    // The runtime loads every global config document that exists, so removal inspects all of
+    // them: stopping at the first existing file left a declaration in the other document active
+    // while reporting the plugin "is not configured".
+    const changed = yield* removePluginConfigs(global.config, input.package)
     const config = yield* Config.Service
     const info = yield* config.get()
     const tui = configured(info.plugins, input.package)
@@ -22,9 +24,7 @@ export default Runtime.handler(
         draft.plugins = draft.plugins?.filter((entry) => !matches(entry, input.package))
       })
 
-    const removed = [server ? configPath : undefined, tui ? config.path : undefined].filter(
-      (file) => file !== undefined,
-    )
+    const removed = [...changed, ...(tui ? [config.path] : [])]
     process.stdout.write(
       removed.length
         ? `Plugin "${input.package}" removed from ${removed.join(", ")}${EOL}`
@@ -32,6 +32,16 @@ export default Runtime.handler(
     )
   }),
 )
+
+/** Removes the plugin from every global config document in the directory that declares it, and
+ * returns the paths that changed (empty when the plugin is genuinely not configured there). */
+export const removePluginConfigs = Effect.fnUntraced(function* (directory: string, spec: string) {
+  const changed: string[] = []
+  for (const configPath of yield* Effect.promise(() => resolveConfigPaths(directory))) {
+    if (yield* removePluginConfig(configPath, spec)) changed.push(configPath)
+  }
+  return changed
+})
 
 export const removePluginConfig = Effect.fnUntraced(function* (configPath: string, spec: string) {
   const fs = yield* FSUtil.Service
