@@ -85,10 +85,16 @@ export async function read(pid: number, readers?: Readers): Promise<Snapshot> {
         .split(/\s+/)[19]
       if (/^\d+$/.test(value ?? "")) startTime = value
     } else if (platform === "darwin") {
-      const value = (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], options)).stdout
-        .trim()
-        .replace(/\s+/g, " ")
-      if (/^[A-Za-z]{3} [A-Za-z]{3} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(value)) startTime = value
+      try {
+        const value = (await run("/bin/ps", ["-p", String(pid), "-o", "lstart="], options)).stdout
+          .trim()
+          .replace(/\s+/g, " ")
+        if (/^[A-Za-z]{3} [A-Za-z]{3} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/.test(value)) startTime = value
+      } catch {
+        // Inside macOS sandbox-exec, spawning setuid /bin/ps fails with EPERM.
+        // Fall back to in-process libSystem proc_pidinfo(PROC_PIDTBSDINFO) formatted identically.
+        if (!readers) startTime = await readDarwinStartTime(pid)
+      }
     } else if (platform === "win32") {
       const value = (
         await run(
@@ -136,4 +142,43 @@ export function differs(recorded: Snapshot | undefined, current: Snapshot) {
     (validBoot(current.bootId) && recorded.bootId !== current.bootId) ||
     (validStart(current.startTime) && recorded.startTime !== current.startTime),
   )
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const
+const PROC_PIDTBSDINFO = 3
+const PROC_BSDINFO_SIZE = 136
+const PBI_START_TVSEC_OFFSET = 120
+
+let darwinProcPidinfo:
+  | ((pid: number, flavor: number, arg: bigint, buffer: number | null, size: number) => number)
+  | null
+  | undefined
+
+async function readDarwinStartTime(pid: number): Promise<string | undefined> {
+  if (!("Bun" in globalThis)) return undefined
+  if (darwinProcPidinfo === undefined) {
+    try {
+      const { dlopen, FFIType } = await import("bun:ffi")
+      const lib = dlopen("libSystem.B.dylib", {
+        proc_pidinfo: {
+          args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32],
+          returns: FFIType.i32,
+        },
+      })
+      darwinProcPidinfo = lib.symbols.proc_pidinfo
+    } catch {
+      darwinProcPidinfo = null
+    }
+  }
+  if (!darwinProcPidinfo) return undefined
+  const { ptr } = await import("bun:ffi")
+  const buffer = new Uint8Array(PROC_BSDINFO_SIZE)
+  const written = darwinProcPidinfo(pid, PROC_PIDTBSDINFO, 0n, ptr(buffer), PROC_BSDINFO_SIZE)
+  if (written !== PROC_BSDINFO_SIZE) return undefined
+  const seconds = new DataView(buffer.buffer).getBigUint64(PBI_START_TVSEC_OFFSET, true)
+  if (seconds <= 0n) return undefined
+  const date = new Date(Number(seconds) * 1000)
+  const pad = (value: number) => String(value).padStart(2, "0")
+  return `${DAYS[date.getUTCDay()]} ${MONTHS[date.getUTCMonth()]} ${date.getUTCDate()} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} ${date.getUTCFullYear()}`
 }

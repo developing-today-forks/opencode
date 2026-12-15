@@ -32,6 +32,7 @@ const make = async (prefix: string, root = os.tmpdir()) => fs.realpath(await fs.
 
 // Bun's callback APIs expose short paths and can hang during recursive removal on Windows.
 async function remove(dir: string, retries = 30): Promise<void> {
+  if (process.env.DB_PREVENTION_KEEP_PROOF_FIXTURES === "1") return
   try {
     await fs.rm(dir, { recursive: true, force: true })
   } catch (error) {

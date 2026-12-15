@@ -1,0 +1,391 @@
+import { describe, expect, test } from "bun:test"
+import fs from "node:fs/promises"
+import { statSync } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { Effect, Layer } from "effect"
+import { Config } from "@opencode/core/config"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Environment } from "@opencode/core/environment/index"
+import { FileAccess } from "@opencode/core/file-access"
+import { FileMutation } from "@opencode/core/file-mutation"
+import { FileWrite } from "@opencode/core/file-write"
+import { Flag } from "@opencode/core/flag"
+import { Formatter } from "@opencode/core/formatter"
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Location } from "@opencode/core/location"
+import { Permission } from "@opencode/core/permission"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionInstructions } from "@opencode/core/session/instructions"
+import { Skill } from "@opencode/core/skill"
+import { Tool } from "@opencode/core/tool"
+import { EditTool } from "@opencode/core/tool/plugin/edit"
+import { PatchTool } from "@opencode/core/tool/plugin/patch"
+import { ReadTool } from "@opencode/core/tool/plugin/read"
+import { WriteTool } from "@opencode/core/tool/plugin/write"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
+import { hostEnvironmentLayer } from "./fixture/environment"
+import { location } from "./fixture/location"
+import { permissionLayer } from "./lib/permission"
+import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+
+const toolsNode = makeLocationNode({
+  name: "test/protected-mutation-tools",
+  layer: Layer.effectDiscard(
+    Effect.all([
+      registerToolPlugin(WriteTool.Plugin),
+      registerToolPlugin(EditTool.Plugin),
+      registerToolPlugin(PatchTool.Plugin),
+      registerToolPlugin(ReadTool.Plugin),
+    ]),
+  ),
+  deps: [
+    Tool.node,
+    FileAccess.node,
+    FileWrite.node,
+    FileMutation.node,
+    Environment.node,
+    Formatter.node,
+    Location.node,
+    Permission.node,
+    Config.node,
+    Flag.node,
+    Skill.node,
+    SessionInstructions.node,
+    InstructionDiscovery.node,
+    Global.node,
+  ],
+})
+
+const sessionID = Session.ID.make("ses_protected_mutation")
+let callSeq = 0
+const callTool = (tools: Tool.Interface, name: string, input: Record<string, unknown>) =>
+  executeTool(tools, {
+    ...toolIdentity,
+    sessionID,
+    call: { id: `call_${++callSeq}`, name, input },
+  })
+
+const makeMirror = async () => {
+  const base = process.env.DB_PREVENTION_EVIDENCE_ROOT || os.tmpdir()
+  const root = await fs.realpath(await fs.mkdtemp(path.join(base, "protected-mutation-")))
+  const data = path.join(root, "home", ".local", "share", "opencode")
+  const state = path.join(root, "home", ".local", "state", "opencode")
+  const configReal = path.join(root, "home", ".opencode-real-config")
+  const config = path.join(root, "home", ".config", "opencode")
+  const cache = path.join(root, "home", ".cache", "opencode")
+  const openchamber = path.join(root, "home", ".config", "openchamber")
+  const openchamberChats = path.join(openchamber, "chats", "2026-12-15", "session-1")
+  const worktree = path.join(data, "worktree", "repo")
+  const tmp = path.join(data, "tmp")
+  const lead = path.join(data, "lead")
+  const priv = path.join(data, "private")
+  const backup = path.join(data, "backup")
+  const outside = path.join(root, "outside")
+
+  for (const dir of [
+    data,
+    state,
+    path.dirname(config),
+    configReal,
+    cache,
+    openchamber,
+    openchamberChats,
+    worktree,
+    tmp,
+    lead,
+    priv,
+    backup,
+    outside,
+  ]) {
+    await fs.mkdir(dir, { recursive: true })
+  }
+  await fs.symlink(configReal, config)
+
+  const protectedFiles = {
+    db: path.join(data, "opencode.db"),
+    wal: path.join(data, "opencode.db-wal"),
+    owner: path.join(data, "opencode.db.owner.json"),
+    backup: path.join(backup, "snap.db"),
+    auth: path.join(data, "auth.json"),
+    plans: path.join(data, "plans.json"),
+    routeFeedback: path.join(data, "route-feedback.jsonl"),
+    antigravity: path.join(data, "antigravity-accounts.json"),
+    stateService: path.join(state, "service.json"),
+    configJson: path.join(configReal, "opencode.jsonc"),
+    chamberSettings: path.join(openchamber, "settings.json"),
+  }
+
+  for (const [key, file] of Object.entries(protectedFiles)) {
+    await fs.writeFile(file, `SENTINEL-${key}\n`)
+  }
+
+  const symlinkEscape = path.join(worktree, "escape-to-db.txt")
+  await fs.symlink(protectedFiles.db, symlinkEscape)
+
+  // Dangling symlink leaf pointing to a NOT-YET-EXISTING protected DB file!
+  const futureProtectedDb = path.join(data, "opencode-future.db")
+  const danglingSymlinkLeaf = path.join(worktree, "dangling-future-db.txt")
+  await fs.symlink(futureProtectedDb, danglingSymlinkLeaf)
+
+  // Dangling symlink parent directory pointing inside protected backup/ dir!
+  const danglingBackupDir = path.join(worktree, "dangling-backup-dir")
+  await fs.symlink(path.join(backup, "missing-subdir"), danglingBackupDir)
+
+  // Symlinked config file pointing into a mock ~/.config/nix repo: exact file must be
+  // protected while unrelated sibling file in ~/.config/nix remains writable.
+  const mockNixDir = path.join(root, "home", ".config", "nix")
+  await fs.mkdir(mockNixDir, { recursive: true })
+  const nixLinkedConfig = path.join(mockNixDir, "opencode-global.jsonc")
+  const nixUnrelatedSibling = path.join(mockNixDir, "unrelated.nix")
+  await fs.writeFile(nixLinkedConfig, '{"linked":true}\n')
+  await fs.writeFile(nixUnrelatedSibling, "{ }\n")
+  const configSymlinkFile = path.join(configReal, "linked-global.jsonc")
+  await fs.symlink(nixLinkedConfig, configSymlinkFile)
+
+  const hardlinkAlias = path.join(outside, "hardlink-to-auth.txt")
+  await fs.link(protectedFiles.auth, hardlinkAlias)
+
+  return {
+    root,
+    home: path.join(root, "home"),
+    data,
+    state,
+    config,
+    configReal,
+    cache,
+    openchamber,
+    openchamberChats,
+    worktree,
+    tmp,
+    lead,
+    priv,
+    outside,
+    protectedFiles,
+    symlinkEscape,
+    futureProtectedDb,
+    danglingSymlinkLeaf,
+    danglingBackupDir,
+    nixLinkedConfig,
+    nixUnrelatedSibling,
+    configSymlinkFile,
+    hardlinkAlias,
+  }
+}
+
+const runWithMirror = async <A, E>(
+  mirror: Awaited<ReturnType<typeof makeMirror>>,
+  body: Effect.Effect<A, E, Tool.Service>,
+) => {
+  const prevChamber = process.env.OPENCHAMBER_DATA_DIR
+  const prevHome = process.env.OPENCODE_TEST_HOME
+  process.env.OPENCHAMBER_DATA_DIR = mirror.openchamber
+  process.env.OPENCODE_TEST_HOME = mirror.home
+  try {
+    return await Effect.runPromise(
+      body.pipe(
+        Effect.provide(
+          AppNodeBuilder.build(LayerNode.group([Tool.node, toolsNode]), [
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(mirror.worktree) })),
+              ),
+            ),
+            Global.node.replace(
+              Global.layerWith({
+                home: mirror.home,
+                data: mirror.data,
+                state: mirror.state,
+                config: mirror.config,
+                cache: mirror.cache,
+                tmp: mirror.tmp,
+                bin: path.join(mirror.cache, "bin"),
+                log: path.join(mirror.data, "log"),
+                repos: path.join(mirror.data, "repos"),
+              }),
+            ),
+            Config.node.replace(Config.testLayer()),
+            Environment.node.replace(hostEnvironmentLayer),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
+          ]),
+        ),
+        Effect.scoped,
+      ),
+    )
+  } finally {
+    if (prevChamber === undefined) delete process.env.OPENCHAMBER_DATA_DIR
+    else process.env.OPENCHAMBER_DATA_DIR = prevChamber
+    if (prevHome === undefined) delete process.env.OPENCODE_TEST_HOME
+    else process.env.OPENCODE_TEST_HOME = prevHome
+  }
+}
+
+// Independent oracle: every direct built-in mutation (write/edit/patch) against
+// protected files, symlink escapes, relative escapes, or hardlink aliases must return
+// status "error" with sentinel bytes and inode unchanged; reads and allowlisted writes succeed.
+describe("Built-in file mutation protected-path guard", () => {
+  test("refuses write, edit, and patch on protected DB, sidecars, state, backup, config, and OpenChamber files while preserving reads", async () => {
+    const mirror = await makeMirror()
+
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const tools = yield* Tool.Service
+        for (const [key, file] of Object.entries(mirror.protectedFiles)) {
+          const expected = `SENTINEL-${key}\n`
+          const before = statSync(file)
+
+          // Reads must continue working.
+          const readRes = yield* callTool(tools, "read", { path: file })
+          expect(readRes.status).toBe("completed")
+          expect(JSON.stringify(readRes.output)).toContain(`SENTINEL-${key}`)
+
+          // write must refuse.
+          const writeRes = yield* callTool(tools, "write", { path: file, content: "CLOBBERED\n" })
+          expect(writeRes.status, `write must refuse ${key}`).toBe("error")
+
+          // edit must refuse.
+          const editRes = yield* callTool(tools, "edit", {
+            path: file,
+            oldString: `SENTINEL-${key}`,
+            newString: "CLOBBERED",
+          })
+          expect(editRes.status, `edit must refuse ${key}`).toBe("error")
+
+          // patch delete must refuse.
+          const patchRes = yield* callTool(tools, "patch", {
+            patchText: `*** Begin Patch\n*** Delete File: ${file}\n*** End Patch`,
+          })
+          expect(patchRes.status, `patch delete must refuse ${key}`).toBe("error")
+
+          const after = statSync(file)
+          expect(after.ino).toBe(before.ino)
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(expected)
+        }
+      }),
+    )
+  })
+
+  test.skipIf(process.platform === "win32")(
+    "refuses symlink escape, relative .. escape, and pre-existing hardlink alias outside protected dir",
+    async () => {
+      const mirror = await makeMirror()
+      const dbBefore = statSync(mirror.protectedFiles.db)
+      const authBefore = statSync(mirror.protectedFiles.auth)
+
+      await runWithMirror(
+        mirror,
+        Effect.gen(function* () {
+          const tools = yield* Tool.Service
+
+          // Symlink inside worktree pointing at opencode.db
+          const symWrite = yield* callTool(tools, "write", { path: mirror.symlinkEscape, content: "CLOBBERED" })
+          expect(symWrite.status).toBe("error")
+
+          // Relative .. escape from worktree/repo up to opencode.db
+          const relWrite = yield* callTool(tools, "write", { path: "../../opencode.db", content: "CLOBBERED" })
+          expect(relWrite.status).toBe("error")
+
+          // Pre-existing hardlink alias outside protected dir pointing to auth.json
+          const hlWrite = yield* callTool(tools, "write", { path: mirror.hardlinkAlias, content: "CLOBBERED" })
+          expect(hlWrite.status).toBe("error")
+
+          const hlEdit = yield* callTool(tools, "edit", {
+            path: mirror.hardlinkAlias,
+            oldString: "SENTINEL-auth",
+            newString: "CLOBBERED",
+          })
+          expect(hlEdit.status).toBe("error")
+
+          const hlPatch = yield* callTool(tools, "patch", {
+            patchText: `*** Begin Patch\n*** Update File: ${mirror.hardlinkAlias}\n@@\n-SENTINEL-auth\n+CLOBBERED\n*** End Patch`,
+          })
+          expect(hlPatch.status).toBe("error")
+
+          // Dangling symlink leaf pointing to a not-yet-existing protected DB file must refuse and NOT create it.
+          const danglingLeafWrite = yield* callTool(tools, "write", {
+            path: mirror.danglingSymlinkLeaf,
+            content: "SHOULD-NOT-CREATE",
+          })
+          expect(danglingLeafWrite.status).toBe("error")
+
+          // Dangling symlink parent directory pointing inside protected backup/ must refuse.
+          const danglingDirWrite = yield* callTool(tools, "write", {
+            path: path.join(mirror.danglingBackupDir, "evil.db"),
+            content: "SHOULD-NOT-CREATE",
+          })
+          expect(danglingDirWrite.status).toBe("error")
+
+          // Arbitrary opencode*.db* suffixes at data root must all be refused.
+          for (const suffix of [
+            "opencode.db.tmp",
+            "opencode.db.owner.1234-uuid.json.tmp",
+            "opencode-canary.db.bak",
+            "opencode.db-custom-sidecar",
+          ]) {
+            const suffixRes = yield* callTool(tools, "write", {
+              path: path.join(mirror.data, suffix),
+              content: "NO",
+            })
+            expect(suffixRes.status, `write must refuse ${suffix}`).toBe("error")
+          }
+
+          // Symlinked config target under mock ~/.config/nix is protected, while unrelated sibling stays writable.
+          const nixLinkedRes = yield* callTool(tools, "write", {
+            path: mirror.nixLinkedConfig,
+            content: "CLOBBERED",
+          })
+          expect(nixLinkedRes.status).toBe("error")
+          const nixViaConfigRes = yield* callTool(tools, "write", {
+            path: mirror.configSymlinkFile,
+            content: "CLOBBERED",
+          })
+          expect(nixViaConfigRes.status).toBe("error")
+          const nixSiblingRes = yield* callTool(tools, "write", {
+            path: mirror.nixUnrelatedSibling,
+            content: "{ ok = true; }\n",
+          })
+          expect(nixSiblingRes.status).toBe("completed")
+        }),
+      )
+
+      expect(await fs.exists(mirror.futureProtectedDb)).toBe(false)
+      expect(await fs.readFile(mirror.nixLinkedConfig, "utf8")).toBe('{"linked":true}\n')
+      expect(await fs.readFile(mirror.nixUnrelatedSibling, "utf8")).toBe("{ ok = true; }\n")
+      expect(statSync(mirror.protectedFiles.db).ino).toBe(dbBefore.ino)
+      expect(await fs.readFile(mirror.protectedFiles.db, "utf8")).toBe("SENTINEL-db\n")
+      expect(statSync(mirror.protectedFiles.auth).ino).toBe(authBefore.ino)
+      expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SENTINEL-auth\n")
+    },
+  )
+
+  test("allows write, edit, and patch inside explicit allowlist paths (worktree, tmp, lead, private, openchamber chats)", async () => {
+    const mirror = await makeMirror()
+    const allowedTargets = [
+      path.join(mirror.worktree, "allowed.txt"),
+      path.join(mirror.tmp, "scratch.txt"),
+      path.join(mirror.lead, "note.txt"),
+      path.join(mirror.priv, "priv.txt"),
+      path.join(mirror.openchamberChats, "chat.md"),
+    ]
+
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const tools = yield* Tool.Service
+        for (const file of allowedTargets) {
+          const w = yield* callTool(tools, "write", { path: file, content: "hello\n" })
+          expect(w.status).toBe("completed")
+          const e = yield* callTool(tools, "edit", { path: file, oldString: "hello", newString: "updated" })
+          expect(e.status).toBe("completed")
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe("updated\n")
+        }
+      }),
+    )
+  })
+})

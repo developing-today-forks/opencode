@@ -1,6 +1,7 @@
 export * as PtyHandoff from "./pty-handoff.js"
 
 import type { PersistentPty } from "@opencode/schema/persistent-pty"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { readFile, rename, rm, writeFile } from "node:fs/promises"
 import type { Info } from "./service.js"
 import { headers } from "./service-probe.js"
@@ -53,6 +54,12 @@ function parse(body: unknown) {
 }
 
 async function publish(file: string, info: Info, handoff: PersistentPty.Handoff | null) {
+  const sidecar = file + ".pty-handoff"
+  ProtectedPaths.assertNotAliased(sidecar, "PTY handoff sidecar")
+  const existing = await read(file)
+  if (existing !== undefined && existing.expiresAt > Date.now() && !same(existing.source, info)) {
+    throw new Error(`Refusing to overwrite active PTY handoff owned by PID ${existing.source.pid}`)
+  }
   const temporary = `${file}.pty-handoff.${crypto.randomUUID()}.tmp`
   await writeFile(
     temporary,
@@ -63,7 +70,7 @@ async function publish(file: string, info: Info, handoff: PersistentPty.Handoff 
     } satisfies Sidecar),
     { mode: 0o600, flag: "wx" },
   )
-  await rename(temporary, file + ".pty-handoff").finally(() => rm(temporary, { force: true }))
+  await rename(temporary, sidecar).finally(() => rm(temporary, { force: true }))
 }
 
 export async function environment(file: string, env?: Readonly<Record<string, string>>) {
@@ -75,7 +82,10 @@ export async function environment(file: string, env?: Readonly<Record<string, st
     record !== undefined && record.expiresAt > Date.now() && (current === undefined || same(record.source, current))
       ? record.handoff
       : undefined
-  return { ...env, OPENCODE_PTY_HANDOFF: handoff == null ? undefined : JSON.stringify(handoff) }
+  const result: Record<string, string | undefined> = { ...env }
+  if (handoff == null) delete result.OPENCODE_PTY_HANDOFF
+  else result.OPENCODE_PTY_HANDOFF = JSON.stringify(handoff)
+  return result
 }
 
 export async function complete(file: string, info: Info) {
@@ -84,11 +94,15 @@ export async function complete(file: string, info: Info) {
 }
 
 export async function clear(file: string) {
-  await rm(file + ".pty-handoff", { force: true })
+  const sidecar = file + ".pty-handoff"
+  ProtectedPaths.assertNotAliased(sidecar, "PTY handoff sidecar")
+  await rm(sidecar, { force: true })
 }
 
 async function read(file: string): Promise<Sidecar | undefined> {
-  const value: unknown = await readFile(file + ".pty-handoff", "utf8")
+  const sidecar = file + ".pty-handoff"
+  ProtectedPaths.assertNotAliased(sidecar, "PTY handoff sidecar")
+  const value: unknown = await readFile(sidecar, "utf8")
     .then((text) => JSON.parse(text))
     .catch(() => undefined)
   if (typeof value !== "object" || value === null || !("source" in value) || !("handoff" in value)) return

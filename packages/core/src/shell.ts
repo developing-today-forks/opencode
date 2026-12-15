@@ -28,8 +28,10 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { Bus } from "./bus.js"
+import { ChildSandbox } from "./child-sandbox.js"
 import { Config } from "./config.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Environment } from "./environment/index.js"
@@ -204,6 +206,7 @@ type Run = {
 }
 type RunCreateInput = {
   readonly info: Info
+  readonly program: string
   readonly args: readonly string[]
   readonly env: Readonly<Record<string, string>>
   readonly timeout: number
@@ -753,7 +756,7 @@ export const daemonNode = makeGlobalNode({
           start: (input) =>
             pty
               .createPipe({
-                program: input.info.shell,
+                program: input.program,
                 args: input.args,
                 cwd: input.info.cwd,
                 env: input.env,
@@ -983,13 +986,16 @@ const layer = () =>
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
             const stoppedEarly = formatStoppedEarly()
             const text = whole.toString("utf8")
+            const sandboxDiagnostic = ProtectedPaths.diagnoseSandboxFailure(info.exit, text)
+            const diagnosticNote = sandboxDiagnostic ? `\n\n[${sandboxDiagnostic}]` : ""
             // One blank line before the notice, whether or not the output ended with a newline.
-            const shown = (stoppedEarly || capped) && text.endsWith("\n") ? text.slice(0, -1) : text
-            const notices = `${stoppedEarly}${capped}`
+            const shown = (stoppedEarly || capped || diagnosticNote) && text.endsWith("\n") ? text.slice(0, -1) : text
+            const notices = `${stoppedEarly}${capped}${diagnosticNote}`
             return {
               output: shown ? `${shown}${notices}` : notices.trimStart(),
               truncated: capped !== "",
               ...killed,
+              ...(sandboxDiagnostic && !killed.killed ? { killed: sandboxDiagnostic } : {}),
             }
           }
           const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
@@ -1108,12 +1114,26 @@ const layer = () =>
         }
         yield* annotate(info)
 
+        const baseEnvFiltered = Object.fromEntries(
+          Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+        )
+        const childEnv = target.local ? ChildSandbox.stripEnv(baseEnvFiltered, global) : baseEnvFiltered
+
+        // Boundary ownership: PersistentPty.createPipe wraps daemon-launched commands once;
+        // local direct spawns (when daemon is unavailable or bypassed) wrap here.
+        const useDaemon = Boolean(daemonRuns && target.local)
+        const directLaunch =
+          target.local && !useDaemon
+            ? yield* ChildSandbox.wrap(invocation.shell, args, global, invocation.env).pipe(
+                Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+              )
+            : { command: invocation.shell, args }
+
         const baseInput: RunCreateInput = {
           info,
-          args,
-          env: Object.fromEntries(
-            Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-          ),
+          program: directLaunch.command,
+          args: directLaunch.args,
+          env: childEnv,
           timeout: invocation.timeout,
           toolCall: input.toolCall,
           waited: input.waited === true,
@@ -1127,7 +1147,21 @@ const layer = () =>
               "PersistentPty.UnavailableError": (error) =>
                 Effect.logWarning("process daemon unavailable; spawning shell command instead", {
                   error: error.message,
-                }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
+                }).pipe(
+                  Effect.andThen(
+                    ChildSandbox.wrap(invocation.shell, args, global, invocation.env).pipe(
+                      Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                    ),
+                  ),
+                  Effect.andThen((fallbackLaunch) =>
+                    spawned.runs.create({
+                      ...baseInput,
+                      program: fallbackLaunch.command,
+                      args: fallbackLaunch.args,
+                      target,
+                    }),
+                  ),
+                ),
               // The daemon may have run it: never run it again here.
               "PersistentPty.RequestError": (cause) =>
                 Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
@@ -1260,7 +1294,7 @@ const spawnProcess = (
       if (input.target.local) {
         const handle = yield* input.target.spawner
           .spawn(
-            ChildProcess.make(input.info.shell, input.args, {
+            ChildProcess.make(input.program, input.args, {
               cwd: input.info.cwd,
               env: input.env,
               // Local invocations already include the base host/session env (with hook removals applied).

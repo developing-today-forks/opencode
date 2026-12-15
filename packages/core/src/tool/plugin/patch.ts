@@ -5,6 +5,8 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Effect, Result, Schema } from "effect"
 import { Bom } from "@opencode/util/bom"
+import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { Environment } from "../../environment/index.js"
@@ -55,6 +57,25 @@ export const Plugin = {
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    const global = yield* Global.Service
+
+    const assertWritableTarget = (target: FileAccess.Target) => {
+      if (!target.environment.local) return Effect.void
+      return Effect.try({
+        try: () =>
+          ProtectedPaths.assertWritable(
+            target.absolute,
+            ProtectedPaths.buildPolicy({
+              home: global.home,
+              data: global.data,
+              state: global.state,
+              config: global.config,
+              cache: global.cache,
+            }),
+          ),
+        catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
+      })
+    }
 
     yield* ctx.tool
       .transform((editor) =>
@@ -102,6 +123,7 @@ export const Plugin = {
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
+                yield* assertWritableTarget(target)
                 if (!target.externalDirectory) return target
                 yield* access.authorizeExternal([target], context, {
                   filepath: target.absolute,
@@ -216,6 +238,8 @@ export const Plugin = {
                   Effect.gen(function* () {
                     const moveTarget = change.type === "update" ? change.moveTarget : undefined
                     const target = moveTarget ?? change.target
+                    yield* assertWritableTarget(change.target)
+                    if (moveTarget) yield* assertWritableTarget(moveTarget)
                     // On macOS and Windows a move that only changes case targets the same file, so the new name already
                     // exists, and writing it then removing the old one would delete the file. Such a move writes in
                     // place and renames. Symlinks keep the write-and-remove path, which leaves their target alone.

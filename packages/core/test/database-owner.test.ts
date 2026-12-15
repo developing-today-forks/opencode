@@ -167,7 +167,7 @@ it.live("holds ownership across processes and recovers after the owner dies", ()
   }).pipe(Effect.scoped),
 )
 
-it.live("canonicalizes symlink aliases and releases ownership only with the owning scope", () =>
+it.live("refuses symlink aliases and releases ownership only with the owning scope", () =>
   Effect.gen(function* () {
     const directory = (yield* tmpdirScoped("database-owner-scope-")).path
     const file = path.join(directory, "shared.db")
@@ -177,11 +177,13 @@ it.live("canonicalizes symlink aliases and releases ownership only with the owni
     yield* open(file, "first").pipe(Effect.provideService(Scope.Scope, ownerScope))
     yield* Effect.promise(() => symlink(file, alias))
     expect(yield* Effect.promise(() => realpath(alias))).toBe(file)
+    // Symlinked database paths are refused even with the same runtime token.
     expect(Exit.isFailure(yield* Effect.scoped(open(alias, "different-runtime")).pipe(Effect.exit))).toBe(true)
+    expect(Exit.isFailure(yield* Effect.scoped(open(alias, "first")).pipe(Effect.exit))).toBe(true)
     // An instance inside the same runtime shares its token and must not release the runtime's claim.
-    yield* Effect.scoped(open(alias, "first"))
+    yield* Effect.scoped(open(file, "first"))
     expect(Exit.isFailure(yield* Effect.scoped(open(file, "still-refused")).pipe(Effect.exit))).toBe(true)
     yield* Scope.close(ownerScope, Exit.void)
-    yield* Effect.scoped(open(alias, "replacement"))
+    yield* Effect.scoped(open(file, "replacement"))
   }).pipe(Effect.scoped),
 )

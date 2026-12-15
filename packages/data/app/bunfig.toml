@@ -1,2 +1,2 @@
 [test]
-preload = ["../../ui/test/solid-jsx.ts"]
+preload = ["../../../script/test-preload.ts", "../../ui/test/solid-jsx.ts"]

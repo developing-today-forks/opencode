@@ -95,6 +95,15 @@ for (const variant of ["promise", "effect"] as const)
         JSON.stringify({ token: "legacy", host: os.hostname(), pid: process.pid, url: server.url.origin }),
       )
       await expect(databaseOwner(options)).rejects.toThrow("boot/process identity is unreadable")
+      // Explicit { OPENCODE_DB: undefined } unsets instead of falling back to ambient process.env.OPENCODE_DB.
+      const prevDb = process.env.OPENCODE_DB
+      process.env.OPENCODE_DB = database
+      try {
+        expect(await databaseOwner({ ...options, env: { OPENCODE_DB: undefined } })).toBeUndefined()
+      } finally {
+        if (prevDb === undefined) delete process.env.OPENCODE_DB
+        else process.env.OPENCODE_DB = prevDb
+      }
     } finally {
       await rm(directory, { recursive: true, force: true })
     }

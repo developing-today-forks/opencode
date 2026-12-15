@@ -3,6 +3,8 @@ export * as FileWrite from "./file-write.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Bom } from "@opencode/util/bom"
+import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Context, Effect, Layer } from "effect"
 import { Environment } from "./environment/index.js"
 import { FileAccess } from "./file-access.js"
@@ -58,9 +60,33 @@ const layer = Layer.effect(
     const fileMutation = yield* FileMutation.Service
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
+    const global = yield* Global.Service
+
+    const assertWritable = (resolved: FileAccess.Target) => {
+      if (!resolved.environment.local) return Effect.void
+      return Effect.try({
+        try: () =>
+          ProtectedPaths.assertWritable(
+            resolved.absolute,
+            ProtectedPaths.buildPolicy({
+              home: global.home,
+              data: global.data,
+              state: global.state,
+              config: global.config,
+              cache: global.cache,
+            }),
+          ),
+        catch: (error) =>
+          new Environment.Failed({
+            path: resolved.absolute,
+            cause: error,
+          }),
+      })
+    }
 
     const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
       const target = yield* access.resolve({ path: file, kind: "file" })
+      yield* assertWritable(target)
       yield* access.authorizeExternal([target], context)
       return target
     })
@@ -80,6 +106,7 @@ const layer = Layer.effect(
     })
 
     const commit = Effect.fn("FileWrite.commit")(function* (target: FileAccess.Target, content: string) {
+      yield* assertWritable(target)
       const written = yield* fileMutation.writeTextPreservingBom({ target, content })
       if (!(yield* formatter.file(target))) return written
       return {
@@ -108,5 +135,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node],
+  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node, Global.node],
 })

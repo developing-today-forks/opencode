@@ -1,0 +1,75 @@
+export * as ChildSandbox from "./child-sandbox.js"
+
+import { Context, Effect } from "effect"
+import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
+
+export type WrapFn = (
+  program: string,
+  args: ReadonlyArray<string>,
+  policy: ProtectedPaths.Policy,
+) => { readonly command: string; readonly args: string[] }
+
+/**
+ * Process-boundary wrapper for child subprocesses.
+ * Production default is unconditionally fail-closed macOS sandbox-exec + FD_CLOEXEC
+ * with no environment-variable skip flag. Tests running under a proven outer sandbox
+ * may explicitly provide `outerSandboxTestAdapter` via Effect service injection.
+ */
+export class Wrapper extends Context.Reference<WrapFn>("@opencode/ChildSandbox/Wrapper", {
+  defaultValue: () => (program, args, policy) => ProtectedPaths.wrapChildCommand(program, args, policy),
+}) {}
+
+export function policyFor(
+  global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ProtectedPaths.Policy {
+  return ProtectedPaths.buildPolicy({
+    home: global.home,
+    data: global.data,
+    state: global.state,
+    config: global.config,
+    cache: global.cache,
+    env,
+  })
+}
+
+export function stripEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
+): Record<string, string> {
+  return ProtectedPaths.stripChildEnv(env, policyFor(global, env))
+}
+
+export const wrap = Effect.fnUntraced(function* (
+  program: string,
+  args: ReadonlyArray<string>,
+  global: Pick<Global.Interface, "home" | "data" | "state" | "config" | "cache"> = Global.Path,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  const wrapper = yield* Wrapper
+  const policy = policyFor(global, env)
+  return yield* Effect.try({
+    try: () => wrapper(program, args, policy),
+    catch: (cause) =>
+      cause instanceof ProtectedPaths.ChildSandboxError
+        ? cause
+        : new ProtectedPaths.ChildSandboxError(cause instanceof Error ? cause.message : String(cause), { cause }),
+  })
+})
+
+/**
+ * Explicit test-only process-boundary adapter for integration tests executing inside
+ * an outer macOS sandbox-exec runner (which prohibits applying a different nested SBPL profile).
+ * Still runs the real production `wrapChildCommand` (verifying binary availability, SBPL syntax
+ * generation, and non-stdio FD_CLOEXEC) and optionally records the produced launch spec.
+ */
+export function outerSandboxTestAdapter(
+  onWrapped?: (spec: { readonly command: string; readonly args: string[]; readonly policy: ProtectedPaths.Policy }) => void,
+): WrapFn {
+  return (program, args, policy) => {
+    const wrapped = ProtectedPaths.wrapChildCommand(program, args, policy)
+    onWrapped?.({ command: wrapped.command, args: wrapped.args, policy })
+    return { command: program, args: [...args] }
+  }
+}

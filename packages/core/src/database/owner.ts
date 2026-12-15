@@ -1,13 +1,15 @@
 export * as DatabaseOwner from "./owner.js"
 
 import os from "node:os"
-import { rename, rm, writeFile } from "node:fs/promises"
-import { and, eq } from "drizzle-orm"
+import { lstat, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { and, eq, sql } from "drizzle-orm"
 import { sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { Effect, Option, Schema } from "effect"
 import type { Scope } from "effect"
 import type { Database } from "./database.js"
 import { ProcessIdentity } from "@opencode/util/process-identity"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
+
 // Runtime coordination is not session data and must exist before application
 // migrations can run. Both the bootstrap DDL and queries live at this one boundary.
 const OwnerTable = sqliteTable("_runtime_database_owner", {
@@ -45,7 +47,7 @@ export class InUseError extends Schema.TaggedError<InUseError>()("Database.InUse
 // Local file databases keep ownership until release or proven same-host death.
 // Boot identity and process birth distinguish reboot and PID reuse from the
 // original live owner. Network filesystems/cross-host sharing remain unsupported.
-const dead = async (owner: Info) => {
+export const isDead = async (owner: Info) => {
   if (owner.host !== os.hostname()) return false
   if (ProcessIdentity.differs(owner.identity, await ProcessIdentity.read(owner.pid))) return true
   try {
@@ -56,12 +58,90 @@ const dead = async (owner: Info) => {
   }
 }
 
+async function inspectSidecar(filename: string, token?: string): Promise<{ readonly conflict?: Info; readonly error?: Error }> {
+  const sidecar = filename + ".owner.json"
+  try {
+    ProtectedPaths.assertNotAliased(sidecar, "database owner sidecar")
+  } catch (error) {
+    return { error: error instanceof Error ? error : new Error(String(error)) }
+  }
+  const text = await readFile(sidecar, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined
+    throw error
+  })
+  if (text === undefined) return {}
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return {
+      error: new Error(`Foreign or malformed database owner sidecar ${sidecar}; refusing to overwrite`),
+    }
+  }
+  const parsed = decode(raw)
+  if (Option.isNone(parsed)) {
+    return {
+      error: new Error(`Invalid database owner sidecar ${sidecar}; refusing to overwrite`),
+    }
+  }
+  if (token !== undefined && parsed.value.token === token) return {}
+  if (await isDead(parsed.value)) return {}
+  return { conflict: parsed.value }
+}
+
+/**
+ * Read-only ownership pre-check before opening an existing database read-write or switching WAL.
+ * Rejects live competing owners and invalid/foreign owner records or sidecars with zero writes.
+ */
+export const verifyReadOnly = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  filename: string,
+  token?: string,
+): Effect.fn.Return<void, InUseError> {
+  const sidecarCheck = yield* Effect.promise(() => inspectSidecar(filename, token))
+  if (sidecarCheck.error) return yield* Effect.die(sidecarCheck.error)
+  if (sidecarCheck.conflict) return yield* new InUseError({ path: filename, owner: sidecarCheck.conflict })
+
+  const table = yield* db
+    .get<{ name: string }>(
+      sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_runtime_database_owner'`,
+    )
+    .pipe(Effect.orDie)
+  if (!table) return
+  const held = yield* db.select().from(OwnerTable).where(eq(OwnerTable.key, KEY)).get().pipe(Effect.orDie)
+  if (!held) return
+  const parsed = decode(held.value)
+  if (Option.isNone(parsed))
+    return yield* Effect.die(new Error(`Invalid database owner record in ${filename}; refusing unsafe recovery`))
+  if (token !== undefined && parsed.value.token === token) return
+  if (!(yield* Effect.promise(() => isDead(parsed.value))))
+    return yield* new InUseError({ path: filename, owner: parsed.value })
+})
+
+async function removeSidecarIfOwned(filename: string, expectedToken: string): Promise<void> {
+  const sidecar = filename + ".owner.json"
+  try {
+    const info = await lstat(sidecar)
+    if (info.isSymbolicLink() || !info.isFile() || info.nlink > 1) return
+    const text = await readFile(sidecar, "utf8")
+    const parsed = decode(JSON.parse(text))
+    if (Option.isNone(parsed) || parsed.value.token !== expectedToken) return
+    await rm(sidecar, { force: true })
+  } catch {
+    // Missing, unreadable, or replaced by another owner: leave untouched.
+  }
+}
+
 export const acquire = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
   filename: string,
   token: string,
   url?: string,
 ): Effect.fn.Return<void, InUseError, Scope.Scope> {
+  const sidecarCheck = yield* Effect.promise(() => inspectSidecar(filename, token))
+  if (sidecarCheck.error) return yield* Effect.die(sidecarCheck.error)
+  if (sidecarCheck.conflict) return yield* new InUseError({ path: filename, owner: sidecarCheck.conflict })
+
   const identity = yield* Effect.promise(() => ProcessIdentity.read(process.pid))
   if (!ProcessIdentity.complete(identity))
     return yield* Effect.die(
@@ -96,7 +176,7 @@ export const acquire = Effect.fnUntraced(function* (
     if (Option.isNone(parsed))
       return yield* Effect.die(new Error(`Invalid database owner record in ${filename}; refusing unsafe recovery`))
     if (parsed.value.token === token) return
-    if (!(yield* Effect.promise(() => dead(parsed.value))))
+    if (!(yield* Effect.promise(() => isDead(parsed.value))))
       return yield* new InUseError({ path: filename, owner: parsed.value })
     const replaced = yield* db
       .update(OwnerTable)
@@ -109,8 +189,9 @@ export const acquire = Effect.fnUntraced(function* (
   }
   // Database is a dependency of all runtime services. Its finalizer runs after
   // their fibers/tools have stopped, never when the listener merely begins draining.
+  // Ownership-safe cleanup: remove .owner.json ONLY if it still carries this owner's token.
   yield* Effect.addFinalizer(() =>
-    Effect.promise(() => rm(filename + ".owner.json", { force: true })).pipe(
+    Effect.promise(() => removeSidecarIfOwned(filename, owner.token)).pipe(
       Effect.ensuring(
         db
           .delete(OwnerTable)
@@ -125,10 +206,14 @@ export const acquire = Effect.fnUntraced(function* (
   const temporary = filename + ".owner." + owner.token + ".json"
   yield* Effect.acquireUseRelease(
     Effect.promise(async () => {
-      await writeFile(temporary, JSON.stringify(owner), { mode: 0o600 })
+      await writeFile(temporary, JSON.stringify(owner), { mode: 0o600, flag: "wx" })
       return temporary
     }),
-    (file) => Effect.promise(() => rename(file, filename + ".owner.json")),
+    (file) =>
+      Effect.promise(async () => {
+        ProtectedPaths.assertNotAliased(filename + ".owner.json", "database owner sidecar")
+        await rename(file, filename + ".owner.json")
+      }),
     (file) => Effect.promise(() => rm(file, { force: true })),
   )
 })

@@ -1,10 +1,12 @@
 export * as Pty from "./pty.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
 import { Bus } from "./bus.js"
+import { ChildSandbox } from "./child-sandbox.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
@@ -104,6 +106,7 @@ const layer = Layer.effect(
     const environment = yield* Environment.Service
     const host = yield* EnvironmentHost.Service
     const location = yield* Location.Service
+    const global = yield* Global.Service
     const shell = yield* ShellSelect.Service
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
@@ -181,20 +184,24 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
-      const env = {
+      const rawEnv = {
         ...process.env,
         ...input.env,
         TERM: "xterm-256color",
         OPENCODE_TERMINAL: "1",
-      } as Record<string, string>
+      } as Record<string, string | undefined>
       if (process.platform === "win32") {
-        env.LC_ALL = "C.UTF-8"
-        env.LC_CTYPE = "C.UTF-8"
-        env.LANG = "C.UTF-8"
+        rawEnv.LC_ALL = "C.UTF-8"
+        rawEnv.LC_CTYPE = "C.UTF-8"
+        rawEnv.LANG = "C.UTF-8"
       }
+      const env = ChildSandbox.stripEnv(rawEnv, global)
+      const wrapped = yield* ChildSandbox.wrap(command, args, global, rawEnv).pipe(
+        Effect.mapError((error) => new UnavailableError({ message: error.message })),
+      )
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
       const { spawn } = yield* Effect.promise(() => pty())
-      const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
+      const proc = yield* Effect.sync(() => spawn(wrapped.command, wrapped.args, { name: "xterm-256color", cwd, env }))
       const info: Info = {
         id,
         title: input.title || `Terminal ${id.slice(-4)}`,
@@ -341,5 +348,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Environment.node, EnvironmentHost.node, Location.node, ShellSelect.node],
+  deps: [Bus.node, Environment.node, EnvironmentHost.node, Global.node, Location.node, ShellSelect.node],
 })

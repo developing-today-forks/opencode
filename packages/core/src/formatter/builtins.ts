@@ -4,6 +4,8 @@ import { isRecord } from "@opencode/util/record"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Npm } from "@opencode/util/npm"
 import { AppProcess } from "@opencode/util/process"
+import { Global } from "@opencode/util/global"
+import { ChildSandbox } from "../child-sandbox.js"
 import { which } from "../util/which.js"
 
 export interface Info {
@@ -56,15 +58,17 @@ export function make(input: {
   const findUp = (target: string) => input.fs.findUp(target, input.directory, input.worktree)
   const readText = (file: string) => input.fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""))
   const commandOutput = (command: string[]) =>
-    input.processes
-      .run(
-        ChildProcess.make(command[0], command.slice(1), {
+    Effect.gen(function* () {
+      const launched = yield* ChildSandbox.wrap(command[0], command.slice(1), Global.Path, process.env)
+      return yield* input.processes.run(
+        ChildProcess.make(launched.command, launched.args, {
           cwd: input.directory,
-          extendEnv: true,
+          env: ChildSandbox.stripEnv(process.env, Global.Path),
+          extendEnv: false,
           stdin: "ignore",
         }),
       )
-      .pipe(Effect.option)
+    }).pipe(Effect.option)
 
   const gofmt = executable("gofmt", [".go"], ["-w", "$FILE"], findExecutable)
 

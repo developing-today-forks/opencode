@@ -5,6 +5,15 @@ import type { DiscoverOptions, Info } from "./service.js"
 import { probeResult } from "./service-probe.js"
 import { matchesVersion } from "./service-version.js"
 import { ProcessIdentity } from "@opencode/util/process-identity"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
+
+function resolveEnvValue(
+  overrides: Readonly<Record<string, string | undefined>> | undefined,
+  key: string,
+): string | undefined {
+  if (overrides && Object.hasOwn(overrides, key)) return overrides[key]
+  return process.env[key]
+}
 
 // No dependency on Core or an Effect runtime: this is the non-secret discovery
 // sidecar of the local database owner. The database row, not this file, fences
@@ -13,13 +22,15 @@ export async function databaseOwner(
   options: DiscoverOptions & { readonly env?: Readonly<Record<string, string | undefined>> },
   registered?: Info,
 ) {
-  const database = options.env?.OPENCODE_DB ?? process.env.OPENCODE_DB
+  const database = resolveEnvValue(options.env, "OPENCODE_DB")
   if (!database || database === ":memory:" || !isAbsolute(database)) return undefined
+  ProtectedPaths.assertNotAliased(database, "database file")
   const file = await realpath(database).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error
   })
   if (!file) return undefined
+  ProtectedPaths.assertNotAliased(file + ".owner.json", "database owner sidecar")
   const text = await readFile(file + ".owner.json", "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error
@@ -66,7 +77,7 @@ export async function databaseOwner(
   const destination = new URL(url)
   if (destination.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(destination.hostname))
     throw new Error(label + "; automatic attachment requires a loopback HTTP owner URL")
-  const supplied = options.env?.OPENCODE_PASSWORD ?? process.env.OPENCODE_PASSWORD
+  const supplied = resolveEnvValue(options.env, "OPENCODE_PASSWORD")
   const password =
     supplied || (registered?.pid === owner.pid && registered.url === url ? registered.password : undefined)
   if (!password) throw new Error(label + "; set OPENCODE_PASSWORD or use the existing managed credential to attach")

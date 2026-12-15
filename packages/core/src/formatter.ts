@@ -5,6 +5,8 @@ import { ChildProcess } from "effect/process"
 import path from "path"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { AppProcess } from "@opencode/util/process"
+import { Global } from "@opencode/util/global"
+import { ChildSandbox } from "./child-sandbox.js"
 import type { FileAccess } from "./file-access.js"
 import { Location } from "./location.js"
 import type { Info } from "./formatter/builtins.js"
@@ -66,12 +68,23 @@ const layer = Layer.effect(
         if (enabled === false) continue
         const cmd = enabled.map((argument) => argument.replace("$FILE", filepath))
         yield* Effect.logInfo("formatting file", { file: filepath, command: cmd })
+        const rawEnv = { ...process.env, ...formatter.environment }
+        const launched = yield* ChildSandbox.wrap(cmd[0], cmd.slice(1), Global.Path, rawEnv).pipe(
+          Effect.catch((error) =>
+            Effect.logError("failed to initialize formatter sandbox", {
+              file: filepath,
+              command: cmd,
+              error: error.message,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (!launched) continue
         const result = yield* processes
           .run(
-            ChildProcess.make(cmd[0], cmd.slice(1), {
+            ChildProcess.make(launched.command, launched.args, {
               cwd: location.directory,
-              env: formatter.environment,
-              extendEnv: true,
+              env: ChildSandbox.stripEnv(rawEnv, Global.Path),
+              extendEnv: false,
               stdin: "ignore",
               stdout: "ignore",
               stderr: "ignore",

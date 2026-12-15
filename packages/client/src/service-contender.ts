@@ -16,6 +16,24 @@ const stderrDrain = 100
 // Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
 const appImageEnv = Object.fromEntries(["APPIMAGE", "APPDIR", "ARGV0", "OWD"].map((key) => [key, undefined]))
 
+function mergeEnv(
+  base: Readonly<Record<string, string | undefined>>,
+  ...layers: ReadonlyArray<Readonly<Record<string, string | undefined>> | undefined>
+): Record<string, string> {
+  const merged: Record<string, string> = {}
+  for (const [key, value] of Object.entries(base)) {
+    if (value !== undefined) merged[key] = value
+  }
+  for (const layer of layers) {
+    if (!layer) continue
+    for (const [key, value] of Object.entries(layer)) {
+      if (value === undefined) delete merged[key]
+      else merged[key] = value
+    }
+  }
+  return merged
+}
+
 export function spawnServiceContender(
   command: string,
   args: ReadonlyArray<string>,
@@ -25,7 +43,7 @@ export function spawnServiceContender(
     detached: true,
     windowsHide: true,
     stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, ...appImageEnv, ...env },
+    env: mergeEnv(process.env, appImageEnv, env),
   })
   let error: Error | undefined
   let exited = false
