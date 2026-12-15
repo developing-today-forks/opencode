@@ -112,6 +112,8 @@ export interface PruneResult {
 }
 
 export interface Interface {
+  /** Marks a real search request before on-use pruning/reconciliation; background work must not call this. */
+  readonly touch: (root: RootRef) => Effect.Effect<void, SqlError>
   /**
    * Name and stat every inventoried file; hash and chunk only files whose size, mtime or change token differ.
    * The scan is recorded as partial until a complete inventory sweeps unseen files.
@@ -132,6 +134,7 @@ export interface Interface {
   readonly search: (input: {
     readonly root: RootRef
     readonly query: string
+    /** Finite, tool-validated result limit; clamped to 1..50 for internal callers. */
     readonly limit?: number
     readonly embedder?: Embedder
   }) => Effect.Effect<SearchResult, SqlError>
@@ -146,6 +149,7 @@ export interface Interface {
  * Opens a private index outside the session database; the connection closes with the scope. A new or empty
  * file becomes the index. An existing file is read-only checked first, and opened for writing only when it
  * carries this index's application id and schema version; anything else fails with OpenError, unchanged.
+ * The caller owns single-writer coordination: the process-global service and its file lease share one store.
  */
 export const open = Effect.fn("RepoSearchStore.open")(function* (filename: string) {
   const size = yield* Effect.promise(() => createIfMissing(filename))
@@ -329,6 +333,14 @@ const make = (sql: SqlClient): Interface => {
   const status: Interface["status"] = (root, space) =>
     findRoot(root).pipe(Effect.flatMap((row) => statusOf(row, space)))
 
+  const touchRoot: Interface["touch"] = (root) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap(
+        (now) => sql`UPDATE root SET used_at = ${now} WHERE environment = ${root.environment} AND path = ${root.path}`,
+      ),
+      Effect.asVoid,
+    )
+
   // Pass one: hash and check that every chunk is text, storing nothing.
   const inspect = (source: RepoSearchSource.Source, relative: string) =>
     Stream.runFold(
@@ -506,19 +518,25 @@ const make = (sql: SqlClient): Interface => {
           )
           const result = yield* input.embedder.embed(texts, "document").pipe(Effect.result)
           if (result._tag === "Failure") return yield* finish(batches, inputs, result.failure.message)
-          const invalid = invalidVectors(result.success, texts.length, input.embedder.dimensions)
+          // A count mismatch cannot be assigned safely to individual inputs. Leave them pending so a
+          // healthy next call can resume, rather than permanently failing a whole batch.
+          if (result.success.length !== texts.length)
+            return yield* finish(batches, inputs, `expected ${texts.length} vectors, received ${result.success.length}`)
           yield* sql.withTransaction(
             Effect.forEach(
               selected,
-              (row, index) =>
-                invalid
+              (row, index) => {
+                const value = result.success[index]!
+                const invalid = invalidVector(value, input.embedder.dimensions)
+                return invalid
                   ? sql`INSERT OR IGNORE INTO vector_failure (space_id, input, message) VALUES (${spaceID}, ${row.input}, ${invalid})`
                   : // A file removed while this batch ran is no longer referenced; its vector is not stored.
                     sql`INSERT OR IGNORE INTO vector (space_id, input, value)
-                      SELECT ${spaceID}, ${row.input}, ${encodeVector(result.success[index]!)}
+                      SELECT ${spaceID}, ${row.input}, ${encodeVector(value)}
                       WHERE EXISTS (
                         SELECT 1 FROM chunk c JOIN file f ON f.document_id = c.document_id WHERE c.input = ${row.input}
-                      )`,
+                      )`
+              },
               { discard: true },
             ),
           )
@@ -716,7 +734,7 @@ const make = (sql: SqlClient): Interface => {
       }),
     )
 
-  return { reconcile, embed, search, status, prune }
+  return { touch: touchRoot, reconcile, embed, search, status, prune }
 }
 
 const sha256 = (value: Uint8Array | string) => new Uint8Array(createHash("sha256").update(value).digest())
@@ -726,9 +744,12 @@ const encodeVector = (vector: ReadonlyArray<number>) => new Uint8Array(Float32Ar
 /** The completion boundary: exact count, exact dimensions and finite values, or the reason they are not. */
 const invalidVectors = (vectors: ReadonlyArray<ReadonlyArray<number>>, count: number, dimensions: number) => {
   if (vectors.length !== count) return `expected ${count} vectors, received ${vectors.length}`
-  const wrong = vectors.find((vector) => vector.length !== dimensions)
-  if (wrong) return `expected ${dimensions} dimensions, received ${wrong.length}`
-  if (vectors.some((vector) => !vector.every(Number.isFinite))) return "vector has a non-finite value"
+  return vectors.map((vector) => invalidVector(vector, dimensions)).find((invalid) => invalid !== undefined)
+}
+
+const invalidVector = (vector: ReadonlyArray<number>, dimensions: number) => {
+  if (vector.length !== dimensions) return `expected ${dimensions} dimensions, received ${vector.length}`
+  if (!vector.every((value) => Number.isFinite(Math.fround(value)))) return "vector has a non-finite float32 value"
   return undefined
 }
 

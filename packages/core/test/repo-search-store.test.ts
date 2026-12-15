@@ -733,6 +733,60 @@ describe("index file ownership", () => {
 })
 
 describe("repository index over an injected source", () => {
+  it.live("an invalid vector does not permanently fail its valid peers", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/mixed", { "bad.md": "bad finch\n", "good.md": "good finch\n" })
+      yield* store.reconcile(files.source)
+      const model = recording((text, purpose) =>
+        purpose === "document" && text.startsWith("bad") ? [Number.NaN, 0] : [1, 0],
+      )
+      const result = yield* store.embed({ root: ref(files.source), embedder: model.embedder })
+      // Oracle: exactly one bad input, not a bad batch. The valid peer remains semantically searchable.
+      expect(result.status.embeddings).toEqual({ embedded: 1, pending: 0, failed: 1 })
+      const found = yield* store.search({ root: ref(files.source), query: "good", embedder: model.embedder })
+      expect(found.hits[0]).toMatchObject({ path: "good.md", text: "good finch\n", semantic: 1 })
+    }),
+  )
+
+  it.live("a vector-count failure pauses pending work and a healthy call can resume it", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const files = memory("/virtual/count", { "a.md": "alpha finch\n", "b.md": "bravo finch\n" })
+      yield* store.reconcile(files.source)
+      const model = recording()
+      const malformed = yield* store.embed({
+        root: ref(files.source),
+        embedder: { ...model.embedder, embed: () => Effect.succeed([]) },
+      })
+      expect(malformed.status.embeddings).toEqual({ embedded: 0, pending: 2, failed: 0 })
+      expect(malformed.paused).toBe("expected 2 vectors, received 0")
+      const resumed = yield* store.embed({ root: ref(files.source), embedder: model.embedder })
+      expect(resumed.status.embeddings).toEqual({ embedded: 2, pending: 0, failed: 0 })
+      expect(model.inputs()).toEqual(["alpha finch\n", "bravo finch\n"])
+    }),
+  )
+
+  it.effect("touch marks an actual search start without making reconciliation renew retention", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const store = yield* RepoSearchStore.open(path.join(dir, "index.sqlite"))
+      const active = memory("/virtual/active", { "a.md": "active finch\n" })
+      const stale = memory("/virtual/stale", { "b.md": "stale finch\n" })
+      yield* store.reconcile(active.source)
+      yield* store.reconcile(stale.source)
+      yield* TestClock.adjust(13 * DAY)
+      yield* store.touch(ref(active.source))
+      yield* store.reconcile(stale.source)
+      yield* TestClock.adjust(2 * DAY)
+      const pruned = yield* store.prune({ state: () => Effect.succeed("present") })
+      expect(pruned.roots).toEqual([ref(stale.source)])
+      expect((yield* store.status(ref(active.source))).files).toBe(1)
+    }),
+  )
+
   it.live("a completion for a file removed mid-batch does not resurrect it", () =>
     Effect.gen(function* () {
       const dir = yield* temp
