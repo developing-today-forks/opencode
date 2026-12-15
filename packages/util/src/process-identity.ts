@@ -150,31 +150,69 @@ const PROC_PIDTBSDINFO = 3
 const PROC_BSDINFO_SIZE = 136
 const PBI_START_TVSEC_OFFSET = 120
 
-let darwinProcPidinfo:
-  | ((pid: number, flavor: number, arg: bigint, buffer: number | null, size: number) => number)
+interface BunFfiProcModule {
+  readonly FFIType: {
+    readonly i32: string
+    readonly u64: string
+    readonly ptr: string
+  }
+  readonly ptr: (buffer: Uint8Array) => number
+  readonly dlopen: (
+    path: string,
+    symbols: {
+      readonly proc_pidinfo: {
+        readonly args: ReadonlyArray<string>
+        readonly returns: string
+      }
+    },
+  ) => {
+    readonly symbols: {
+      readonly proc_pidinfo: (
+        pid: number,
+        flavor: number,
+        arg: bigint,
+        buffer: number | null,
+        size: number,
+      ) => number
+    }
+  }
+}
+
+const BUN_FFI_SPECIFIER = "bun:ffi"
+
+let darwinProcFfi:
+  | {
+      readonly proc_pidinfo: (
+        pid: number,
+        flavor: number,
+        arg: bigint,
+        buffer: number | null,
+        size: number,
+      ) => number
+      readonly ptr: (buffer: Uint8Array) => number
+    }
   | null
   | undefined
 
 async function readDarwinStartTime(pid: number): Promise<string | undefined> {
   if (!("Bun" in globalThis)) return undefined
-  if (darwinProcPidinfo === undefined) {
+  if (darwinProcFfi === undefined) {
     try {
-      const { dlopen, FFIType } = await import("bun:ffi")
-      const lib = dlopen("libSystem.B.dylib", {
+      const ffi = (await import(BUN_FFI_SPECIFIER)) as BunFfiProcModule
+      const lib = ffi.dlopen("libSystem.B.dylib", {
         proc_pidinfo: {
-          args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32],
-          returns: FFIType.i32,
+          args: [ffi.FFIType.i32, ffi.FFIType.i32, ffi.FFIType.u64, ffi.FFIType.ptr, ffi.FFIType.i32],
+          returns: ffi.FFIType.i32,
         },
       })
-      darwinProcPidinfo = lib.symbols.proc_pidinfo
+      darwinProcFfi = { proc_pidinfo: lib.symbols.proc_pidinfo, ptr: ffi.ptr }
     } catch {
-      darwinProcPidinfo = null
+      darwinProcFfi = null
     }
   }
-  if (!darwinProcPidinfo) return undefined
-  const { ptr } = await import("bun:ffi")
+  if (!darwinProcFfi) return undefined
   const buffer = new Uint8Array(PROC_BSDINFO_SIZE)
-  const written = darwinProcPidinfo(pid, PROC_PIDTBSDINFO, 0n, ptr(buffer), PROC_BSDINFO_SIZE)
+  const written = darwinProcFfi.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0n, darwinProcFfi.ptr(buffer), PROC_BSDINFO_SIZE)
   if (written !== PROC_BSDINFO_SIZE) return undefined
   const seconds = new DataView(buffer.buffer).getBigUint64(PBI_START_TVSEC_OFFSET, true)
   if (seconds <= 0n) return undefined

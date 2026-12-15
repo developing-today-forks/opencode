@@ -66,7 +66,7 @@ const callTool = (tools: Tool.Interface, name: string, input: Record<string, unk
   executeTool(tools, {
     ...toolIdentity,
     sessionID,
-    call: { id: `call_${++callSeq}`, name, input },
+    call: { type: "tool-call", id: `call_${++callSeq}`, name, input },
   })
 
 const makeMirror = async () => {

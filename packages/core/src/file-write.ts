@@ -3,8 +3,6 @@ export * as FileWrite from "./file-write.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Bom } from "@opencode/util/bom"
-import { Global } from "@opencode/util/global"
-import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Context, Effect, Layer } from "effect"
 import { Environment } from "./environment/index.js"
 import { FileAccess } from "./file-access.js"
@@ -25,6 +23,8 @@ export interface Written extends FileMutation.TextWriteResult {
 }
 
 export interface Interface {
+  /** Refuse local writes to protected OpenCode / OpenChamber paths. */
+  readonly assertWritable: (target: FileAccess.Target) => Effect.Effect<void, Environment.Failed>
   /** Resolve a file to write and obtain external-directory approval. */
   readonly target: (
     file: string,
@@ -60,29 +60,8 @@ const layer = Layer.effect(
     const fileMutation = yield* FileMutation.Service
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
-    const global = yield* Global.Service
 
-    const assertWritable = (resolved: FileAccess.Target) => {
-      if (!resolved.environment.local) return Effect.void
-      return Effect.try({
-        try: () =>
-          ProtectedPaths.assertWritable(
-            resolved.absolute,
-            ProtectedPaths.buildPolicy({
-              home: global.home,
-              data: global.data,
-              state: global.state,
-              config: global.config,
-              cache: global.cache,
-            }),
-          ),
-        catch: (error) =>
-          new Environment.Failed({
-            path: resolved.absolute,
-            cause: error,
-          }),
-      })
-    }
+    const assertWritable = (resolved: FileAccess.Target) => fileMutation.assertWritable(resolved)
 
     const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
       const target = yield* access.resolve({ path: file, kind: "file" })
@@ -128,12 +107,12 @@ const layer = Layer.effect(
       }).pipe(fileMutation.withLock([resolved]))
     })
 
-    return Service.of({ target, authorize, commit, write })
+    return Service.of({ assertWritable, target, authorize, commit, write })
   }),
 )
 
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node, Global.node],
+  deps: [FileAccess.node, FileMutation.node, Formatter.node, Permission.node],
 })

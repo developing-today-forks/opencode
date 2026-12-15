@@ -6,9 +6,11 @@ import {
   existsSync,
   lstatSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   statSync,
 } from "node:fs"
+import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
 
@@ -94,6 +96,39 @@ export interface Policy {
   readonly protectedAncestors: ReadonlyArray<string>
 }
 
+interface BunFfiSymbol {
+  readonly args: ReadonlyArray<string>
+  readonly returns: string
+}
+
+interface BunFfiModule {
+  readonly FFIType: {
+    readonly i32: string
+    readonly u32: string
+    readonly u64: string
+    readonly ptr: string
+  }
+  readonly CString: new (pointer: number) => { toString(): string }
+  readonly read: {
+    readonly ptr: (pointer: number, byteOffset?: number) => number
+  }
+  readonly dlopen: <S extends Record<string, BunFfiSymbol>>(
+    path: string,
+    symbols: S,
+  ) => { readonly symbols: Record<keyof S, (...args: ReadonlyArray<number | bigint>) => number> }
+}
+
+const BUN_FFI_SPECIFIER = "bun:ffi"
+
+function loadBunFfi(): BunFfiModule | undefined {
+  if (!("Bun" in globalThis)) return undefined
+  try {
+    return createRequire(import.meta.url)(BUN_FFI_SPECIFIER) as BunFfiModule
+  } catch {
+    return undefined
+  }
+}
+
 let cachedRealHome: string | undefined
 
 export function realAccountHome(): string {
@@ -101,33 +136,35 @@ export function realAccountHome(): string {
   // In Bun on macOS, os.userInfo().homedir caches $HOME from process startup rather than
   // querying OpenDirectory/passwd. Read the true OS account home directly so tests and
   // sandbox policies running with overridden $HOME always protect the real user account.
-  if (process.platform === "darwin" && "Bun" in globalThis) {
-    try {
-      const { dlopen, FFIType, CString, read } = require("bun:ffi") as typeof import("bun:ffi")
-      const lib = dlopen("libSystem.B.dylib", {
-        getuid: { args: [], returns: FFIType.u32 },
-        getpwuid: { args: [FFIType.u32], returns: FFIType.ptr },
-      })
-      const pw = lib.symbols.getpwuid(lib.symbols.getuid())
-      if (pw) {
-        // macOS 64-bit struct passwd: pw_dir is at byte offset 48.
-        const dirPtr = read.ptr(pw, 48)
-        if (dirPtr) {
-          const dir = new CString(dirPtr).toString()
-          if (dir && path.isAbsolute(dir)) {
-            cachedRealHome = dir
-            return dir
+  if (process.platform === "darwin") {
+    const ffi = loadBunFfi()
+    if (ffi) {
+      try {
+        const lib = ffi.dlopen("libSystem.B.dylib", {
+          getuid: { args: [], returns: ffi.FFIType.u32 },
+          getpwuid: { args: [ffi.FFIType.u32], returns: ffi.FFIType.ptr },
+        })
+        const pw = lib.symbols.getpwuid(lib.symbols.getuid())
+        if (pw) {
+          // macOS 64-bit struct passwd: pw_dir is at byte offset 48.
+          const dirPtr = ffi.read.ptr(pw, 48)
+          if (dirPtr) {
+            const dir = new ffi.CString(dirPtr).toString()
+            if (dir && path.isAbsolute(dir)) {
+              cachedRealHome = dir
+              return dir
+            }
           }
         }
+      } catch {
+        // Fall through to os.userInfo().
       }
-    } catch {
-      // Fall through to os.userInfo().
     }
   }
   if (process.platform === "linux" && typeof process.getuid === "function") {
     try {
       const uid = String(process.getuid())
-      for (const line of require("node:fs").readFileSync("/etc/passwd", "utf8").split("\n") as string[]) {
+      for (const line of readFileSync("/etc/passwd", "utf8").split("\n")) {
         const parts = line.split(":")
         if (parts[2] === uid && parts[5] && path.isAbsolute(parts[5])) {
           cachedRealHome = parts[5]
@@ -589,18 +626,25 @@ let posixCloexec: PosixCloexec | null | undefined
 
 function loadCloexec(): PosixCloexec | null {
   if (posixCloexec !== undefined) return posixCloexec
-  if (process.platform === "win32" || !("Bun" in globalThis)) {
+  if (process.platform === "win32") {
+    posixCloexec = null
+    return null
+  }
+  const ffi = loadBunFfi()
+  if (!ffi) {
     posixCloexec = null
     return null
   }
   try {
-    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi")
     const libName = process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6"
-    const lib = dlopen(libName, {
-      fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-      ioctl: { args: [FFIType.i32, FFIType.u64], returns: FFIType.i32 },
+    const lib = ffi.dlopen(libName, {
+      fcntl: { args: [ffi.FFIType.i32, ffi.FFIType.i32], returns: ffi.FFIType.i32 },
+      ioctl: { args: [ffi.FFIType.i32, ffi.FFIType.u64], returns: ffi.FFIType.i32 },
     })
-    posixCloexec = { getfd: lib.symbols.fcntl, ioctl: lib.symbols.ioctl }
+    posixCloexec = {
+      getfd: (fd, cmd) => lib.symbols.fcntl(fd, cmd),
+      ioctl: (fd, req) => lib.symbols.ioctl(fd, req),
+    }
   } catch {
     posixCloexec = null
   }

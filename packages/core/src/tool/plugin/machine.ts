@@ -2,8 +2,6 @@ export * as MachineTools from "./machine.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Global } from "@opencode/util/global"
-import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { randomUUID } from "node:crypto"
 import { Effect, Exit, Schema, Stream } from "effect"
 import { Environment } from "../../environment/index.js"
@@ -51,26 +49,14 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    const global = yield* Global.Service
     if (!(yield* Flag.enabled("machines")) || environment.id !== Environment.localID) return
 
-    const assertWritableTarget = (item: FileAccess.Target) => {
-      if (!item.environment.local) return Effect.void
-      return Effect.try({
-        try: () =>
-          ProtectedPaths.assertWritable(
-            item.absolute,
-            ProtectedPaths.buildPolicy({
-              home: global.home,
-              data: global.data,
-              state: global.state,
-              config: global.config,
-              cache: global.cache,
-            }),
-          ),
-        catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
-      })
-    }
+    const assertWritableTarget = (item: FileAccess.Target) =>
+      fileWrite.assertWritable(item).pipe(
+        Effect.mapError(
+          (error) => new ToolFailure({ message: error.cause instanceof Error ? error.cause.message : error.message }),
+        ),
+      )
 
     // Copies a file between two machines directly, or between one machine and this server through the server, with the
     // approvals the file tools ask for: read on the source and edit on the target, and for a move edit on the source too,

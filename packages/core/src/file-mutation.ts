@@ -37,6 +37,8 @@ export interface TextWriteResult extends WriteResult {
 }
 
 export interface Interface {
+  /** Refuse local writes to protected OpenCode / OpenChamber paths before mutating. */
+  readonly assertWritable: (target: Target) => Effect.Effect<void, Environment.Failed>
   /**
    * Serialize a complete read/prepare/write mutation transaction by file. A typed path is located first, so it
    * names its machine when the text does.
@@ -217,7 +219,7 @@ const layer = Layer.effect(
       ),
     )
 
-    return Service.of({ withLock, write, append, writeTextPreservingBom })
+    return Service.of({ assertWritable, withLock, write, append, writeTextPreservingBom })
   }),
 )
 

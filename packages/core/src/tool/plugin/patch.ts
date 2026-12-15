@@ -5,8 +5,6 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Effect, Result, Schema } from "effect"
 import { Bom } from "@opencode/util/bom"
-import { Global } from "@opencode/util/global"
-import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { Environment } from "../../environment/index.js"
@@ -57,25 +55,13 @@ export const Plugin = {
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
-    const global = yield* Global.Service
 
-    const assertWritableTarget = (target: FileAccess.Target) => {
-      if (!target.environment.local) return Effect.void
-      return Effect.try({
-        try: () =>
-          ProtectedPaths.assertWritable(
-            target.absolute,
-            ProtectedPaths.buildPolicy({
-              home: global.home,
-              data: global.data,
-              state: global.state,
-              config: global.config,
-              cache: global.cache,
-            }),
-          ),
-        catch: (error) => new ToolFailure({ message: error instanceof Error ? error.message : String(error) }),
-      })
-    }
+    const assertWritableTarget = (target: FileAccess.Target) =>
+      fileMutation.assertWritable(target).pipe(
+        Effect.mapError(
+          (error) => new ToolFailure({ message: error.cause instanceof Error ? error.cause.message : error.message }),
+        ),
+      )
 
     yield* ctx.tool
       .transform((editor) =>
