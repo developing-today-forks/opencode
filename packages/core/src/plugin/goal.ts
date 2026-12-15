@@ -47,7 +47,18 @@ export const Plugin = define({
 
     const rpc = yield* ctx.rpc
       .register(Goal.Definition, {
-        get: (input) => read(input.sessionID).pipe(Effect.map((goal) => goal ?? null)),
+        get: (input) =>
+          ctx.storage.get(PREFIX + input.sessionID).pipe(
+            Effect.flatMap((value) => {
+              if (value === undefined) return Effect.succeed(null)
+              const decoded = decodeState(value)
+              // Only missing storage means no Goal. Do not make corrupt completed
+              // state look absent to safety checks; RPC maps this defect to rpc.internal.
+              return Option.isSome(decoded)
+                ? Effect.succeed(decoded.value)
+                : Effect.die(new Error("Stored Goal state is unreadable"))
+            }),
+          ),
       })
       .pipe(Effect.orDie)
 
