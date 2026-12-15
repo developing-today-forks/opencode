@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DateTime, Effect } from "effect"
+import { DateTime, Effect, Logger } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -272,5 +272,58 @@ describe("SessionMessageUpdater representable fractional timestamps (#3123)", ()
     )
     expect(replaced).toHaveLength(1)
     expect(replaced[0]?.[0]).toMatchObject({ type: "reasoning", text: "thinking" })
+  })
+})
+
+describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
+  test("a content update that cannot be decoded is skipped with a warning log, not silently", async () => {
+    const { adapter, replaced } = makeAdapter()
+    const entries: Array<{ level: string; message: string }> = []
+    const logger = Logger.make((entry) => {
+      entries.push({ level: entry.logLevel.label, message: String(entry.message) })
+    })
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_3203_bad_content",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: { sessionID, messageID: assistantID, content: [{ type: "bogus-legacy", text: 42 }] },
+        }),
+      ).pipe(Effect.provide(Logger.layer([logger]))),
+    )
+    expect(replaced).toHaveLength(0)
+    expect(entries).toContainEqual({
+      level: "WARN",
+      message: "session message content update skipped: content could not be decoded",
+    })
+  })
+
+  test("an out-of-range part time is skipped with a warning log instead of defecting", async () => {
+    const { adapter, replaced } = makeAdapter()
+    const entries: Array<{ level: string; message: string }> = []
+    const logger = Logger.make((entry) => {
+      entries.push({ level: entry.logLevel.label, message: String(entry.message) })
+    })
+    await Effect.runPromise(
+      SessionMessageUpdater.update(
+        adapter,
+        event({
+          id: "evt_3203_bad_time",
+          type: "session.message.content.updated",
+          created: 4000,
+          durable,
+          data: {
+            sessionID,
+            messageID: assistantID,
+            content: [{ type: "reasoning", text: "thinking", time: { created: 1e30 } }],
+          },
+        }),
+      ).pipe(Effect.provide(Logger.layer([logger]))),
+    )
+    expect(replaced).toHaveLength(0)
+    expect(entries.some((entry) => entry.level === "WARN")).toBe(true)
   })
 })
