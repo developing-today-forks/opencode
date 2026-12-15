@@ -90,7 +90,14 @@ export const layer = (model: Embeddings.EmbeddingModel | undefined = Embeddings.
           ...model,
           backend: { ...model.backend, snapshotEnv: undefined, snapshotDir: snapshot.directory, onnxFile: graph },
         }
-        const unchanged = Effect.promise(() => currentGeneration(snapshot.directory, graph)).pipe(
+        const unchanged = Effect.tryPromise({
+          try: () => currentGeneration(snapshot.directory, graph),
+          // A package can disappear or become unreadable between resolution and either inference boundary.
+          // Keep this expected filesystem failure typed, so it pauses a drain rather than killing its worker.
+          catch: (cause) => ({
+            message: `${SNAPSHOT_CHANGED} at ${snapshot.directory}: ${cause instanceof Error ? cause.message : String(cause)}; it is fingerprinted again`,
+          }),
+        }).pipe(
           Effect.flatMap((current) =>
             current === snapshot.generation
               ? Effect.void
@@ -146,7 +153,12 @@ async function observe(directory: string, graph: string) {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
         throw error
       })
-      const stat = real ? await fs.stat(real, { bigint: true }) : undefined
+      const stat = real
+        ? await fs.stat(real, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
+            throw error
+          })
+        : undefined
       if (!real || !stat?.isFile()) return { name }
       return { name, real, identity: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` }
     }),

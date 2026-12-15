@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer, Option } from "effect"
 import { Embeddings } from "@opencode/core/embeddings"
 import { RepoSearchEmbedding } from "@opencode/core/repo-search-embedding"
 import { RepoSearchChunk } from "@opencode/core/repo-search/chunk"
@@ -22,6 +22,30 @@ const write = (root: string, files: Record<string, string>) =>
       }),
     ),
   )
+
+/**
+ * Replaces a snapshot file with a new file object (staged write, then rename over it) while the old object stays
+ * hard-linked, so its inode cannot be reused. Oracle: the observed `dev:ino` always changes, whatever the
+ * filesystem's timestamp granularity, so a same-size replacement can never look unchanged to the generation check.
+ */
+async function replaceFile(file: string, content: string) {
+  const before = await fs.stat(file, { bigint: true })
+  await fs.link(file, `${file}.replaced-${before.ino}`)
+  await fs.writeFile(`${file}.staged`, content)
+  await fs.rename(`${file}.staged`, file)
+  const after = await fs.stat(file, { bigint: true })
+  if (after.ino === before.ino) throw new Error(`replacing ${file} kept inode ${before.ino}`)
+}
+
+const replace = (file: string, content: string) => Effect.promise(() => replaceFile(file, content))
+
+/** The expected error of a failed exit, or undefined; never a defect. */
+const failure = <A, E>(exit: Exit.Exit<A, E>) =>
+  Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined
+
+const posixUser = process.platform !== "win32" && process.getuid?.() !== 0
+// Directory traversal permissions are not enforceable by chmod on Windows or for a privileged test process.
+const accessTest = posixUser ? it.live : it.live.skip
 
 // A snapshot laid out as the native loader reads it: transformers.js tokenizer files and the ONNX graph.
 const SNAPSHOT = {
@@ -120,12 +144,12 @@ describe("RepoSearchEmbedding", () => {
       const original = (yield* space(service)).space
       expect((yield* space(service)).space).toBe(original)
 
-      // Same path and the same size: only the content differs.
-      yield* write(directory, { "onnx/model_int8.onnx": "graph-bytes-v2" })
+      // Same path and the same size: only the content and the file object differ.
+      yield* replace(path.join(directory, "onnx/model_int8.onnx"), "graph-bytes-v2")
       const graph = (yield* space(service)).space
       expect(graph).not.toBe(original)
 
-      yield* write(directory, { "tokenizer_config.json": '{"model_max_length":4096}' })
+      yield* replace(path.join(directory, "tokenizer_config.json"), '{"model_max_length":4096}')
       const tokenizer = (yield* space(service)).space
       expect(new Set([original, graph, tokenizer]).size).toBe(3)
 
@@ -135,7 +159,8 @@ describe("RepoSearchEmbedding", () => {
 
       // Restoring the original bytes restores the original space: the identity is content, not time.
       yield* Effect.promise(() => fs.rm(path.join(directory, "onnx/model_int8.onnx_data")))
-      yield* write(directory, SNAPSHOT)
+      yield* replace(path.join(directory, "onnx/model_int8.onnx"), SNAPSHOT["onnx/model_int8.onnx"])
+      yield* replace(path.join(directory, "tokenizer_config.json"), SNAPSHOT["tokenizer_config.json"])
       expect((yield* space(service)).space).toBe(original)
     }),
   )
@@ -144,12 +169,15 @@ describe("RepoSearchEmbedding", () => {
     Effect.gen(function* () {
       const directory = yield* temp
       yield* write(directory, SNAPSHOT)
+      const graph = path.join(directory, "onnx/model_int8.onnx")
       const { calls, service } = yield* adapter(modelAt(directory))
       const first = yield* space(service)
       yield* first.embed(["text"], "document")
-      yield* write(directory, { "onnx/model_int8.onnx": "graph-bytes-v2" })
-      yield* (yield* space(service)).embed(["text"], "document")
-      yield* write(directory, SNAPSHOT)
+      yield* replace(graph, "graph-bytes-v2")
+      const intervening = yield* space(service)
+      yield* intervening.embed(["text"], "document")
+      // Every replaced object stays linked, so the restored graph is a third file object with the original bytes.
+      yield* replace(graph, SNAPSHOT["onnx/model_int8.onnx"])
       const restored = yield* space(service)
       yield* restored.embed(["text"], "document")
       expect(restored.space).toBe(first.space)
@@ -163,7 +191,7 @@ describe("RepoSearchEmbedding", () => {
       yield* write(directory, SNAPSHOT)
       const { calls, service } = yield* adapter(modelAt(directory))
       const embedder = yield* space(service)
-      yield* write(directory, { "onnx/model_int8.onnx": "graph-bytes-v2" })
+      yield* replace(path.join(directory, "onnx/model_int8.onnx"), "graph-bytes-v2")
       const refused = yield* embedder.embed(["one document"], "document").pipe(Effect.flip)
       expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
       expect(calls).toEqual([])
@@ -175,7 +203,7 @@ describe("RepoSearchEmbedding", () => {
       const directory = yield* temp
       yield* write(directory, SNAPSHOT)
       const { calls, service } = yield* adapter(modelAt(directory), undefined, () =>
-        fs.writeFile(path.join(directory, "onnx/model_int8.onnx"), "graph-bytes-v2"),
+        replaceFile(path.join(directory, "onnx/model_int8.onnx"), "graph-bytes-v2"),
       )
       const refused = yield* (yield* space(service)).embed(["one document"], "document").pipe(Effect.flip)
       expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
@@ -273,5 +301,104 @@ describe("RepoSearchEmbedding", () => {
       expect(yield* unreadable.service.resolve).toEqual(expected)
       expect(unreadable.calls).toEqual([])
     }),
+  )
+
+  // Captured generation validation must turn expected filesystem errors into typed failures: a defect kills the
+  // background worker fiber and turns a foreground query into a crash instead of a labeled lexical fallback.
+  // A file mode does not make stat fail, so these make the GRAPH DIRECTORY unsearchable (POSIX, non-root only).
+  accessTest("fails typed, not with a defect, when a captured embedder's graph directory becomes inaccessible", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const graphDirectory = path.join(directory, "onnx")
+      const { calls, service } = yield* adapter(modelAt(directory))
+      const embedder = yield* space(service)
+      yield* Effect.acquireRelease(
+        Effect.promise(() => fs.chmod(graphDirectory, 0o000)),
+        () => Effect.promise(() => fs.chmod(graphDirectory, 0o755)),
+      )
+      // Precondition, so the test cannot pass vacuously: the graph's path no longer resolves.
+      expect(
+        yield* Effect.promise(() =>
+          fs.realpath(path.join(graphDirectory, "model_int8.onnx")).then(
+            () => "resolved",
+            (error: NodeJS.ErrnoException) => error.code,
+          ),
+        ),
+      ).toBe("EACCES")
+
+      const exit = yield* Effect.exit(embedder.embed(["one document"], "document"))
+      expect({
+        failed: Exit.isFailure(exit),
+        died: Exit.isFailure(exit) && Cause.hasDies(exit.cause),
+        message: typeof failure(exit)?.message,
+      }).toEqual({ failed: true, died: false, message: "string" })
+      // An unverifiable generation never reaches the native broker.
+      expect(calls).toEqual([])
+      // Resolving again while inaccessible degrades to a typed lexical-only reason, never a vector source.
+      expect(yield* service.resolve).toEqual({ unavailable: expect.any(String) })
+
+      // Access restored: a newly resolved adapter embeds again.
+      yield* Effect.promise(() => fs.chmod(graphDirectory, 0o755))
+      const restored = yield* space(service)
+      expect(yield* restored.embed(["one document"], "document")).toHaveLength(1)
+      expect(calls).toHaveLength(1)
+    }),
+  )
+
+  accessTest("fails typed and discards vectors when the graph directory becomes inaccessible during inference", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, SNAPSHOT)
+      const graphDirectory = path.join(directory, "onnx")
+      // Registered before the fault, so the directory is searchable again however the test ends.
+      yield* Effect.acquireRelease(Effect.void, () => Effect.promise(() => fs.chmod(graphDirectory, 0o755)))
+      const fault = { armed: true }
+      const { calls, service } = yield* adapter(modelAt(directory), undefined, async () => {
+        if (!fault.armed) return
+        fault.armed = false
+        await fs.chmod(graphDirectory, 0o000)
+      })
+      const embedder = yield* space(service)
+      const exit = yield* Effect.exit(embedder.embed(["one document"], "document"))
+      expect({
+        failed: Exit.isFailure(exit),
+        died: Exit.isFailure(exit) && Cause.hasDies(exit.cause),
+        message: typeof failure(exit)?.message,
+      }).toEqual({ failed: true, died: false, message: "string" })
+      // Inference ran once; its vectors were discarded rather than returned.
+      expect(calls).toHaveLength(1)
+
+      yield* Effect.promise(() => fs.chmod(graphDirectory, 0o755))
+      const restored = yield* space(service)
+      expect(yield* restored.embed(["one document"], "document")).toHaveLength(1)
+      expect(calls).toHaveLength(2)
+    }),
+  )
+
+  // Complements the access case on every platform; it does not claim to place the narrow realpath/stat race.
+  it.live(
+    "refuses typed when a fingerprinted graph disappears, reports it missing, and embeds again once restored",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* temp
+        yield* write(directory, SNAPSHOT)
+        const graph = path.join(directory, "onnx/model_int8.onnx")
+        const { calls, service } = yield* adapter(modelAt(directory))
+        const embedder = yield* space(service)
+        yield* Effect.promise(() => fs.rm(graph))
+        const exit = yield* Effect.exit(embedder.embed(["one document"], "document"))
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(false)
+        expect(failure(exit)?.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+        expect(calls).toEqual([])
+        expect(yield* service.resolve).toEqual({
+          unavailable: `local embedding model snapshot ${directory} is missing onnx/model_int8.onnx`,
+        })
+
+        yield* write(directory, { "onnx/model_int8.onnx": SNAPSHOT["onnx/model_int8.onnx"] })
+        const restored = yield* space(service)
+        expect(yield* restored.embed(["one document"], "document")).toHaveLength(1)
+        expect(calls).toHaveLength(1)
+      }),
   )
 })
