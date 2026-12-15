@@ -133,6 +133,8 @@ export interface Interface {
   }
   readonly sync: {
     readonly fetchRemotes: (repository: Repository) => Effect.Effect<void, OperationError>
+    /** Re-resolve the remote's HEAD so `refs/remotes/<remote>/HEAD` follows a changed remote default branch. */
+    readonly refreshRemoteHead: (repository: Repository, remote?: string) => Effect.Effect<void, OperationError>
     readonly fetchBranch: (
       repository: Repository,
       input: { remote?: string; branch: string },
@@ -350,6 +352,13 @@ const layer = Layer.effect(
 
     const fetch = Effect.fn("Git.sync.fetchRemotes")(function* (repository: Repository) {
       yield* operation("fetch", repository.worktree, ["fetch", "--all", "--prune"])
+    })
+
+    const refreshRemoteHead = Effect.fn("Git.sync.refreshRemoteHead")(function* (
+      repository: Repository,
+      remote?: string,
+    ) {
+      yield* operation("fetch", repository.worktree, ["remote", "set-head", remote ?? "origin", "--auto"])
     })
 
     const fetchBranch = Effect.fn("Git.sync.fetchBranch")(function* (
@@ -1456,7 +1465,7 @@ const layer = Layer.effect(
       repo: { discover, fingerprint, clone, create },
       remote: { get: remote },
       history: { head, branch, defaultRemoteBranch: remoteHead, rootCommits: roots },
-      sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
+      sync: { fetchRemotes: fetch, refreshRemoteHead, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
       worktree: { create: worktreeCreate, remove: worktreeRemove, list: worktreeList },
       index: { ignored },
       tree: { capture: captureTree, files: treeFiles, diff: treeDiff, restore },
