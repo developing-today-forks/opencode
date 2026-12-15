@@ -4,6 +4,7 @@ import { closeSync, openSync, statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { Effect, Layer } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ChildSandbox } from "@opencode/core/child-sandbox"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -16,6 +17,7 @@ import { Pty } from "@opencode/core/pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionEnvironment } from "@opencode/core/session/environment"
 import { Shell } from "@opencode/core/shell"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
@@ -313,4 +315,147 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
       expect(ProtectedPaths.diagnoseSandboxFailure(0, "ok")).toBeUndefined()
     },
   )
+
+  // Independent oracle (H1): Linux candidate list covers both glibc and Alpine/musl sonames;
+  // when libc.so.6 is absent, fallback candidate loads and sets FD_CLOEXEC; when all candidates
+  // are absent (simulated musl/Node embedder without FFI), markNonStdioCloexec degrades cleanly
+  // without breaking non-tool CrossSpawnSpawner spawns.
+  test.skipIf(process.platform === "win32")(
+    "handles Alpine/musl and missing-libc FFI fallback without breaking non-tool spawns (H1)",
+    async () => {
+      const linuxX64 = ProtectedPaths.cloexecLibraryCandidates("linux", "x64")
+      expect(linuxX64).toContain("libc.so.6")
+      expect(linuxX64).toContain("libc.musl-x86_64.so.1")
+      expect(linuxX64).toContain("ld-musl-x86_64.so.1")
+
+      const linuxArm64 = ProtectedPaths.cloexecLibraryCandidates("linux", "arm64")
+      expect(linuxArm64).toContain("libc.musl-aarch64.so.1")
+      expect(linuxArm64).toContain("ld-musl-aarch64.so.1")
+
+      // Simulated missing libc.so.6 followed by real platform library: fallback MUST load and mark FD_CLOEXEC.
+      const realLib = process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6"
+      const fallbackResult = ProtectedPaths.markNonStdioCloexec({
+        candidates: ["libc.nonexistent-musl-sim.so.99", realLib],
+      })
+      expect(fallbackResult.applied).toBe(true)
+      expect(fallbackResult.library).toBe(realLib)
+
+      // Simulated complete missing libc (non-Bun Node embedder or exotic libc): degrades cleanly, never throws.
+      const degraded = ProtectedPaths.markNonStdioCloexec({
+        candidates: ["libc.nonexistent-musl-sim.so.99"],
+      })
+      expect(degraded.applied).toBe(false)
+      expect(degraded.reason).toBeTruthy()
+
+      // Strict mode still throws when explicitly requested.
+      expect(() =>
+        ProtectedPaths.markNonStdioCloexec({
+          candidates: ["libc.nonexistent-musl-sim.so.99"],
+          strict: true,
+        }),
+      ).toThrow(ProtectedPaths.ChildSandboxError)
+
+      // Non-tool CrossSpawnSpawner child continues to spawn cleanly.
+      const output = await Effect.runPromise(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+          return yield* spawner.string(ChildProcess.make("/bin/echo", ["non-tool-ok"]))
+        }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)), Effect.scoped),
+      )
+      expect(output.trim()).toBe("non-tool-ok")
+    },
+  )
+
+  // Independent oracle (M1): relative OPENCODE_DB (resolved against data root), hook/session
+  // overrides of child OPENCODE_DB, and the server's actual live opened Database.layer path
+  // must ALL be denied in policy.alwaysDeniedFiles, assertWritable, and generated SBPL.
+  test("protects resolved relative OPENCODE_DB and live opened Database.layer path even under child env overrides (M1)", async () => {
+    const mirror = await makeMirror()
+    const customDir = path.join(mirror.root, "out-of-root-db")
+    await fs.mkdir(customDir, { recursive: true })
+    const outOfRootDb = path.join(customDir, "live-custom.db")
+    const decoyDb = path.join(mirror.root, "decoy.db")
+    const relativeToData = path.relative(mirror.data, outOfRootDb)
+    expect(path.isAbsolute(relativeToData)).toBe(false)
+
+    // 1. Relative OPENCODE_DB in server process.env + hook overriding child env.OPENCODE_DB to a decoy.
+    const prevDb = process.env.OPENCODE_DB
+    process.env.OPENCODE_DB = relativeToData
+    try {
+      const policy = ChildSandbox.policyFor(
+        {
+          home: mirror.home,
+          data: mirror.data,
+          state: mirror.state,
+          config: mirror.config,
+          cache: mirror.cache,
+        },
+        { ...process.env, OPENCODE_DB: decoyDb },
+      )
+      const resolvedLive = ProtectedPaths.canonical(outOfRootDb)
+      expect(policy.alwaysDeniedFiles).toContain(resolvedLive)
+      expect(policy.alwaysDeniedFiles).toContain(`${resolvedLive}-wal`)
+      expect(() => ProtectedPaths.assertWritable(resolvedLive, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+      const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+      expect(sbpl).toContain(`(deny file-write* (literal ${JSON.stringify(resolvedLive)}))`)
+    } finally {
+      if (prevDb === undefined) delete process.env.OPENCODE_DB
+      else process.env.OPENCODE_DB = prevDb
+    }
+
+    // 2. Real Database.layer opened at an out-of-root path with OPENCODE_DB completely unset/overridden.
+    const prevDb2 = process.env.OPENCODE_DB
+    delete process.env.OPENCODE_DB
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* Database.Service
+            const canonicalLive = ProtectedPaths.canonical(outOfRootDb)
+            expect(ProtectedPaths.activeDatabases()).toContain(canonicalLive)
+
+            const policy = ChildSandbox.policyFor(
+              {
+                home: mirror.home,
+                data: mirror.data,
+                state: mirror.state,
+                config: mirror.config,
+                cache: mirror.cache,
+              },
+              { OPENCODE_DB: decoyDb },
+            )
+            expect(policy.alwaysDeniedFiles).toContain(canonicalLive)
+            expect(() => ProtectedPaths.assertWritable(canonicalLive, policy)).toThrow(
+              ProtectedPaths.ProtectedPathError,
+            )
+            const sbpl = ProtectedPaths.buildMacosSandboxProfile(policy)
+            expect(sbpl).toContain(`(deny file-write* (literal ${JSON.stringify(canonicalLive)}))`)
+          }).pipe(
+            Effect.provide(
+              AppNodeBuilder.build(Database.configured({ path: outOfRootDb }), [
+                Global.node.replace(
+                  Global.layerWith({
+                    home: mirror.home,
+                    data: mirror.data,
+                    state: mirror.state,
+                    config: mirror.config,
+                    cache: mirror.cache,
+                    tmp: mirror.tmp,
+                    bin: path.join(mirror.cache, "bin"),
+                    log: path.join(mirror.data, "log"),
+                    repos: path.join(mirror.data, "repos"),
+                  }),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      )
+      // Once the DB layer scope closes, its active path registration is cleaned up.
+      expect(ProtectedPaths.activeDatabases()).not.toContain(ProtectedPaths.canonical(outOfRootDb))
+    } finally {
+      if (prevDb2 === undefined) delete process.env.OPENCODE_DB
+      else process.env.OPENCODE_DB = prevDb2
+    }
+  })
 })

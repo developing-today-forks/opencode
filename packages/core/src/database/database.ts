@@ -266,6 +266,8 @@ export function layer(
             })
 
             const canonical = yield* Effect.promise(() => realpath(file))
+            const releaseActiveDb = ProtectedPaths.registerActiveDatabase(canonical)
+            yield* Effect.addFinalizer(() => Effect.sync(releaseActiveDb))
             if (created) yield* Effect.promise(() => restrictToOwner(canonical))
 
             const buildRw = databaseLayer(

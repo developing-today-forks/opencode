@@ -6,6 +6,7 @@ import path from "path"
 import { Context, Effect, Layer, Option, PlatformError, Schema, Stream } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Environment } from "./environment/index.js"
 import { UnavailableError } from "./filesystem/error.js"
 import { FileSystemSearch } from "./filesystem/search.js"
@@ -286,6 +287,19 @@ const baseLayer = Layer.effect(
         // an in-root lexical path whose existing symlink component redirects
         // the eventual write outside both allowed roots.
         if (!location.workspaceID && environment.local) {
+          const policy = ProtectedPaths.buildPolicy({
+            home: global.home,
+            data: global.data,
+            state: global.state,
+            config: global.config,
+            cache: global.cache,
+          })
+          const assertWritableLocal = (candidate: string) =>
+            Effect.try({
+              try: () => ProtectedPaths.assertWritable(candidate, policy),
+              catch: () => new NotFoundError({ path: RelativePath.make(input.path) }),
+            })
+          yield* assertWritableLocal(target)
           const realTarget = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realTarget) && !FSUtil.contains(global.tmp, realTarget))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
@@ -302,6 +316,7 @@ const baseLayer = Layer.effect(
           const realAfterParents = yield* realPathOrExistingParent(target)
           if (!FSUtil.contains(root, realAfterParents) && !FSUtil.contains(global.tmp, realAfterParents))
             return yield* new NotFoundError({ path: RelativePath.make(input.path) })
+          yield* assertWritableLocal(target)
         }
         yield* environment.files.write(target, input.data).pipe(Effect.orDie)
         return Write.make({ path: AbsolutePath.make(target) })

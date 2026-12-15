@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   statSync,
 } from "node:fs"
 import { createRequire } from "node:module"
@@ -57,7 +58,7 @@ export const STRIPPED_CHILD_ENV_KEYS = [
 
 const XDG_KEYS = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] as const
 
-const DB_FILENAME_REGEX = /^(?:opencode[^/]*\.db[^/]*|[^/]+\.(?:db|sqlite|sqlite3)[^/]*)$/
+const DB_FILENAME_REGEX = /^(?:opencode[^/]*\.db[^/]*|[^/]+\.(?:db|sqlite|sqlite3)[^/]*)$/i
 
 export class ProtectedPathError extends Error {
   readonly target: string
@@ -84,6 +85,7 @@ export interface PolicyInput {
   readonly config?: string
   readonly cache?: string
   readonly database?: string
+  readonly databases?: ReadonlyArray<string>
   readonly env?: Readonly<Record<string, string | undefined>>
 }
 
@@ -190,9 +192,18 @@ export function realAccountHome(): string {
 
 const MAX_SYMLINK_HOPS = 40
 
+function nativeRealpath(existing: string): string {
+  try {
+    return typeof realpathSync.native === "function" ? realpathSync.native(existing) : realpathSync(existing)
+  } catch {
+    return existing
+  }
+}
+
 /**
  * Resolve a path canonically even when the target or intermediate directories do not exist yet,
  * including dangling symlinks at any ancestor or leaf component.
+ * Recovers on-disk casing for the longest existing prefix via `realpathSync.native`.
  * Fails closed (throws ProtectedPathError) on symlink loops (> MAX_SYMLINK_HOPS).
  */
 export function canonical(file: string): string {
@@ -210,8 +221,9 @@ export function canonical(file: string): string {
       try {
         info = lstatSync(next)
       } catch {
-        // Component does not exist yet: keep remaining lexical segments appended to canonical prefix.
-        return path.join(prefix, ...segments.slice(index))
+        // Component does not exist yet: recover native on-disk casing for the existing prefix
+        // and append the remaining lexical segments.
+        return path.join(nativeRealpath(prefix), ...segments.slice(index))
       }
       if (info.isSymbolicLink()) {
         hops += 1
@@ -226,7 +238,7 @@ export function canonical(file: string): string {
       }
       prefix = next
     }
-    if (!expanded) return prefix
+    if (!expanded) return nativeRealpath(prefix)
   }
 }
 
@@ -240,13 +252,19 @@ function unique(items: Iterable<string>): string[] {
   return [...new Set(items)].filter((item) => item.length > 0)
 }
 
+const CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32"
+
+function normPath(value: string): string {
+  return CASE_INSENSITIVE_PLATFORM ? value.toLowerCase() : value
+}
+
 export function isPathInside(parent: string, child: string): boolean {
-  const rel = path.relative(parent, child)
+  const rel = path.relative(normPath(parent), normPath(child))
   return rel === "" || (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`))
 }
 
 export function isStrictAncestor(ancestor: string, descendant: string): boolean {
-  const rel = path.relative(ancestor, descendant)
+  const rel = path.relative(normPath(ancestor), normPath(descendant))
   return rel !== "" && !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`)
 }
 
@@ -317,8 +335,55 @@ function directSymlinkTargets(directory: string): string[] {
   return targets
 }
 
+function resolveDbCandidates(
+  rawValues: ReadonlyArray<string | undefined>,
+  dataRoots: ReadonlyArray<string>,
+): string[] {
+  const resolved: string[] = []
+  for (const raw of rawValues) {
+    if (typeof raw !== "string" || raw.length === 0 || raw === ":memory:") continue
+    if (path.isAbsolute(raw)) {
+      resolved.push(raw)
+      continue
+    }
+    // Relative OPENCODE_DB is resolved against the OpenCode data directory (matching CLI/Core)
+    // and also against cwd in case a caller passed a cwd-relative path.
+    for (const root of dataRoots) {
+      resolved.push(path.resolve(root, raw))
+    }
+    resolved.push(path.resolve(raw))
+  }
+  return unique(resolved)
+}
+
+const activeDatabaseCounts = new Map<string, number>()
+
+/**
+ * Track a live file-backed OpenCode database path opened by this process so every
+ * policy build (direct mutation guard, child sandbox, HTTP fs.write) always protects
+ * the real opened DB regardless of relative OPENCODE_DB or child env overrides.
+ * Returns a ref-counted release callback tied to the database layer scope.
+ */
+export function registerActiveDatabase(file: string): () => void {
+  const canon = canonical(file)
+  activeDatabaseCounts.set(canon, (activeDatabaseCounts.get(canon) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const next = (activeDatabaseCounts.get(canon) ?? 0) - 1
+    if (next <= 0) activeDatabaseCounts.delete(canon)
+    else activeDatabaseCounts.set(canon, next)
+  }
+}
+
+export function activeDatabases(): ReadonlyArray<string> {
+  return [...activeDatabaseCounts.keys()]
+}
+
 export function buildPolicy(input: PolicyInput = {}): Policy {
   const env = input.env ?? process.env
+  const serverEnv = process.env
   const accountHome = realAccountHome()
   const homes = unique([accountHome, input.home].filter((v): v is string => Boolean(v)))
 
@@ -326,7 +391,9 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ...homes.map((home) => path.join(home, ".local", "share", "opencode")),
     ...(input.data ? [input.data] : []),
     ...(env.OPENCODE_DATA_DIR ? [env.OPENCODE_DATA_DIR] : []),
+    ...(serverEnv.OPENCODE_DATA_DIR ? [serverEnv.OPENCODE_DATA_DIR] : []),
     ...(env.XDG_DATA_HOME ? [path.join(env.XDG_DATA_HOME, "opencode")] : []),
+    ...(serverEnv.XDG_DATA_HOME ? [path.join(serverEnv.XDG_DATA_HOME, "opencode")] : []),
   ])
   const dataRoots = unique(rawDataRoots.flatMap(bothForms))
 
@@ -334,14 +401,18 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
     ...homes.map((home) => path.join(home, ".local", "state", "opencode")),
     ...(input.state ? [input.state] : []),
     ...(env.OPENCODE_STATE_DIR ? [env.OPENCODE_STATE_DIR] : []),
+    ...(serverEnv.OPENCODE_STATE_DIR ? [serverEnv.OPENCODE_STATE_DIR] : []),
     ...(env.XDG_STATE_HOME ? [path.join(env.XDG_STATE_HOME, "opencode")] : []),
+    ...(serverEnv.XDG_STATE_HOME ? [path.join(serverEnv.XDG_STATE_HOME, "opencode")] : []),
   ])
 
   const rawConfigRoots = unique([
     ...homes.map((home) => path.join(home, ".config", "opencode")),
     ...(input.config ? [input.config] : []),
     ...(env.OPENCODE_CONFIG_DIR ? [env.OPENCODE_CONFIG_DIR] : []),
+    ...(serverEnv.OPENCODE_CONFIG_DIR ? [serverEnv.OPENCODE_CONFIG_DIR] : []),
     ...(env.XDG_CONFIG_HOME ? [path.join(env.XDG_CONFIG_HOME, "opencode")] : []),
+    ...(serverEnv.XDG_CONFIG_HOME ? [path.join(serverEnv.XDG_CONFIG_HOME, "opencode")] : []),
   ])
 
   const rawOpenChamberDataRoots = unique([
@@ -393,13 +464,19 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
       ...rawDataRoots.flatMap((root) => SERVER_OWNED_DATA_FILES.map((name) => path.join(root, name))),
       ...configSymlinkFiles,
       ...(env.OPENCODE_CONFIG ? [env.OPENCODE_CONFIG] : []),
+      ...(serverEnv.OPENCODE_CONFIG ? [serverEnv.OPENCODE_CONFIG] : []),
     ].flatMap(bothForms),
   )
 
-  const dbCandidates = unique(
-    [input.database, env.OPENCODE_DB].filter(
-      (v): v is string => typeof v === "string" && v.length > 0 && v !== ":memory:" && path.isAbsolute(v),
-    ),
+  const dbCandidates = resolveDbCandidates(
+    [
+      input.database,
+      ...(input.databases ?? []),
+      ...activeDatabaseCounts.keys(),
+      env.OPENCODE_DB,
+      serverEnv.OPENCODE_DB,
+    ],
+    rawDataRoots,
   )
   const alwaysDeniedFiles = unique(dbCandidates.flatMap((db) => dbSiblings(db).flatMap(bothForms)))
 
@@ -446,16 +523,19 @@ export function buildPolicy(input: PolicyInput = {}): Policy {
 }
 
 function matchesDirectDeny(candidate: string, policy: Policy): string | undefined {
+  const normalized = normPath(candidate)
   for (const file of policy.alwaysDeniedFiles) {
-    if (candidate === file) return "active database or sidecar file"
+    if (normalized === normPath(file)) return "active database or sidecar file"
   }
+  const parentNormalized = normPath(path.dirname(candidate))
+  const baseName = path.basename(candidate)
   for (const root of policy.dataRoots) {
-    if (path.dirname(candidate) === root && isDbFileName(path.basename(candidate))) {
+    if (parentNormalized === normPath(root) && isDbFileName(baseName)) {
       return "database or sidecar file in protected data directory"
     }
   }
   for (const file of policy.deniedFiles) {
-    if (candidate === file) return "server-owned protected file"
+    if (normalized === normPath(file)) return "server-owned protected file"
   }
   const inAllowed = policy.allowedDirs.some((dir) => isPathInside(dir, candidate))
   if (!inAllowed) {
@@ -477,11 +557,81 @@ function matchesDirectDeny(candidate: string, policy: Policy): string | undefine
   return undefined
 }
 
+function fileIdentity(file: string): string | undefined {
+  try {
+    const info = statSync(file)
+    return `${info.dev}:${info.ino}`
+  } catch {
+    return undefined
+  }
+}
+
+function matchesDeviceInodeDeny(resolved: string, policy: Policy): string | undefined {
+  const targetId = fileIdentity(resolved)
+  if (targetId) {
+    for (const file of policy.alwaysDeniedFiles) {
+      if (fileIdentity(file) === targetId) return `same inode as active database/sidecar ${file}`
+    }
+    for (const file of policy.deniedFiles) {
+      if (fileIdentity(file) === targetId) return `same inode as protected file ${file}`
+    }
+  }
+
+  // Match existing parent directory against protected dataRoots by (dev, ino) so case-variant
+  // or bind-aliased data directory names cannot bypass DB filename protection even for new files.
+  const parentId = fileIdentity(path.dirname(resolved))
+  if (parentId && isDbFileName(path.basename(resolved))) {
+    for (const root of policy.dataRoots) {
+      if (fileIdentity(root) === parentId) {
+        return `database or sidecar file inside protected data directory ${root}`
+      }
+    }
+  }
+
+  // Walk existing ancestors (including target itself when it exists as a directory) and compare
+  // (dev, ino) against allowedDirs (closest allowlist wins) and deniedDirs / protectedAncestors.
+  const allowedIds = new Set<string>()
+  for (const dir of policy.allowedDirs) {
+    const id = fileIdentity(dir)
+    if (id) allowedIds.add(id)
+  }
+  const deniedDirIds = new Map<string, string>()
+  for (const dir of policy.deniedDirs) {
+    const id = fileIdentity(dir)
+    if (id && !deniedDirIds.has(id)) deniedDirIds.set(id, dir)
+  }
+  const ancestorIds = new Set<string>()
+  if (targetId) {
+    for (const ancestor of [...policy.protectedAncestors, ...policy.dataRoots]) {
+      const id = fileIdentity(ancestor)
+      if (id) ancestorIds.add(id)
+    }
+    if (ancestorIds.has(targetId)) {
+      return "same inode as protected ancestor directory"
+    }
+  }
+
+  let cursor = resolved
+  while (true) {
+    const id = fileIdentity(cursor)
+    if (id) {
+      if (allowedIds.has(id)) return undefined
+      const deniedDir = deniedDirIds.get(id)
+      if (deniedDir) return `same inode subtree as protected directory ${deniedDir}`
+    }
+    const parent = path.dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+
+  return undefined
+}
+
 /**
- * Refuse direct in-process file mutation against any protected path, symlink escape
- * (including dangling symlinks), relative escape, ancestor containing protected paths,
- * or any multiply-linked regular file (nlink > 1, which can alias a protected inode outside
- * protected subtrees).
+ * Refuse direct in-process file mutation against any protected path, case-variant or device+inode
+ * alias, symlink escape (including dangling symlinks), relative escape, ancestor containing
+ * protected paths, or any multiply-linked regular file (nlink > 1, which can alias a protected
+ * inode outside protected subtrees).
  */
 export function assertWritable(targetPath: string, policy: Policy): void {
   const lexical = path.resolve(targetPath)
@@ -495,6 +645,9 @@ export function assertWritable(targetPath: string, policy: Policy): void {
     if (canonicalHit) throw new ProtectedPathError(targetPath, `resolves to ${resolved} (${canonicalHit})`)
   }
 
+  const inodeHit = matchesDeviceInodeDeny(resolved, policy)
+  if (inodeHit) throw new ProtectedPathError(targetPath, inodeHit)
+
   // Fail-closed hardlink defense: refuse mutating any multiply-linked regular file (nlink > 1)
   // rather than relying on a bounded directory scan that could miss deep protected-state links.
   try {
@@ -507,7 +660,7 @@ export function assertWritable(targetPath: string, policy: Policy): void {
     }
   } catch (error) {
     if (error instanceof ProtectedPathError) throw error
-    // ENOENT / ENOTDIR on new file creation is fine; lexical + dangling-symlink canonical checks already passed.
+    // ENOENT / ENOTDIR on new file creation is fine; lexical + dangling-symlink canonical + inode checks already passed.
   }
 }
 
@@ -613,59 +766,111 @@ export function buildMacosSandboxProfile(policy: Policy): string {
 // Mark all open non-stdio file descriptors (>= 3) FD_CLOEXEC so children never inherit
 // writable server descriptors (e.g. SQLite DB or open files). Uses non-variadic 2-arg
 // ioctl(fd, FIOCLEX) instead of variadic fcntl(fd, F_SETFD, ...) to avoid Apple Silicon
-// ARM64 variadic-argument stack ABI mismatches. Fails closed on POSIX if enforcement fails.
+// ARM64 variadic-argument stack ABI mismatches. Tries platform-appropriate libc sonames
+// (glibc + musl on Linux, libSystem on macOS) and degrades cleanly for this optional hygiene
+// step when running under non-Bun runtimes or exotic libc environments without FFI.
 const F_GETFD = 1
 const FD_CLOEXEC = 1
 const FIOCLEX = process.platform === "darwin" ? 0x20006601n : 0x5451n
 
 interface PosixCloexec {
+  readonly library: string
   readonly getfd: (fd: number, cmd: number) => number
   readonly ioctl: (fd: number, req: bigint) => number
 }
 let posixCloexec: PosixCloexec | null | undefined
 
-function loadCloexec(): PosixCloexec | null {
-  if (posixCloexec !== undefined) return posixCloexec
+export interface CloexecResult {
+  readonly applied: boolean
+  readonly marked: number
+  readonly library?: string
+  readonly reason?: string
+}
+
+export function cloexecLibraryCandidates(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string[] {
+  if (platform === "darwin") return ["libSystem.B.dylib"]
+  if (platform === "linux") {
+    const muslArch =
+      arch === "x64"
+        ? "x86_64"
+        : arch === "arm64"
+          ? "aarch64"
+          : arch === "arm"
+            ? "armhf"
+            : arch
+    return unique([
+      "libc.so.6",
+      `libc.musl-${muslArch}.so.1`,
+      `ld-musl-${muslArch}.so.1`,
+      "libc.so",
+      "libc.so.0",
+    ])
+  }
+  return []
+}
+
+function loadCloexec(candidates?: ReadonlyArray<string>): PosixCloexec | null {
+  if (!candidates && posixCloexec !== undefined) return posixCloexec
   if (process.platform === "win32") {
-    posixCloexec = null
+    if (!candidates) posixCloexec = null
     return null
   }
   const ffi = loadBunFfi()
   if (!ffi) {
-    posixCloexec = null
+    if (!candidates) posixCloexec = null
     return null
   }
-  try {
-    const libName = process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6"
-    const lib = ffi.dlopen(libName, {
-      fcntl: { args: [ffi.FFIType.i32, ffi.FFIType.i32], returns: ffi.FFIType.i32 },
-      ioctl: { args: [ffi.FFIType.i32, ffi.FFIType.u64], returns: ffi.FFIType.i32 },
-    })
-    posixCloexec = {
-      getfd: (fd, cmd) => lib.symbols.fcntl(fd, cmd),
-      ioctl: (fd, req) => lib.symbols.ioctl(fd, req),
+  const names = candidates ?? cloexecLibraryCandidates()
+  let loaded: PosixCloexec | null = null
+  for (const libName of names) {
+    try {
+      const lib = ffi.dlopen(libName, {
+        fcntl: { args: [ffi.FFIType.i32, ffi.FFIType.i32], returns: ffi.FFIType.i32 },
+        ioctl: { args: [ffi.FFIType.i32, ffi.FFIType.u64], returns: ffi.FFIType.i32 },
+      })
+      loaded = {
+        library: libName,
+        getfd: (fd, cmd) => lib.symbols.fcntl(fd, cmd),
+        ioctl: (fd, req) => lib.symbols.ioctl(fd, req),
+      }
+      break
+    } catch {
+      // Try next platform libc soname candidate (e.g. Alpine/musl when libc.so.6 is absent).
     }
-  } catch {
-    posixCloexec = null
   }
-  return posixCloexec
+  if (!candidates) posixCloexec = loaded
+  return loaded
 }
 
-export function markNonStdioCloexec(): void {
-  if (process.platform === "win32") return
-  const ops = loadCloexec()
+export function markNonStdioCloexec(options?: {
+  readonly candidates?: ReadonlyArray<string>
+  readonly strict?: boolean
+}): CloexecResult {
+  if (process.platform === "win32") return { applied: false, marked: 0, reason: "win32" }
+  const ops = loadCloexec(options?.candidates)
   if (!ops) {
-    throw new ChildSandboxError(
-      "Fail-closed: unable to load POSIX ioctl/fcntl to enforce FD_CLOEXEC on non-stdio descriptors before child spawn",
-    )
+    const reason = "POSIX ioctl/fcntl FFI unavailable for this runtime or libc"
+    if (options?.strict) {
+      throw new ChildSandboxError(
+        `Fail-closed: unable to load POSIX ioctl/fcntl to enforce FD_CLOEXEC on non-stdio descriptors before child spawn (${reason})`,
+      )
+    }
+    return { applied: false, marked: 0, reason }
   }
   const fdDir = process.platform === "darwin" ? "/dev/fd" : "/proc/self/fd"
   let entries: string[]
   try {
     entries = readdirSync(fdDir)
   } catch (cause) {
-    throw new ChildSandboxError(`Fail-closed: unable to inspect open descriptors in ${fdDir}`, { cause })
+    if (options?.strict) {
+      throw new ChildSandboxError(`Fail-closed: unable to inspect open descriptors in ${fdDir}`, { cause })
+    }
+    return { applied: false, marked: 0, library: ops.library, reason: `unable to inspect ${fdDir}` }
   }
+  let marked = 0
   for (const entry of entries) {
     const fd = Number(entry)
     if (!Number.isInteger(fd) || fd < 3) continue
@@ -681,7 +886,9 @@ export function markNonStdioCloexec(): void {
     if (verified >= 0 && (verified & FD_CLOEXEC) === 0) {
       throw new ChildSandboxError(`Fail-closed: descriptor ${fd} still lacks FD_CLOEXEC after FIOCLEX`)
     }
+    marked += 1
   }
+  return { applied: true, marked, library: ops.library }
 }
 
 export function isNestedSandboxApplyFailure(exitCode: number | undefined, output: string | undefined): boolean {

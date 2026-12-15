@@ -1,7 +1,5 @@
-import { assertSafeInheritedTestEnv, buildIsolatedXdgEnv, CLEARED_TEST_ENV_KEYS, safeTemporaryRoot } from "../../../script/test-env-guard"
-
-assertSafeInheritedTestEnv(process.env)
-
+import "../../../script/test-env-assert"
+import { buildIsolatedXdgEnv, CLEARED_TEST_ENV_KEYS, safeTemporaryRoot } from "../../../script/test-env-guard"
 import fs from "fs/promises"
 import path from "path"
 

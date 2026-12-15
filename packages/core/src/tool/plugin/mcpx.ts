@@ -377,8 +377,8 @@ export const ensureDaemon = async (): Promise<void> => {
   // and an owner tag (`MCPX_OWNER=opencode:<pid>`) so `script/mcpx-cleanup.ts`
   // can find daemons opencode started (#14).
   try {
-    ProtectedPaths.markNonStdioCloexec()
-    const child = spawn(mcpxBinary(), daemonSpawnArgs(), {
+    const wrapped = ProtectedPaths.wrapChildCommand(mcpxBinary(), daemonSpawnArgs(), ProtectedPaths.buildPolicy())
+    const child = spawn(wrapped.command, wrapped.args, {
       detached: true,
       stdio: "ignore",
       env: ProtectedPaths.stripChildEnv({ ...process.env, MCPX_OWNER: `opencode:${process.pid}` }),

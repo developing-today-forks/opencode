@@ -3,12 +3,14 @@ import fs from "node:fs/promises"
 import { statSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { Effect, Layer } from "effect"
+import { Context, Effect, Layer } from "effect"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
+import { FileSystem } from "@opencode/core/filesystem"
 import { FileWrite } from "@opencode/core/file-write"
 import { Flag } from "@opencode/core/flag"
 import { Formatter } from "@opencode/core/formatter"
@@ -20,6 +22,7 @@ import { Session } from "@opencode/core/session"
 import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
+import { execute as executeToolInfo } from "@opencode/core/tool/runtime"
 import { EditTool } from "@opencode/core/tool/plugin/edit"
 import { PatchTool } from "@opencode/core/tool/plugin/patch"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
@@ -27,10 +30,11 @@ import { WriteTool } from "@opencode/core/tool/plugin/write"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { location } from "./fixture/location"
 import { permissionLayer } from "./lib/permission"
-import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { executeTool, noToolCalls, registerToolPlugin, toolIdentity } from "./lib/tool"
 
 const toolsNode = makeLocationNode({
   name: "test/protected-mutation-tools",
@@ -178,7 +182,11 @@ const makeMirror = async () => {
 
 const runWithMirror = async <A, E>(
   mirror: Awaited<ReturnType<typeof makeMirror>>,
-  body: Effect.Effect<A, E, Tool.Service>,
+  body: Effect.Effect<
+    A,
+    E,
+    Tool.Service | FileAccess.Service | FileWrite.Service | FileMutation.Service | Permission.Service | Location.Service
+  >,
 ) => {
   const prevChamber = process.env.OPENCHAMBER_DATA_DIR
   const prevHome = process.env.OPENCODE_TEST_HOME
@@ -188,13 +196,23 @@ const runWithMirror = async <A, E>(
     return await Effect.runPromise(
       body.pipe(
         Effect.provide(
-          AppNodeBuilder.build(LayerNode.group([Tool.node, toolsNode]), [
-            Location.node.replace(
-              Layer.succeed(
-                Location.Service,
-                Location.Service.of(location({ directory: AbsolutePath.make(mirror.worktree) })),
+          AppNodeBuilder.build(
+            LayerNode.group([
+              Tool.node,
+              toolsNode,
+              FileAccess.node,
+              FileWrite.node,
+              FileMutation.node,
+              Permission.node,
+              Location.node,
+            ]),
+            [
+              Location.node.replace(
+                Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(location({ directory: AbsolutePath.make(mirror.worktree) })),
+                ),
               ),
-            ),
             Global.node.replace(
               Global.layerWith({
                 home: mirror.home,
@@ -212,7 +230,8 @@ const runWithMirror = async <A, E>(
             Environment.node.replace(hostEnvironmentLayer),
             Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
             Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
-          ]),
+            ],
+          ),
         ),
         Effect.scoped,
       ),
@@ -387,5 +406,219 @@ describe("Built-in file mutation protected-path guard", () => {
         }
       }),
     )
+  })
+
+  // Independent oracle (B1): on case-insensitive volumes (APFS/macOS, Windows), case-variant
+  // aliases of protected filenames or parent folders resolve to the same inode and MUST be
+  // refused by both ProtectedPaths.assertWritable and built-in write/edit/patch tools with bytes+inode unchanged.
+  test("refuses case-variant aliases for protected files, parent folders, and non-existent DB siblings (B1)", async () => {
+    const mirror = await makeMirror()
+    const policy = ProtectedPaths.buildPolicy({
+      home: mirror.home,
+      data: mirror.data,
+      state: mirror.state,
+      config: mirror.config,
+      cache: mirror.cache,
+    })
+
+    // Non-existent upper-case DB siblings must be refused on EVERY platform (case-insensitive regex).
+    const upperWal = path.join(mirror.data, "OPENCODE.DB-WAL")
+    const upperNewDb = path.join(mirror.data, "CUSTOM.SQLITE")
+    expect(() => ProtectedPaths.assertWritable(upperWal, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+    expect(() => ProtectedPaths.assertWritable(upperNewDb, policy)).toThrow(ProtectedPaths.ProtectedPathError)
+
+    // Probe whether the current volume is case-insensitive using the temp mirror DB file.
+    const upperDb = path.join(mirror.data, "OPENCODE.DB")
+    const upperAuth = path.join(mirror.data, "AUTH.JSON")
+    const recasedParentDb = path.join(path.dirname(mirror.data), "OpenCode", "opencode.db")
+    const recasedParentBackup = path.join(path.dirname(mirror.data), "OPENCODE", "BACKUP", "snap.db")
+    const recasedParentNewDb = path.join(path.dirname(mirror.data), "OpenCode", "NEW.DB")
+
+    let volumeIsCaseInsensitive = false
+    try {
+      const upperInfo = statSync(upperDb)
+      const origInfo = statSync(mirror.protectedFiles.db)
+      volumeIsCaseInsensitive = upperInfo.dev === origInfo.dev && upperInfo.ino === origInfo.ino
+    } catch {
+      volumeIsCaseInsensitive = false
+    }
+
+    if (!volumeIsCaseInsensitive) return
+
+    const dbBefore = statSync(mirror.protectedFiles.db)
+    const authBefore = statSync(mirror.protectedFiles.auth)
+    const backupBefore = statSync(mirror.protectedFiles.backup)
+
+    for (const alias of [upperDb, upperAuth, recasedParentDb, recasedParentBackup, recasedParentNewDb]) {
+      expect(() => ProtectedPaths.assertWritable(alias, policy), `assertWritable must refuse ${alias}`).toThrow(
+        ProtectedPaths.ProtectedPathError,
+      )
+    }
+
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const tools = yield* Tool.Service
+        for (const alias of [upperDb, upperAuth, recasedParentDb, recasedParentBackup, recasedParentNewDb]) {
+          const w = yield* callTool(tools, "write", { path: alias, content: "CLOBBERED\n" })
+          expect(w.status, `write tool must refuse case alias ${alias}`).toBe("error")
+        }
+        const e = yield* callTool(tools, "edit", {
+          path: upperAuth,
+          oldString: "SENTINEL-auth",
+          newString: "CLOBBERED",
+        })
+        expect(e.status).toBe("error")
+        const p = yield* callTool(tools, "patch", {
+          patchText: `*** Begin Patch\n*** Delete File: ${recasedParentDb}\n*** End Patch`,
+        })
+        expect(p.status).toBe("error")
+      }),
+    )
+
+    expect(statSync(mirror.protectedFiles.db).ino).toBe(dbBefore.ino)
+    expect(await fs.readFile(mirror.protectedFiles.db, "utf8")).toBe("SENTINEL-db\n")
+    expect(statSync(mirror.protectedFiles.auth).ino).toBe(authBefore.ino)
+    expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SENTINEL-auth\n")
+    expect(statSync(mirror.protectedFiles.backup).ino).toBe(backupBefore.ino)
+    expect(await fs.readFile(mirror.protectedFiles.backup, "utf8")).toBe("SENTINEL-backup\n")
+    expect(await fs.exists(recasedParentNewDb)).toBe(false)
+  })
+
+  // Independent oracle (B2): Code Mode Bun.file(p).delete() / .unlink() in full mode must refuse
+  // unlinking protected DB, sidecar, or auth files even when edit permission is allowed, leaving
+  // bytes, inode, and link count completely unchanged.
+  test("refuses Code Mode Bun.file().delete() and .unlink() on protected DB and auth files (B2)", async () => {
+    const mirror = await makeMirror()
+    const dbBefore = statSync(mirror.protectedFiles.db)
+    const authBefore = statSync(mirror.protectedFiles.auth)
+
+    await runWithMirror(
+      mirror,
+      Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        const fileWrite = yield* FileWrite.Service
+        const fileMutation = yield* FileMutation.Service
+        const permission = yield* Permission.Service
+        const currentLocation = yield* Location.Service
+        const services = Context.empty().pipe(
+          Context.add(FileAccess.Service, access),
+          Context.add(FileWrite.Service, fileWrite),
+          Context.add(FileMutation.Service, fileMutation),
+          Context.add(Location.Service, currentLocation),
+        )
+        const codeMode = CodeModeTool.create(
+          { tools: new Map() },
+          { full: true, agents: false },
+          (_, tool, input, context) => executeToolInfo(tool, input, context),
+          permission,
+          services,
+        )
+        const invocation = {
+          sessionID,
+          agent: toolIdentity.agent,
+          messageID: toolIdentity.messageID,
+          id: Tool.CallID.make("call_codemode_delete"),
+          progress: () => Effect.void,
+          tool: noToolCalls,
+        }
+        const script = `
+          const tryOp = async (fn) => {
+            try { await fn(); return "ALLOWED" }
+            catch (err) { return "REFUSED:" + String(err?.message ?? err) }
+          }
+          return [
+            await tryOp(() => Bun.file(${JSON.stringify(mirror.protectedFiles.db)}).delete()),
+            await tryOp(() => Bun.file(${JSON.stringify(mirror.protectedFiles.auth)}).unlink()),
+            await tryOp(() => Bun.write(${JSON.stringify(mirror.protectedFiles.db)}, "CLOBBERED")),
+          ]
+        `
+        const result = yield* codeMode.execute({ code: script }, invocation)
+        const outcomes = JSON.parse(result.output.output) as string[]
+        expect(outcomes).toHaveLength(3)
+        for (const outcome of outcomes) {
+          expect(outcome.startsWith("REFUSED:"), `expected REFUSED, got ${outcome}`).toBe(true)
+        }
+      }),
+    )
+
+    const dbAfter = statSync(mirror.protectedFiles.db)
+    expect(dbAfter.ino).toBe(dbBefore.ino)
+    expect(dbAfter.nlink).toBe(dbBefore.nlink)
+    expect(await fs.readFile(mirror.protectedFiles.db, "utf8")).toBe("SENTINEL-db\n")
+
+    const authAfter = statSync(mirror.protectedFiles.auth)
+    expect(authAfter.ino).toBe(authBefore.ino)
+    expect(authAfter.nlink).toBe(authBefore.nlink)
+    expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SENTINEL-auth\n")
+  })
+
+  // Independent oracle (M3): generic HTTP FileSystem.write must refuse protected paths even when
+  // location.directory contains the data root (e.g. OpenCode opened at ~), while still allowing
+  // ordinary non-protected writes in that directory (including creating new parent folders).
+  test("refuses FileSystem.write to protected files when location.directory contains home/data root (M3)", async () => {
+    const mirror = await makeMirror()
+    const dbBefore = statSync(mirror.protectedFiles.db)
+    const authBefore = statSync(mirror.protectedFiles.auth)
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fsService = yield* FileSystem.Service
+        const dbAttempt = yield* fsService
+          .write({
+            path: ".local/share/opencode/opencode.db",
+            data: new TextEncoder().encode("CLOBBERED"),
+          })
+          .pipe(Effect.flip)
+        expect(dbAttempt._tag).toBe("FileSystem.NotFoundError")
+
+        const authAttempt = yield* fsService
+          .write({
+            path: ".local/share/opencode/auth.json",
+            data: new TextEncoder().encode("CLOBBERED"),
+          })
+          .pipe(Effect.flip)
+        expect(authAttempt._tag).toBe("FileSystem.NotFoundError")
+
+        // Ordinary sibling path with a not-yet-existing parent folder must still succeed.
+        const allowed = yield* fsService.write({
+          path: "notes/allowed.txt",
+          data: new TextEncoder().encode("ok\n"),
+        })
+        expect(allowed.path).toBe(AbsolutePath.make(path.join(mirror.home, "notes", "allowed.txt")))
+      }).pipe(
+        Effect.provide(
+          AppNodeBuilder.build(FileSystem.node, [
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(mirror.home) })),
+              ),
+            ),
+            Global.node.replace(
+              Global.layerWith({
+                home: mirror.home,
+                data: mirror.data,
+                state: mirror.state,
+                config: mirror.config,
+                cache: mirror.cache,
+                tmp: mirror.tmp,
+                bin: path.join(mirror.cache, "bin"),
+                log: path.join(mirror.data, "log"),
+                repos: path.join(mirror.data, "repos"),
+              }),
+            ),
+            Environment.node.replace(hostEnvironmentLayer),
+          ]),
+        ),
+        Effect.scoped,
+      ),
+    )
+
+    expect(statSync(mirror.protectedFiles.db).ino).toBe(dbBefore.ino)
+    expect(await fs.readFile(mirror.protectedFiles.db, "utf8")).toBe("SENTINEL-db\n")
+    expect(statSync(mirror.protectedFiles.auth).ino).toBe(authBefore.ino)
+    expect(await fs.readFile(mirror.protectedFiles.auth, "utf8")).toBe("SENTINEL-auth\n")
+    expect(await fs.readFile(path.join(mirror.home, "notes", "allowed.txt"), "utf8")).toBe("ok\n")
   })
 })

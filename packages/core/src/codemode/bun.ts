@@ -182,10 +182,12 @@ const followed = (files: Environment.Files, absolute: string) =>
 const remove = (handle: Handle) =>
   call("unlink", handle.name, (host) =>
     Effect.gen(function* () {
+      yield* host.fileMutation.assertWritable(handle.target)
       const info = yield* handle.target.environment.files.stat(handle.target.absolute)
       if (info.type === "directory")
         return yield* new Environment.WrongKind({ path: handle.target.absolute, actual: info.type })
       yield* host.fileWrite.authorize(handle.target, host.context)
+      yield* host.fileMutation.assertWritable(handle.target)
       yield* handle.target.environment.files.remove(handle.target.absolute)
       // Removing a file builds no diff, so the change is recorded without counts.
       yield* CodeModeDiffs.record({ file: handle.target.resource, status: "deleted" })
@@ -221,6 +223,7 @@ const put = (
   call("open", typeof to === "string" ? to : to.name, (host) =>
     Effect.gen(function* () {
       const target = typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : to.target
+      yield* host.fileMutation.assertWritable(target)
       return yield* Effect.gen(function* () {
         const type = yield* typeOf(target.environment.files, target.absolute)
         if (type === "directory") return yield* new Environment.WrongKind({ path: target.absolute, actual: type })

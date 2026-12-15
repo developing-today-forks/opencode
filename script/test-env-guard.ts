@@ -154,6 +154,7 @@ export function findDangerousInheritedEnv(
   }
 
   const directPathVars = [
+    "OPENCODE_TEST_HOME",
     "OPENCODE_DATA_DIR",
     "OPENCODE_CONFIG_DIR",
     "OPENCODE_CONFIG",
@@ -274,9 +275,10 @@ export function guardAndIsolateTestEnv(options: { readonly defaultDb?: ":memory:
 
   const existingHome = process.env.OPENCODE_TEST_HOME
   if (existingHome) {
-    // Ensure all XDG roots (including RUNTIME_DIR, CONFIG_DIRS, DATA_DIRS) and cleared keys are isolated
-    // even when a runner already created OPENCODE_TEST_HOME.
+    // Ensure HOME and all XDG roots (including RUNTIME_DIR, CONFIG_DIRS, DATA_DIRS) and cleared keys
+    // are isolated even when a runner already created OPENCODE_TEST_HOME.
     const isolated = buildIsolatedXdgEnv(existingHome)
+    process.env.HOME = existingHome
     for (const [key, value] of Object.entries(isolated)) {
       if (!process.env[key]) process.env[key] = value
     }

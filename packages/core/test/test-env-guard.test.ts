@@ -5,6 +5,7 @@ import path from "node:path"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
 
 const coreRoot = path.resolve(import.meta.dir, "..")
+const repoRoot = path.resolve(coreRoot, "..", "..")
 
 const realAccountHome = () => ProtectedPaths.realAccountHome()
 
@@ -107,6 +108,10 @@ describe("Earliest test runner / preload dangerous-env refusal", () => {
         name: "live XDG_CONFIG_DIRS pointing to live config",
         extra: { XDG_CONFIG_DIRS: path.join(account, ".config") },
       },
+      {
+        name: "inherited OPENCODE_TEST_HOME pointing into real account home",
+        extra: { OPENCODE_TEST_HOME: path.join(account, ".local", "share", "opencode", "tmp", "fake-home") },
+      },
     ]
 
     for (const item of dangerousCases) {
@@ -115,6 +120,54 @@ describe("Earliest test runner / preload dangerous-env refusal", () => {
       expect(res.stdout.trim(), `${item.name} must abort before evaluating test entrypoint`).toBe("")
       expect(res.stderr).toContain("[test-env-guard] ABORTING")
     }
+  })
+
+  test("enforces guard when bun test starts from packages/core/test subdirectory and covers all test-bearing packages (M2)", async () => {
+    const account = realAccountHome()
+    const safeTmp = await makeArtifactDir("env-guard-subdir-")
+    const testDir = path.join(repoRoot, "packages", "core", "test")
+    const proc = Bun.spawn([process.execPath, "test", "preload.test.ts"], {
+      cwd: testDir,
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: safeTmp,
+        HOME: path.join(safeTmp, "caller-home"),
+        OPENCODE_DB: path.join(account, ".local", "share", "opencode", "opencode.db"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect(exitCode, `subdir bun test must abort non-zero (stdout=${stdout})`).not.toBe(0)
+    expect(stderr).toContain("[test-env-guard] ABORTING")
+
+    // Verify every package/service directory containing test files has a bunfig.toml with preload.
+    const testFiles = Array.from(
+      new Bun.Glob("{packages,services}/**/*.{test,spec}.{ts,tsx,js,mjs}").scanSync({ cwd: repoRoot }),
+    )
+    const pkgDirs = new Set<string>()
+    for (const rel of testFiles) {
+      let dir = path.dirname(rel)
+      while (dir && dir !== "." && !(await fs.exists(path.join(repoRoot, dir, "package.json")))) {
+        dir = path.dirname(dir)
+      }
+      if (dir && dir !== ".") pkgDirs.add(dir)
+    }
+    const missing: string[] = []
+    for (const dir of [...pkgDirs].sort()) {
+      const bunfig = path.join(repoRoot, dir, "bunfig.toml")
+      if (!(await fs.exists(bunfig))) {
+        missing.push(dir)
+        continue
+      }
+      const content = await fs.readFile(bunfig, "utf8")
+      if (!content.includes("preload")) missing.push(dir)
+    }
+    expect(missing).toEqual([])
   })
 
   test("succeeds and isolates fresh temp HOME, DB, and ALL XDG roots (including RUNTIME_DIR, CONFIG_DIRS, DATA_DIRS)", async () => {

@@ -12,6 +12,7 @@ import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
 import { Effect, Layer } from "effect"
 import { permissionLayer } from "../lib/permission"
 import { type EnvironmentFilesTransform, hostEnvironmentLayer, transformEnvironmentFiles } from "./environment"
@@ -79,6 +80,7 @@ export const codeModeServices = (
               }),
             ),
             Permission.node.replace(permissionLayer(permission)),
+            Global.node.replace(Layer.succeed(Global.Service, Global.Service.of(Global.make()))),
           ],
         ),
       ),
