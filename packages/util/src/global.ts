@@ -83,10 +83,12 @@ export function make(input: Partial<Interface> = {}): Interface {
 const acquire = (input: Partial<Interface>) =>
   Effect.gen(function* () {
     const service = Service.of(make(input))
+    // The logger owns optional diagnostic storage. Requiring its directory here
+    // would undo the logger's permission fallback and abort CLI startup again.
     yield* Effect.promise(() =>
       Promise.all(
-        [service.data, service.config, service.state, service.log, service.bin, service.repos, service.tmp].map(
-          (directory) => fs.promises.mkdir(directory, { recursive: true }),
+        [service.data, service.config, service.state, service.bin, service.repos, service.tmp].map((directory) =>
+          fs.promises.mkdir(directory, { recursive: true }),
         ),
       ),
     )
