@@ -17,7 +17,9 @@ export interface Totals {
   readonly reasoning: number
   readonly cacheRead: number
   readonly cacheWrite: number
+  /** Known subtotal, not a complete charge when unknownCostRequests is nonzero. */
   readonly costUsd: number
+  readonly unknownCostRequests: number
   /** USD saved by cache hits, summed only over attempts recorded with pricing (see route_attempt.cache_savings_usd);
    * attempts recorded before that column existed contribute 0, never an estimate. */
   readonly cacheSavedUsd: number
@@ -32,6 +34,7 @@ export const zero: Totals = {
   cacheRead: 0,
   cacheWrite: 0,
   costUsd: 0,
+  unknownCostRequests: 0,
   cacheSavedUsd: 0,
 }
 
@@ -46,6 +49,7 @@ export const sum = (rows: readonly Totals[]): Totals =>
       cacheRead: total.cacheRead + row.cacheRead,
       cacheWrite: total.cacheWrite + row.cacheWrite,
       costUsd: total.costUsd + row.costUsd,
+      unknownCostRequests: total.unknownCostRequests + row.unknownCostRequests,
       cacheSavedUsd: total.cacheSavedUsd + row.cacheSavedUsd,
     }),
     zero,
@@ -65,7 +69,7 @@ export const cacheHitRatio = (totals: Totals): number | null => {
 export const usedOf = (unit: string, totals: Totals): number | null => {
   if (unit === "requests" || unit === "messages") return totals.requests
   if (unit === "tokens") return metered(totals)
-  if (unit === "usd") return totals.costUsd
+  if (unit === "usd") return totals.unknownCostRequests === 0 ? totals.costUsd : null
   return null
 }
 
@@ -178,6 +182,7 @@ export const targetReports = (
       cacheRead: row?.cacheRead ?? 0,
       cacheWrite: row?.cacheWrite ?? 0,
       costUsd: row?.costUsd ?? 0,
+      unknownCostRequests: row?.unknownCostRequests ?? 0,
       cacheSavedUsd: row?.cacheSavedUsd ?? 0,
       sessions: row?.sessions ?? 0,
       pools: poolStates(target, offers, configured),
@@ -202,6 +207,7 @@ export interface SessionReport extends SessionRow {
     readonly requests: number
     readonly metered: number
     readonly costUsd: number
+    readonly unknownCostRequests: number
   }[]
   readonly windows: readonly SessionWindowUse[]
 }
@@ -228,6 +234,7 @@ export const sessionReports = (
         requests: row.requests,
         metered: metered(row),
         costUsd: row.costUsd,
+        unknownCostRequests: row.unknownCostRequests,
       })),
       windows: windows.map(({ plan, window, rows: windowRows }) => {
         const scoped = (windowRows ?? own).filter((row) => row.sessionID === session.sessionID)
@@ -248,6 +255,7 @@ export interface DayReport {
   readonly requests: number
   readonly metered: number
   readonly costUsd: number
+  readonly unknownCostRequests: number
   readonly cacheRead: number
   readonly cacheSavedUsd: number
   readonly providers: Readonly<
@@ -257,6 +265,7 @@ export interface DayReport {
         readonly requests: number
         readonly metered: number
         readonly costUsd: number
+        readonly unknownCostRequests: number
         readonly cacheRead: number
         readonly cacheSavedUsd: number
       }
@@ -334,6 +343,7 @@ export const turns = (rows: readonly TurnAttemptRow[]): TurnRow[] => {
           cacheRead: attempt.cacheRead ?? 0,
           cacheWrite: attempt.cacheWrite ?? 0,
           costUsd: attempt.costUsd ?? 0,
+          unknownCostRequests: attempt.costUsd === null ? 1 : 0,
           cacheSavedUsd: attempt.cacheSavedUsd ?? 0,
         })),
       )
@@ -360,15 +370,29 @@ export const dayReports = (rows: readonly DayRow[]): DayReport[] => {
   return [...days].map(([day, dayRows]) => {
     const providers = new Map<
       string,
-      { requests: number; metered: number; costUsd: number; cacheRead: number; cacheSavedUsd: number }
+      {
+        requests: number
+        metered: number
+        costUsd: number
+        unknownCostRequests: number
+        cacheRead: number
+        cacheSavedUsd: number
+      }
     >()
     for (const row of dayRows) {
-      const current =
-        providers.get(row.providerID) ?? { requests: 0, metered: 0, costUsd: 0, cacheRead: 0, cacheSavedUsd: 0 }
+      const current = providers.get(row.providerID) ?? {
+        requests: 0,
+        metered: 0,
+        costUsd: 0,
+        unknownCostRequests: 0,
+        cacheRead: 0,
+        cacheSavedUsd: 0,
+      }
       providers.set(row.providerID, {
         requests: current.requests + row.requests,
         metered: current.metered + metered(row),
         costUsd: current.costUsd + row.costUsd,
+        unknownCostRequests: current.unknownCostRequests + row.unknownCostRequests,
         cacheRead: current.cacheRead + row.cacheRead,
         cacheSavedUsd: current.cacheSavedUsd + row.cacheSavedUsd,
       })
@@ -379,6 +403,7 @@ export const dayReports = (rows: readonly DayRow[]): DayReport[] => {
       requests: total.requests,
       metered: metered(total),
       costUsd: total.costUsd,
+      unknownCostRequests: total.unknownCostRequests,
       cacheRead: total.cacheRead,
       cacheSavedUsd: total.cacheSavedUsd,
       providers: Object.fromEntries(providers),
@@ -499,7 +524,8 @@ export const lastServing = (rows: readonly ServingAttemptRow[]): LastServing | n
       : rows.filter((row) => row.assistantMessageID === newest.assistantMessageID)
   const chronological = [...group].sort((a, b) => a.timeStarted - b.timeStarted)
   const attempted = chronological[0]!
-  const served = [...chronological].reverse().find((row) => row.outcome === "success") ?? chronological[chronological.length - 1]!
+  const served =
+    [...chronological].reverse().find((row) => row.outcome === "success") ?? chronological[chronological.length - 1]!
   const attemptedLeaf = `${attempted.providerID}/${attempted.modelID}`
   const leaf = `${served.providerID}/${served.modelID}`
   const failedOverTo = chronological.find((row) => row.failedOverTo !== null)?.failedOverTo ?? null

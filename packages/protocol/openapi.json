@@ -12113,6 +12113,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Write the raw request body to a path inside the requested location or the server-advertised OpenCode temporary root, creating parent directories, and return the resolved absolute path. Other targets are rejected with 404; bodies over 10 MiB are rejected with 413 before any directory or file is created. Experimental: may change without compatibility guarantees.",
@@ -35238,6 +35248,31 @@
               {
                 "type": "string",
                 "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "knownCostUsd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "unknownCostRequests": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
               }
             ]
           },
@@ -35336,6 +35371,8 @@
           "tokensCacheRead",
           "tokensCacheWrite",
           "costUsd",
+          "knownCostUsd",
+          "unknownCostRequests",
           "cacheSavingsUsd",
           "sessions",
           "first",
@@ -35733,7 +35770,22 @@
         "type": "object",
         "properties": {
           "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money.USD"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "knownCost": {
             "$ref": "#/components/schemas/Money.USD"
+          },
+          "unknownCostRequests": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "cacheSavings": {
             "$ref": "#/components/schemas/Money.USD"
@@ -35742,7 +35794,7 @@
             "$ref": "#/components/schemas/TokenUsage.Info"
           }
         },
-        "required": ["cost", "cacheSavings", "tokens"],
+        "required": ["cost", "knownCost", "unknownCostRequests", "cacheSavings", "tokens"],
         "additionalProperties": false
       },
       "Session.Event.Durable": {
@@ -44408,20 +44460,7 @@
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
               "costAuthoritative": {
-                "type": "object",
-                "properties": {
-                  "cost": {
-                    "$ref": "#/components/schemas/Money.USD"
-                  },
-                  "cacheSavings": {
-                    "$ref": "#/components/schemas/Money.USD"
-                  },
-                  "tokens": {
-                    "$ref": "#/components/schemas/TokenUsage.Info"
-                  }
-                },
-                "required": ["cost", "cacheSavings", "tokens"],
-                "additionalProperties": false
+                "$ref": "#/components/schemas/Session.AuthoritativeCost"
               }
             },
             "required": ["sessionID", "cost", "tokens"],

@@ -134,7 +134,11 @@ export const RouteHandler = HttpApiBuilder.group(Api, "server.route", (handlers)
         const coverage = yield* ModelRouteLog.ledgerCoverage(db, since, until).pipe(Effect.orDie)
         return {
           data: {
-            targets,
+            targets: targets.map(target => ({
+              ...target,
+              costUsd: target.unknownCostRequests === 0 ? target.costUsd : null,
+              knownCostUsd: target.costUsd,
+            })),
             hedges,
             errors,
             coverage: coverage ?? {

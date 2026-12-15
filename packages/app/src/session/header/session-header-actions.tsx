@@ -30,13 +30,14 @@ export function SessionReviewToggle(props: { onToggle: () => void; glyph?: (fill
 }
 
 export type SessionCostState = {
-  cost: number
+  cost: number | null
   cacheSavings: number
   tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
 }
 
 /** Packet B (#7): under a cent shows as <$0.01; anything else is $X.XX. Zero is $0.00. */
-export const formatSessionCost = (cost: number) => (cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`)
+export const formatSessionCost = (cost: number | null) =>
+  cost === null ? "—" : cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`
 
 /**
  * The session's authoritative cost (success-only route_attempt totals from

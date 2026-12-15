@@ -78,6 +78,22 @@ test("Copilot discovery fills omitted writes/tiers and preserves explicit advert
     fetch: () =>
       Response.json({
         data: [
+          item("unlisted-missing"),
+          item("unlisted-incomplete", {
+            token_prices: { batch_size: 1_000_000, default: { input_price: 10, output_price: 50 } },
+          }),
+          item("unlisted-invalid-batch", {
+            token_prices: {
+              batch_size: 0,
+              default: { input_price: 10, output_price: 50, cache_read_price: 1, cache_write_price: 2 },
+            },
+          }),
+          item("unlisted-free", {
+            token_prices: {
+              batch_size: 1_000_000,
+              default: { input_price: 0, output_price: 0, cache_read_price: 0, cache_write_price: 0 },
+            },
+          }),
           item("claude-haiku-5.5"),
           item("gpt-6.1-sol"),
           item("gpt-6-luna", {
@@ -102,7 +118,18 @@ test("Copilot discovery fills omitted writes/tiers and preserves explicit advert
         Effect.provide(FetchHttpClient.layer),
       ),
     )
-    expect(models.size).toBe(4)
+    expect(models.size).toBe(8)
+    // Oracle: no official or complete advertised price means unknown, not free.
+    for (const id of ["unlisted-missing", "unlisted-incomplete", "unlisted-invalid-batch"]) {
+      const model = models.get(Model.ID.make(id))
+      if (!model) throw new Error(`Missing unknown-price fixture: ${id}`)
+      expect(model.cost).toEqual([])
+      expect(SessionUsage.ledgerCost(Usage.make({ nonCachedInputTokens: 100 }), model.cost)).toBeUndefined()
+    }
+    const free = models.get(Model.ID.make("unlisted-free"))
+    if (!free) throw new Error("Missing explicit-free fixture")
+    expect(free.cost).toHaveLength(1)
+    expect(SessionUsage.ledgerCost(Usage.make({ nonCachedInputTokens: 100 }), free.cost)).toBe(Money.USD.zero)
     expect(models.get(Model.ID.make("claude-haiku-5.5"))?.cost).toEqual(cost("claude-haiku-5.5"))
     expect(models.get(Model.ID.make("gpt-6.1-sol"))?.cost).toEqual(cost("gpt-6.1-sol"))
     expect(models.get(Model.ID.make("claude-opus-5.5"))?.cost[0]?.cache.write).toBe(Money.USDPerMillionTokens.zero)

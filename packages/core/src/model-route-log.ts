@@ -4,7 +4,9 @@ import { createHash } from "node:crypto"
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { Effect, Layer, Queue } from "effect"
-import { AIError, type HttpContext } from "@opencode/ai/effect"
+import { AIError, type HttpContext, type Usage } from "@opencode/ai/effect"
+import type { Model } from "@opencode/schema/model"
+import { SessionUsage } from "./session/usage.js"
 import { RequestExecutor, type StreamOptions } from "@opencode/ai/internal"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ModelRouteLimits } from "./model-route-limits.js"
@@ -88,6 +90,8 @@ export interface RequestObservation {
   readonly assistantMessageID?: string
   readonly startedAt: number
   readonly inputTokens?: number
+  /** Catalog snapshot for this request, not a later lookup that may have changed. */
+  readonly costs?: Model.Info["cost"]
   /** True for both legs of a hedged attempt. */
   readonly hedged?: boolean
   /** Keeps the provider's error body for this request, overriding the `captureErrorBodies` setting. */
@@ -132,6 +136,8 @@ export const observer = (
           readonly cache: { readonly read: number; readonly write: number }
         }
         readonly tokensEstimated?: boolean
+        /** Raw finish usage preserves missing evidence and provider-reported zero. */
+        readonly usage?: readonly (Usage | undefined)[]
       },
     ) => {
       const at = Date.now()
@@ -139,6 +145,12 @@ export const observer = (
         ? failureFields(reasonOf(result.failure), { captureBody: request.captureBody })
         : {}
       const tokens = result.tokens
+      const costs = result.usage?.map((usage) => SessionUsage.ledgerCost(usage, request.costs ?? []))
+      // A known subtotal is not the price of the whole request when any finish lacks evidence.
+      const cost =
+        costs?.length && costs.every((value) => value !== undefined)
+          ? costs.reduce((total, value) => total + value, 0)
+          : undefined
       record({
         kind: "attempt",
         row: {
@@ -170,6 +182,7 @@ export const observer = (
           tokens_reasoning: tokens?.reasoning,
           tokens_cache_read: tokens?.cache.read,
           tokens_cache_write: tokens?.cache.write,
+          cost_usd: cost,
         },
       })
     },
@@ -1016,7 +1029,9 @@ export interface TargetTotal {
   readonly tokensReasoning: number
   readonly tokensCacheRead: number
   readonly tokensCacheWrite: number
+  /** Known subtotal only; inspect unknownCostRequests before calling this a total. */
   readonly costUsd: number
+  readonly unknownCostRequests: number
   readonly cacheSavingsUsd: number
   readonly sessions: number
   readonly first: number | null
@@ -1047,6 +1062,7 @@ export const targetTotals = (db: Database.Interface["db"], since: number, until?
       tokensCacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       tokensCacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavingsUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
       sessions: sql<number>`count(distinct ${RouteAttemptTable.session_id})`,
       first: sql<number | null>`min(${RouteAttemptTable.time_started})`,
@@ -1403,6 +1419,7 @@ const usageColumns = {
   cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
   cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
   costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+  unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
   cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
 }
 
@@ -1443,6 +1460,7 @@ export const authoritativeSessionUsage = (db: Database.Interface["db"], sessionI
       cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
     })
     .from(RouteAttemptTable)

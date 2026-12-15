@@ -107,7 +107,8 @@ test("defensively syncs advertised Copilot models", async () => {
     expect(model?.compatibility).toEqual({ supportsEffortUpdates: true })
     expect(model?.package).toBe("@opencode/ai/providers/openai-compatible-responses")
     expect(model?.settings).toEqual({ baseURL: server.url.origin })
-    expect(model?.cost[0]).toMatchObject({ input: 0, output: 0, cache: { read: 0, write: 0 } })
+    // No advertised or published price: absence must not manufacture a free model.
+    expect(model?.cost).toEqual([])
     expect(model?.variants.map((variant) => variant.id)).toEqual([
       Model.VariantID.make("low"),
       Model.VariantID.make("high"),
@@ -145,7 +146,7 @@ test("prices cache reads from either token price spelling", async () => {
       Response.json({
         data: [
           item("renamed", { cache_read_price: 25, cache_write_price: 0 }),
-          item("legacy", { cache_price: 25 }),
+          item("legacy", { cache_price: 25, cache_write_price: 0 }),
           item("unpriced", {}),
         ],
       }),
@@ -163,7 +164,7 @@ test("prices cache reads from either token price spelling", async () => {
       output: 15,
       cache: { read: 0.25 },
     })
-    expect(models.get(Model.ID.make("unpriced"))?.cost[0]).toMatchObject({ cache: { read: 0 } })
+    expect(models.get(Model.ID.make("unpriced"))?.cost).toEqual([])
   } finally {
     await server.stop(true)
   }

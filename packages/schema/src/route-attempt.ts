@@ -55,7 +55,11 @@ export const TargetTotal = Schema.Struct({
   tokensReasoning: Schema.Number,
   tokensCacheRead: Schema.Number,
   tokensCacheWrite: Schema.Number,
-  costUsd: Schema.Number,
+  /** Complete total, null when any request has unknown cost. */
+  costUsd: Schema.NullOr(Schema.Number),
+  /** Known subtotal only, even when the complete total is unknown. */
+  knownCostUsd: Schema.Number,
+  unknownCostRequests: Schema.Number,
   cacheSavingsUsd: Schema.Number,
   sessions: Schema.Number,
   first: Schema.NullOr(Schema.Number),

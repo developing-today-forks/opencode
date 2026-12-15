@@ -267,6 +267,37 @@ it.live("serves the route-attempt read API over HTTP: empty ledger, aggregate sh
   }),
 )
 
+it.live("preserves unknown cost totals and counts through route stats HTTP encoding", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-route-cost-wire-")))
+    const server = yield* serveRoutes({
+      app: { version: "test-version" }, database: { path: path.join(tmp.path, "opencode.db") },
+      models: { fetch: false }, fs: { filewatcher: false },
+    }, [Global.node.replace(tempGlobalLayer)])
+    const db = Context.get(server.context, Database.Service).db
+    for (const fixture of [
+      { id: "unknown-only", costs: [null] }, { id: "mixed", costs: [0.25, null] },
+      { id: "explicit-zero", costs: [0] }, { id: "known", costs: [0.25] },
+    ]) {
+      yield* db.insert(RouteAttemptTable).values(fixture.costs.map(cost => ({
+        time_started: 1000, time_ended: 2000, route_id: "cost-review",
+        provider_id: "test", model_id: fixture.id, outcome: "success", output_started: true, cost_usd: cost,
+      }))).run()
+    }
+    const response = yield* Effect.promise(() => server.fetch("http://opencode.local/api/route/attempts/stats?since=0"))
+    expect(response.status).toBe(200)
+    const body: unknown = yield* Effect.promise(() => response.json())
+    // Oracle: raw JSON must distinguish unknown total from an explicit free request,
+    // retaining counts and known subtotals after the real HttpApi schema encoding.
+    expect(body).toMatchObject({ data: { targets: expect.arrayContaining([
+      expect.objectContaining({ modelID: "unknown-only", costUsd: null, knownCostUsd: 0, unknownCostRequests: 1 }),
+      expect.objectContaining({ modelID: "mixed", costUsd: null, knownCostUsd: 0.25, unknownCostRequests: 1 }),
+      expect.objectContaining({ modelID: "explicit-zero", costUsd: 0, knownCostUsd: 0, unknownCostRequests: 0 }),
+      expect.objectContaining({ modelID: "known", costUsd: 0.25, knownCostUsd: 0.25, unknownCostRequests: 0 }),
+    ]) } })
+  }),
+)
+
 it.live("serves populated route attempts, stats and decisions over HTTP in parity with the core queries (#2497)", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-route-attempts-parity-")))
@@ -495,7 +526,11 @@ it.live("serves populated route attempts, stats and decisions over HTTP in parit
         coverage: unknown
       }
     }
-    expect([...statsBody.data.targets].sort(byTarget)).toEqual([...expectedTargets].sort(byTarget))
+    expect([...statsBody.data.targets].sort(byTarget)).toEqual(expectedTargets.map(target => ({
+      ...target,
+      costUsd: target.unknownCostRequests === 0 ? target.costUsd : null,
+      knownCostUsd: target.costUsd,
+    })).sort(byTarget))
     expect(statsBody.data.targets.find((target) => target.providerID === "anthropic")).toMatchObject({
       avgFirstTokenMs: 800,
       avgTokensPerSecond: 20,
