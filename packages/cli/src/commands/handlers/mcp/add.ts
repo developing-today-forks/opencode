@@ -1,6 +1,6 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { stat } from "node:fs/promises"
+import { mkdir, open, stat, unlink, type FileHandle } from "node:fs/promises"
 import { Effect, Option } from "effect"
 import { applyEdits, modify } from "jsonc-parser"
 import { Global } from "@opencode/util/global"
@@ -59,11 +59,53 @@ export async function resolveConfigPath(directory: string) {
 
 export const writeMcpConfig = Effect.fnUntraced(function* (configPath: string, name: string, server: unknown) {
   const fs = yield* FSUtil.Service
-  const text = yield* fs.readFileString(configPath).pipe(
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+  // The read-modify-write runs under an exclusive lock file beside the config, so concurrent
+  // `mcp add` invocations (separate processes included) serialize instead of each publishing a
+  // document computed from the same stale read and silently losing the other's server.
+  yield* Effect.acquireUseRelease(
+    Effect.promise(() => acquireConfigLock(`${configPath}.lock`)),
+    () =>
+      Effect.gen(function* () {
+        const text = yield* fs.readFileString(configPath).pipe(
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+        )
+        const edits = modify(text, ["mcp", "servers", name], server, {
+          formattingOptions: { tabSize: 2, insertSpaces: true },
+        })
+        yield* fs.writeAtomic(configPath, applyEdits(text, edits), { modePolicy: "owner-capped" })
+      }),
+    (handle) => Effect.promise(() => releaseConfigLock(`${configPath}.lock`, handle)),
   )
-  const edits = modify(text, ["mcp", "servers", name], server, {
-    formattingOptions: { tabSize: 2, insertSpaces: true },
-  })
-  yield* fs.writeAtomic(configPath, applyEdits(text, edits), { modePolicy: "owner-capped" })
 })
+
+// A lock older than this belongs to a holder that died without releasing (the wait below is
+// shorter, so a live holder's lock is never mistaken for stale while a waiter is watching).
+const lockStaleMs = 30_000
+const lockWaitMs = 10_000
+
+async function acquireConfigLock(lockPath: string): Promise<FileHandle> {
+  const deadline = Date.now() + lockWaitMs
+  for (;;) {
+    const handle = await open(lockPath, "wx", 0o600).catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code === "EEXIST") return undefined
+      if (error.code !== "ENOENT") throw error
+      // The config directory itself does not exist yet (a first-ever add): create it and retry.
+      await mkdir(path.dirname(lockPath), { recursive: true })
+      return undefined
+    })
+    if (handle) return handle
+    const info = await stat(lockPath).catch(() => undefined)
+    if (info && Date.now() - info.mtimeMs > lockStaleMs) {
+      // A crashed holder left this behind; take it over instead of waiting on it forever.
+      await unlink(lockPath).catch(() => undefined)
+      continue
+    }
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for the MCP config lock at ${lockPath}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+async function releaseConfigLock(lockPath: string, handle: FileHandle) {
+  await handle.close().catch(() => undefined)
+  await unlink(lockPath).catch(() => undefined)
+}
