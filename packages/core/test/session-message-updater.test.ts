@@ -280,7 +280,7 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
     const { adapter, replaced } = makeAdapter()
     const entries: Array<{ level: string; message: string }> = []
     const logger = Logger.make((entry) => {
-      entries.push({ level: entry.logLevel.label, message: String(entry.message) })
+      entries.push({ level: String(entry.logLevel), message: String(entry.message) })
     })
     await Effect.runPromise(
       SessionMessageUpdater.update(
@@ -296,7 +296,7 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
     )
     expect(replaced).toHaveLength(0)
     expect(entries).toContainEqual({
-      level: "WARN",
+      level: "Warn",
       message: "session message content update skipped: content could not be decoded",
     })
   })
@@ -305,7 +305,7 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
     const { adapter, replaced } = makeAdapter()
     const entries: Array<{ level: string; message: string }> = []
     const logger = Logger.make((entry) => {
-      entries.push({ level: entry.logLevel.label, message: String(entry.message) })
+      entries.push({ level: String(entry.logLevel), message: String(entry.message) })
     })
     await Effect.runPromise(
       SessionMessageUpdater.update(
@@ -324,6 +324,6 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
       ).pipe(Effect.provide(Logger.layer([logger]))),
     )
     expect(replaced).toHaveLength(0)
-    expect(entries.some((entry) => entry.level === "WARN")).toBe(true)
+    expect(entries.some((entry) => entry.level === "Warn")).toBe(true)
   })
 })
