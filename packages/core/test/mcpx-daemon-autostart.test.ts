@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
+import { ChildSandbox } from "@opencode/core/child-sandbox"
 import { McpxTool } from "@opencode/core/tool/plugin/mcpx"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
+import { testChildSandboxWrapper } from "./lib/effect"
 
 // Regression coverage for #14: activating the mcpx plugin used to spawn a
 // detached `mcpx daemon` from every process — including tests, whose
@@ -283,7 +286,7 @@ describe("mcpx daemon autostart policy", () => {
       await fakeMcpx()
       delete process.env.OPENCODE_TEST_HOME
       delete process.env.OPENCODE_MCPX_DAEMON
-      await McpxTool.ensureDaemon()
+      await McpxTool.ensureDaemon(testChildSandboxWrapper())
       const text = await fs.readFile(record, "utf-8")
       expect(text).toContain("args:daemon --daemon-idle-exit 1h")
       expect(text).toContain(`owner:opencode:${process.pid}`)
@@ -307,7 +310,7 @@ describe("mcpx daemon autostart policy", () => {
       await fakeMcpxWithAutostart("false")
       delete process.env.OPENCODE_TEST_HOME
       delete process.env.OPENCODE_MCPX_DAEMON
-      await McpxTool.ensureDaemon()
+      await McpxTool.ensureDaemon(testChildSandboxWrapper())
       expect(await exists(record)).toBe(false)
     },
   )
@@ -318,7 +321,7 @@ describe("mcpx daemon autostart policy", () => {
       await fakeMcpxWithAutostart("true")
       delete process.env.OPENCODE_TEST_HOME
       delete process.env.OPENCODE_MCPX_DAEMON
-      await McpxTool.ensureDaemon()
+      await McpxTool.ensureDaemon(testChildSandboxWrapper())
       const text = await fs.readFile(record, "utf-8")
       expect(text).toContain("args:daemon --daemon-idle-exit 1h")
     },
@@ -336,7 +339,7 @@ describe("mcpx daemon autostart policy", () => {
       await fakeMcpxWithFailingSettings()
       delete process.env.OPENCODE_TEST_HOME
       delete process.env.OPENCODE_MCPX_DAEMON
-      await McpxTool.ensureDaemon()
+      await McpxTool.ensureDaemon(testChildSandboxWrapper())
       const text = await fs.readFile(record, "utf-8")
       expect(text).toContain("args:daemon --daemon-idle-exit 1h")
     },
@@ -346,7 +349,7 @@ describe("mcpx daemon autostart policy", () => {
     "mcpxDaemonAutostart is true when the settings call exits non-zero",
     async () => {
       await fakeMcpxWithFailingSettings()
-      expect(await McpxTool.mcpxDaemonAutostart()).toBe(true)
+      expect(await McpxTool.mcpxDaemonAutostart(undefined, testChildSandboxWrapper())).toBe(true)
     },
   )
 
@@ -357,13 +360,13 @@ describe("mcpx daemon autostart policy", () => {
     "mcpxDaemonAutostart is true when a failing settings call prints false",
     async () => {
       await fakeMcpxWithFailingSettings("false")
-      expect(await McpxTool.mcpxDaemonAutostart()).toBe(true)
+      expect(await McpxTool.mcpxDaemonAutostart(undefined, testChildSandboxWrapper())).toBe(true)
     },
   )
 
   test("mcpxDaemonAutostart is true when the mcpx binary is missing", async () => {
     process.env.OPENCODE_MCPX_BIN = path.join(dir, "no-such-mcpx")
-    expect(await McpxTool.mcpxDaemonAutostart()).toBe(true)
+    expect(await McpxTool.mcpxDaemonAutostart(undefined, testChildSandboxWrapper())).toBe(true)
   })
 
   // At the ensureDaemon level a missing binary's spawn attempt is not
@@ -375,7 +378,7 @@ describe("mcpx daemon autostart policy", () => {
     process.env.OPENCODE_MCPX_BIN = path.join(dir, "no-such-mcpx")
     delete process.env.OPENCODE_TEST_HOME
     delete process.env.OPENCODE_MCPX_DAEMON
-    await McpxTool.ensureDaemon()
+    await McpxTool.ensureDaemon(testChildSandboxWrapper())
     expect(await exists(record)).toBe(false)
   })
 
@@ -388,8 +391,53 @@ describe("mcpx daemon autostart policy", () => {
     async () => {
       await fakeMcpxWithHangingSettings()
       const started = Date.now()
-      expect(await McpxTool.mcpxDaemonAutostart(250)).toBe(true)
+      expect(await McpxTool.mcpxDaemonAutostart(250, testChildSandboxWrapper())).toBe(true)
       expect(Date.now() - started).toBeLessThan(4000)
+    },
+  )
+
+  // Oracle: default production ChildSandbox.Wrapper wraps in /usr/bin/sandbox-exec on macOS,
+  // and all three mcpx spawn sites (settings probe, daemon spawn, runCli) route through it.
+  test.skipIf(process.platform === "win32")(
+    "routes mcpx spawns through ChildSandbox.Wrapper while production default still wraps",
+    async () => {
+      const defaultWrapped = ChildSandbox.Wrapper.defaultValue()(
+        "/usr/bin/true",
+        [],
+        ChildSandbox.policyFor(),
+      )
+      if (process.platform === "darwin") {
+        expect(defaultWrapped.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+        expect(defaultWrapped.args[0]).toBe("-p")
+        expect(defaultWrapped.args[2]).toBe("--")
+        expect(defaultWrapped.args[3]).toBe("/usr/bin/true")
+      } else {
+        expect(defaultWrapped.command).toBe("/usr/bin/true")
+      }
+
+      const bin = await fakeMcpxWithAutostart("true")
+      delete process.env.OPENCODE_TEST_HOME
+      delete process.env.OPENCODE_MCPX_DAEMON
+
+      const captured: Array<{ readonly command: string; readonly args: string[] }> = []
+      const recordingAdapter = ChildSandbox.outerSandboxTestAdapter((spec) =>
+        captured.push({ command: spec.command, args: spec.args }),
+      )
+
+      await McpxTool.ensureDaemon(recordingAdapter)
+      await McpxTool.runCli(["ls"], undefined, recordingAdapter)
+
+      // 1) settings get daemon.autostart, 2) daemon --daemon-idle-exit 1h, 3) runCli ls
+      expect(captured).toHaveLength(3)
+      for (const spec of captured) {
+        if (process.platform === "darwin") {
+          expect(spec.command).toBe(ProtectedPaths.MACOS_SANDBOX_EXEC)
+          expect(spec.args[0]).toBe("-p")
+          expect(spec.args[3]).toBe(bin)
+        } else {
+          expect(spec.command).toBe(bin)
+        }
+      }
     },
   )
 })

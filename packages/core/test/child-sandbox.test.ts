@@ -259,7 +259,9 @@ describe.skipIf(process.platform === "win32")("Child subprocess env stripping, F
     // Open a writable descriptor and duplicate it to FD 9 (the highest single-digit POSIX /bin/sh
     // redirection descriptor) so an unguarded spawn leaks FD 9 directly into `printf X >&9`.
     const rawFd = openSync(mirror.protectedFiles.auth, "r+")
-    const highFd = 9
+    // dup2 onto the same descriptor is a no-op that keeps Bun's O_CLOEXEC, so pick a different single-digit target
+    // when the lowest free descriptor happens to be 9 (depends on what earlier test files left open).
+    const highFd = rawFd === 9 ? 8 : 9
     const { dlopen, FFIType } = await import("bun:ffi")
     const lib = dlopen(process.platform === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
       dup2: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
