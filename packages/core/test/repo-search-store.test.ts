@@ -733,6 +733,21 @@ describe("index file ownership", () => {
 })
 
 describe("repository index over an injected source", () => {
+  it.live("filesystem setup failures are a labeled unavailable index, not a defect", () =>
+    Effect.gen(function* () {
+      const dir = yield* temp
+      const blocker = path.join(dir, "not-a-directory")
+      yield* Effect.promise(() => fs.writeFile(blocker, "synthetic blocker\n"))
+      const result = yield* RepoSearchStore.open(path.join(blocker, "index.sqlite")).pipe(
+        Effect.as("opened"),
+        Effect.catch((error) => Effect.succeed(error.reason)),
+        Effect.catchDefect(() => Effect.succeed("defect")),
+      )
+      expect(result).toBe("unavailable")
+      expect(yield* Effect.promise(() => fs.readFile(blocker, "utf8"))).toBe("synthetic blocker\n")
+    }),
+  )
+
   it.live("an invalid vector does not permanently fail its valid peers", () =>
     Effect.gen(function* () {
       const dir = yield* temp
