@@ -227,18 +227,22 @@ export const Plugin = {
         const text = yield* vars.sessionStart(event.sessionID)
         if (!text?.trim()) return
 
+        const noticeID =
+          inherit && event.model.providerID === Provider.ID.githubCopilot
+            ? ForkNoticePlugin.messageID(event.sessionID)
+            : undefined
+        const notice = noticeID
+          ? event.messages.findIndex((message) => message.role === "user" && message.id === noticeID)
+          : -1
         if (
-          inherit &&
-          event.model.providerID === Provider.ID.githubCopilot &&
+          notice >= 0 &&
           (yield* vars.config(ctx.location.directory))?.session_start === undefined &&
           (yield* models.get(event.model.providerID, event.model.id))?.package === CopilotModels.packages.responses
         ) {
-          const noticeID = ForkNoticePlugin.messageID(event.sessionID)
-          const notice = event.messages.findIndex((message) => message.role === "user" && message.id === noticeID)
           const current = yield* ctx.session
             .get({ sessionID: event.sessionID })
             .pipe(Effect.orElseSucceed(() => undefined))
-          if (notice < 0 || !current?.fork) {
+          if (!current?.fork) {
             event.system.push(SystemPart.make(text))
             return
           }
