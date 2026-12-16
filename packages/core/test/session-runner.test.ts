@@ -1684,6 +1684,23 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("caps attempts while preserving a content-filter finish on the last request", function* (s) {
+    ModelRoute.resetHealth()
+    yield* alternateOnFailure(s)
+    yield* s.admit("Say something")
+    yield* s.llm.push(
+      ...Array.from({ length: 15 }, () => TestLLM.failAfter(requestBodyTimeout())),
+      TestLLM.complete({ reason: "content-filter", detail: "Output flagged." }),
+    )
+    yield* s.llm.always(TestLLM.text("unexpected request beyond the attempt limit", "sentinel"))
+    const failure = yield* s.resume.pipe(Effect.flip)
+
+    expect(s.requests).toHaveLength(16)
+    const error = { type: "provider.content-filter", message: "Provider blocked the response: Output flagged." }
+    expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "content-filter", error })
+    expect(failure).toMatchObject({ error })
+  })
+
   scenario("caps elapsed time across route members that time out reading the request body", function* (s) {
     ModelRoute.resetHealth()
     yield* alternateOnFailure(s)
@@ -1763,6 +1780,53 @@ describe("SessionRunnerLLM", () => {
       expect(result).toMatchObject({
         _tag: "Failure",
         failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("15 minutes") } },
+      })
+    })
+  }
+
+  for (const kind of ["overflow", "automatic compaction after failover"] as const) {
+    scenario(`caps elapsed time during ${kind}`, function* (s) {
+      ModelRoute.resetHealth()
+      yield* setupOverflowRecovery(s)
+      const backup = SessionRunnerModel.resolved(compactModel, {
+        ...poolMemberOptions,
+        limit: { context: 4_000, output: 50 },
+      })
+      s.routing = { ...poolRouting("recovery", kind === "overflow" ? undefined : backup), autonomy: "fixed" }
+      const rejected =
+        kind === "overflow"
+          ? providerRejected({ message: "prompt too long", classification: "context-overflow" })
+          : requestBodyTimeout()
+      const stopped = yield* Deferred.make<number>()
+      yield* s.llm.push(
+        Stream.fromEffect(Effect.sleep("8 minutes")).pipe(Stream.flatMap(() => TestLLM.failAfter(rejected))),
+        Stream.fromEffect(Effect.sleep("8 minutes")).pipe(
+          Stream.flatMap(() => Stream.fromIterable(TestLLM.text("## Objective\n- Late summary", "summary"))),
+          Stream.ensuring(Clock.currentTimeMillis.pipe(Effect.flatMap((time) => Deferred.succeed(stopped, time)))),
+        ),
+        TestLLM.text("unexpected request after the deadline", "sentinel"),
+      )
+      yield* s.admit("Continue")
+      const started = yield* Clock.currentTimeMillis
+      const run = yield* Effect.result(s.resume).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* s.llm.wait(2)
+      yield* TestClock.adjust("8 minutes")
+      yield* s.llm.wait(3)
+      yield* TestClock.adjust("7 minutes")
+      yield* TestClock.adjust("1 minute")
+      const result = yield* Fiber.join(run)
+
+      // The summary would finish at minute 16. The routed deadline cancels it at minute 15
+      // and the compaction's interruption finalizer must still settle its message.
+      expect(s.requests).toHaveLength(2)
+      expect((yield* Deferred.await(stopped)) - started).toBe(15 * 60_000)
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("15 minutes") } },
+      })
+      expect((yield* s.context).find((message) => message.type === "compaction")).toMatchObject({
+        status: "failed",
+        error: { type: "compaction.interrupted" },
       })
     })
   }

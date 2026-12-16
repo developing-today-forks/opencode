@@ -724,11 +724,25 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        let retryBudgetError: SessionError.Error | undefined
+        // Retry work may wait on resolution, plugins, or summary streams. Tools and durable
+        // step settlement stay outside the deadline so they can finish recording the outcome.
+        const withinBudget = <T>(effect: Effect.Effect<T>) => {
+          if (!input.routeBudget) return restore(effect)
+          return restore(input.routeBudget.within(effect)).pipe(
+            Effect.catchTag("Session.StepFailedError", (failure) =>
+              Effect.sync(() => {
+                retryBudgetError = failure.error
+                return undefined
+              }),
+            ),
+          )
+        }
         if (
           !publisher.record().outputStarted &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "context-overflow" &&
-          (yield* restore(input.recoverOverflow))
+          (yield* withinBudget(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
@@ -951,7 +965,7 @@ export const make = Effect.gen(function* () {
           : undefined
         const stoppedByBudget =
           llmFailure?.reason._tag === "Transport" && llmFailure.reason.code === "RetryBudgetExceeded"
-        let retryBudgetError =
+        retryBudgetError ??=
           input.routeBudget &&
           !streamInterrupted &&
           !tools.interrupted &&
@@ -964,19 +978,6 @@ export const make = Effect.gen(function* () {
             stoppedByBudget)
             ? yield* input.routeBudget.exhausted()
             : undefined
-        // Route resolution and retry hooks can wait on plugins. Only that retry work is
-        // interruptible by this deadline; tools and durable step settlement are outside it.
-        const withinBudget = <T>(effect: Effect.Effect<T>) => {
-          if (!input.routeBudget) return restore(effect)
-          return restore(input.routeBudget.within(effect)).pipe(
-            Effect.catchTag("Session.StepFailedError", (failure) =>
-              Effect.sync(() => {
-                retryBudgetError = failure.error
-                return undefined
-              }),
-            ),
-          )
-        }
         const resolveNext = (effect: ReturnType<NonNullable<SessionRunnerModel.Resolved["routing"]>["fallback"]>) =>
           withinBudget(effect.pipe(Effect.orElseSucceed(() => undefined)))
         // The failover decision: where this attempt moves to, if anywhere. It is computed
@@ -1272,9 +1273,9 @@ export const make = Effect.gen(function* () {
         if (failover && emptyError) return Outcome.Failover({ model: failover.model, error: emptyError })
         if (failover && policyFinishError) return Outcome.Failover({ model: failover.model, error: policyFinishError })
         // The stream publisher already recorded an explicit content-filter finish.
-        const terminalBudgetError = policyFinish ? undefined : retryBudgetError
+        const terminalBudgetError = contentFiltered || policyFinish ? undefined : retryBudgetError
         const llmError = terminalBudgetError ?? providerError
-        if (!terminalBudgetError && llmFailure && llmError && retry?.retry && !recorded.outputStarted) {
+        if (!retryBudgetError && llmFailure && llmError && retry?.retry && !recorded.outputStarted) {
           const decision = SessionRunnerRetry.withRecheckFloor(retry, input.model.routing?.recheckAt)
           // Wall ending (#12228): a wall-class failure (RateLimit /
           // QuotaExceeded) on a routed step whose granted wait is the wall's
@@ -1404,7 +1405,14 @@ export const make = Effect.gen(function* () {
         // the chain could not serve continues by re-selection, on a fresh assistant message.
         if (continueOn && llmError && record.outputStarted && tools.declines.length === 0 && !tools.interrupted)
           return Outcome.ContinueOn({ model: continueOn.model, error: llmError })
-        if (llmError && retry?.retry && record.outputStarted && tools.declines.length === 0 && !tools.interrupted)
+        if (
+          !retryBudgetError &&
+          llmError &&
+          retry?.retry &&
+          record.outputStarted &&
+          tools.declines.length === 0 &&
+          !tools.interrupted
+        )
           return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
 
         // Quota wall (#2384 slice 3): every serving path above — same-target

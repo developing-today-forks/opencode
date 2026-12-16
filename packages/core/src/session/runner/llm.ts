@@ -450,7 +450,10 @@ const layer = Layer.effect(
           ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
-        const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+        const compacted = yield* withinBudget(
+          compaction.compact({ reason: "auto", context: loaded, estimate }),
+          loaded.model,
+        )
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
           assistantMessageID = SessionMessage.ID.create()
