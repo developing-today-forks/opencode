@@ -12,7 +12,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { GoogleAIPlanPlugin, googleAIPlanErrorMaxResponseBytes } from "@opencode/core/plugin/provider/google-ai-plan"
 import { expect } from "bun:test"
-import { Effect, Schedule } from "effect"
+import { Cause, Effect, Exit, Logger, Schedule } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -484,6 +484,73 @@ it.effect("falls back on a body read error and survives a rejecting body cancel 
     )
     expect(rewritten.status).toBe(402)
     expect(rewritten.body).toContain("isn't available in your region")
+  }),
+)
+
+it.effect("propagates an abort during the error-body read as interruption (#3293)", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const abort = new Error("The operation was aborted")
+    abort.name = "AbortError"
+    const exit = yield* hooks
+      .trigger("session", "http.response", {
+        ...context,
+        request: new Request("https://example.com"),
+        response: new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(abort)
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+      })
+      .pipe(Effect.exit)
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (Exit.isFailure(exit)) expect(Cause.isInterrupted(exit.cause)).toBe(true)
+  }),
+)
+
+it.effect("logs a transport error that carries the oversized message (#3293)", () =>
+  Effect.gen(function* () {
+    yield* fixture
+    const hooks = yield* PluginHooks.Service
+    const messages: Array<string> = []
+    const capture = Logger.make((options) => {
+      messages.push(String(options.message))
+    })
+    const respond = (response: Response) =>
+      hooks
+        .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
+        .pipe(
+          Effect.provide(Logger.replace(Logger.defaultLogger, capture)),
+          Effect.flatMap((event) =>
+            Effect.promise(async () => ({
+              status: event.response.status,
+              body: await event.response.text(),
+            })),
+          ),
+        )
+
+    // A mid-read transport failure whose message matches the oversized
+    // wording is not the oversized outcome: it is logged as a read
+    // failure, and the status-only fallback still applies.
+    const impostor = yield* respond(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(
+              new Error(`Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`),
+            )
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    )
+    expect(impostor.status).toBe(429)
+    expect(impostor.body).toContain("Google request failed (429).")
+    expect(messages).toContain("Google AI Plan error response body could not be read")
   }),
 )
 
