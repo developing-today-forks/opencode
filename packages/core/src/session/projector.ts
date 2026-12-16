@@ -685,19 +685,45 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .pipe(Effect.orDie)
     if (!full) return
     const decoded = yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
-    const inlineData =
+    const hasInlineContent =
       !decoded &&
       typeof full.data === "object" &&
       full.data !== null &&
       !Array.isArray(full.data) &&
       "content" in full.data
-        ? { ...full.data, content: [] }
-        : undefined
-    const repaired = inlineData
+    // A mixed content array repairs per part (#3190): parts that decode on their own are
+    // kept, only the undecodable ones are dropped, and the drop is logged with the message
+    // ID and the dropped indices instead of silently clearing the whole array.
+    let salvaged: Array<unknown> | undefined
+    const rawContent = hasInlineContent ? (full.data as { content?: unknown }).content : undefined
+    if (Array.isArray(rawContent)) {
+      salvaged = []
+      const dropped: Array<number> = []
+      for (const [index, part] of rawContent.entries()) {
+        const decodedPart = yield* Schema.decodeUnknownEffect(SessionMessage.AssistantContent)(part).pipe(
+          Effect.result,
+        )
+        if (decodedPart._tag === "Success") salvaged.push(part)
+        else dropped.push(index)
+      }
+      if (dropped.length > 0)
+        yield* Effect.logWarning("session projector dropped undecodable inline assistant parts", {
+          messageID,
+          dropped,
+        })
+    }
+    let inlineData = hasInlineContent ? { ...full.data, content: salvaged ?? [] } : undefined
+    let repaired = inlineData
       ? yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
           Effect.catch(() => Effect.succeed(undefined)),
         )
       : undefined
+    if (inlineData && !repaired && salvaged !== undefined) {
+      inlineData = { ...full.data, content: [] }
+      repaired = yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      )
+    }
     if (!decoded && !repaired) return
     if (inlineData && repaired) {
       yield* db
