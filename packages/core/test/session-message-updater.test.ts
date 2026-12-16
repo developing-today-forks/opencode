@@ -6,7 +6,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
-import { SessionMessageUpdater, handleContentUpdateDecodeCause } from "@opencode/core/session/message-updater"
+import { SessionMessageUpdater, catchContentUpdateDecode } from "@opencode/core/session/message-updater"
 
 const build = Agent.defaultID
 const model = { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }
@@ -336,7 +336,9 @@ describe("SessionMessageUpdater content-update interruption (#3289)", () => {
   test("an interruption cause reaches the caller unchanged", () => {
     // Oracle: the exact interruption cause must remain the failed exit, not become a skipped update.
     const cause = Cause.interrupt()
-    expect(Effect.runSyncExit(handleContentUpdateDecodeCause(assistantID, cause))).toEqual(Exit.failCause(cause))
+    expect(
+      Effect.runSyncExit(catchContentUpdateDecode(assistantID, Effect.failCause(cause))),
+    ).toEqual(Exit.failCause(cause))
   })
 
   test("mixed interruption and defect causes log every defect before propagating interruption", () => {
@@ -350,7 +352,7 @@ describe("SessionMessageUpdater content-update interruption (#3289)", () => {
           const entries: string[] = []
           const logger = Logger.make((entry) => entries.push(Bun.inspect(entry, { depth: 8 })))
           const exit = Effect.runSyncExit(
-            handleContentUpdateDecodeCause(assistantID, cause).pipe(Effect.provide(Logger.layer([logger]))),
+            catchContentUpdateDecode(assistantID, Effect.failCause(cause)).pipe(Effect.provide(Logger.layer([logger]))),
           )
 
           expect(exit).toEqual(Exit.failCause(Cause.interrupt()))
