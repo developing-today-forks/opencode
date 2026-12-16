@@ -31,7 +31,7 @@ import type {
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
-import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import { Cause, Config, Context, Effect, Layer, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
@@ -65,6 +65,31 @@ const ESTIMATE_ERROR = 0.15
 const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
+
+const HTTP_408_HEADERS = [
+  "content-length",
+  "retry-after",
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+] as const
+
+const logRequestBodyTimeout = (response: HttpClientResponse.HttpClientResponse) => {
+  if (response.status !== 408) return Effect.void
+  const body = response.request.body
+  const requestBodyBytes = body._tag === "Uint8Array" ? body.body.byteLength : body._tag === "Empty" ? 0 : undefined
+  // Even an allowlisted header can carry arbitrary server data. Keep only bounded numeric values.
+  const responseHeaders = Object.fromEntries(
+    HTTP_408_HEADERS.flatMap((name) => {
+      const value = response.headers[name]
+      return value !== undefined && /^[0-9]{1,15}$/.test(value) ? [[name, value]] : []
+    }),
+  )
+  return Effect.logInfo("Model HTTP request returned 408", {
+    ...(requestBodyBytes === undefined ? {} : { requestBodyBytes }),
+    responseHeaders,
+  })
+}
 
 /** Tool errors, plus the user declining a permission or dismissing a question. */
 export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.CancelledError
@@ -271,6 +296,8 @@ export const layer = Layer.effect(
     const transport = yield* SessionModelTransport.Service
     const store = yield* SessionStore.Service
     const app = yield* App.Service
+    const http408Diagnostics =
+      (yield* Config.String("OPENCODE_HTTP_408_DIAGNOSTICS").pipe(Effect.orElseSucceed(() => ""))) === "1"
     const roots = SessionAffinity.rootCache()
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
@@ -405,6 +432,13 @@ export const layer = Layer.effect(
               return yield* reply(sent, response)
             })
         : undefined
+      const observedHttp: StreamOptions["http"] = http408Diagnostics
+        ? (req, handler) => {
+            // Observe the actual response before plugins can replace it or consume its body.
+            const send: typeof handler = (sent) => handler(sent).pipe(Effect.tap(logRequestBodyTimeout))
+            return http ? http(req, send) : send(req)
+          }
+        : http
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.
       const webSocket =
@@ -436,7 +470,7 @@ export const layer = Layer.effect(
       return {
         event: shaped,
         request,
-        options: { ...(http ? { http } : {}), ...(webSocket ? { webSocket } : {}) },
+        options: { ...(observedHttp ? { http: observedHttp } : {}), ...(webSocket ? { webSocket } : {}) },
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
         // Permission.assert and the question tool throw declines as defects so tools cannot

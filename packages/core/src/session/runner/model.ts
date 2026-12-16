@@ -10,6 +10,7 @@ import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ModelAlias } from "../../model-alias.js"
 import { ModelResolver } from "../../model-resolver.js"
+import { ModelRoute } from "../../model-route.js"
 import { ConfigModelRoutesPlugin } from "../../config/plugin/model-routes.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { SessionSchema } from "../schema.js"
@@ -43,6 +44,15 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
 }
 export type Error = ModelNotSelectedError | ModelUnavailableError | ModelResolver.Error
 export type Resolved = ModelResolver.Resolved
+
+export const releaseProbe = (model: Resolved | undefined) => {
+  const routing = model?.routing
+  if (!routing?.probeClaim) return
+  const claim = routing.probeClaim
+  ModelRoute.releaseBenchProbe(routing.target, undefined, claim.claimedAt, claim.token)
+  if (claim.credentialID)
+    ModelRoute.releaseBenchProbe(routing.target, claim.credentialID, claim.claimedAt, claim.token)
+}
 
 export interface Interface {
   readonly select: (
