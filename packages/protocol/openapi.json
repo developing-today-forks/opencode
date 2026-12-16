@@ -24233,6 +24233,9 @@
               "mcp_skills": {
                 "type": "boolean"
               },
+              "context_budgets": {
+                "type": "boolean"
+              },
               "compaction_jobs": {
                 "type": "boolean"
               },
