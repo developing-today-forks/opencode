@@ -28,6 +28,8 @@ export const registry = {
     'Let Code Mode scripts call the OpenCode HTTP API with fetch("opencode:///api/..."), in-process and already signed in, with calls checked as the equivalent opencode api shell command. On by default in local and dev builds and unavailable in releases.',
   mcp_skills:
     "Load skills from MCP servers that offer them (the io.modelcontextprotocol/skills extension), named <server>:<skill>.",
+  context_budgets:
+    "Enable experimental per-serving-model context budgets and host role inventory. Off by default in every build; opt in with OPENCODE_FLAGS=context_budgets or experimental.context_budgets: true. Does not grant tools, ownership or permission to exceed a price boundary.",
   compaction_jobs:
     "List a session's subagents, with their session IDs, and its running background jobs in its compaction checkpoints, so the agent can still continue or account for them after compacting.",
   sqlite_fts:
@@ -44,7 +46,7 @@ export type Key = keyof typeof registry
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
 export const ui: readonly Key[] = ["full_codemode"]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "context_budgets"])
 
 /** Drewry explicitly approved release-default-on for repo content on 2026-12-14; other experiments stay gated.
  * These flags inherit explicit per-key config, so unrelated project settings cannot undo a global opt-out. */

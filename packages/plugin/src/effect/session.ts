@@ -4,6 +4,7 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
 import type { Session } from "@opencode/schema/session"
+import type { SessionContextBudget } from "@opencode/schema/session-context-budget"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -205,6 +206,19 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/**
+ * Reads authoritative host role/ownership facts for this Session at a request boundary. Experimental.
+ * Only a trusted host adapter should supply inventory; never copy role evidence from a parent/fork,
+ * parse titles or infer ownership from inherited Session metadata. Missing facts remain UNKNOWN.
+ * The host must return the queried sessionID and its registry version, not a cached ancestor's role.
+ * This hook cannot authorize a larger-context exception or grant tools/permissions.
+ */
+export interface SessionContextBudgetInventory {
+  readonly sessionID: Session.ID
+  readonly model: Model.Ref
+  inventory: SessionContextBudget.Inventory
+}
+
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
@@ -221,6 +235,7 @@ export interface SessionHooks {
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
   readonly "experimental.idle": SessionIdle
+  readonly "experimental.context-budget.inventory": SessionContextBudgetInventory
 }
 
 export type SessionDomain = Pick<
