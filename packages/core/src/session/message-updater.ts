@@ -40,6 +40,23 @@ type DraftAssistant = WritableDraft<SessionMessage.Assistant>
 
 const decodeAssistantContent = Schema.decodeUnknownEffect(Schema.Array(SessionMessage.AssistantContent))
 
+/** @internal Shared with the regression tests for the content-update decode boundary. */
+export const handleContentUpdateDecodeCause = (messageID: string, cause: Cause.Cause<unknown>) => {
+  const interruptions = cause.reasons.filter(Cause.isInterruptReason)
+  if (interruptions.length === 0)
+    return Effect.logWarning("session message content update skipped: content could not be decoded", {
+      messageID,
+      cause,
+    }).pipe(Effect.as(undefined))
+
+  const interruption = Effect.failCause(Cause.fromReasons<never>(interruptions))
+  if (interruptions.length === cause.reasons.length) return interruption
+
+  return Effect.logWarning("session message content update interrupted with additional cause", { messageID, cause }).pipe(
+    Effect.andThen(interruption),
+  )
+}
+
 /** The largest epoch-millisecond magnitude a JavaScript Date can hold (ECMA-262 time value range). */
 const maxEpochMillis = 8_640_000_000_000_000
 
@@ -131,19 +148,11 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           // DateTime.makeUnsafe, which Effect does not convert into a schema issue, so the
           // whole cause — not only the parse error — is caught here. The skip is logged so a
           // swallowed defect or failure leaves a trace (#3203), and interruption is never
-          // swallowed: it propagates to the caller.
+          // swallowed: it propagates to the caller. If interruption is mixed with another
+          // reason, log that complete cause before propagating the interrupt.
           const parts: ReadonlyArray<SessionMessage.AssistantContent> | undefined = yield* decodeAssistantContent(
             event.data.content,
-          ).pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterrupts(cause)
-                ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
-                : Effect.logWarning("session message content update skipped: content could not be decoded", {
-                    messageID: event.data.messageID,
-                    cause,
-                  }).pipe(Effect.as(undefined)),
-            ),
-          )
+          ).pipe(Effect.catchCause((cause) => handleContentUpdateDecodeCause(event.data.messageID, cause)))
           if (!parts) return
           yield* adapter.replaceAssistantParts(event.data.messageID, parts)
         }),

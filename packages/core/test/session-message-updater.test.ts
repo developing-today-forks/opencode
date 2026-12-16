@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { DateTime, Effect, Logger } from "effect"
+import FastCheck from "fast-check"
+import { Cause, DateTime, Effect, Exit, Logger } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
-import { SessionMessageUpdater } from "@opencode/core/session/message-updater"
+import { SessionMessageUpdater, handleContentUpdateDecodeCause } from "@opencode/core/session/message-updater"
 
 const build = Agent.defaultID
 const model = { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }
@@ -328,5 +329,37 @@ describe("SessionMessageUpdater content-update skip logging (#3203)", () => {
     )
     expect(replaced).toHaveLength(0)
     expect(entries.some((entry) => entry.level === "Warn")).toBe(true)
+  })
+})
+
+describe("SessionMessageUpdater content-update interruption (#3289)", () => {
+  test("an interruption cause reaches the caller unchanged", () => {
+    // Oracle: the exact interruption cause must remain the failed exit, not become a skipped update.
+    const cause = Cause.interrupt()
+    expect(Effect.runSyncExit(handleContentUpdateDecodeCause(assistantID, cause))).toEqual(Exit.failCause(cause))
+  })
+
+  test("mixed interruption and defect causes log every defect before propagating interruption", () => {
+    // Invariant: for every nonempty defect set paired with interruption, the complete cause is logged
+    // and the interrupt still reaches the caller; no defect reason is silently filtered out.
+    FastCheck.assert(
+      FastCheck.property(
+        FastCheck.array(FastCheck.string({ minLength: 1, maxLength: 24 }), { minLength: 1, maxLength: 3 }),
+        (defects) => {
+          const cause = defects.reduce((acc, defect) => Cause.combine(acc, Cause.die(defect)), Cause.interrupt())
+          const entries: string[] = []
+          const logger = Logger.make((entry) => entries.push(Bun.inspect(entry, { depth: 8 })))
+          const exit = Effect.runSyncExit(
+            handleContentUpdateDecodeCause(assistantID, cause).pipe(Effect.provide(Logger.layer([logger]))),
+          )
+
+          expect(exit).toEqual(Exit.failCause(Cause.interrupt()))
+          expect(entries).toHaveLength(1)
+          for (const defect of defects) expect(entries[0]).toContain(defect)
+          expect(entries[0]).toContain(String(assistantID))
+        },
+      ),
+      { numRuns: 32, seed: 3289 },
+    )
   })
 })
