@@ -139,9 +139,23 @@ testEffect(Layer.empty).effect("rejects structured response_format instead of si
     const object = parseChatRequest({ ...base, response_format: { type: "json_object" } })
     expect(object.ok).toBe(false)
     if (!object.ok) expect(object.error).toContain("structured output")
-    // Plain-text and absent formatting keep working.
+    // Plain-text and absent formatting keep working; null is equivalent to absent.
     expect(parseChatRequest({ ...base, response_format: { type: "text" } }).ok).toBe(true)
-    expect(parseChatRequest(base).ok).toBe(true)
+    const absent = parseChatRequest(base)
+    const nullFormat = parseChatRequest({ ...base, response_format: null })
+    expect(absent.ok).toBe(true)
+    expect(nullFormat.ok).toBe(true)
+    if (absent.ok && nullFormat.ok) {
+      expect(nullFormat.value.modelLabel).toBe(absent.value.modelLabel)
+      expect(nullFormat.value.stream).toBe(absent.value.stream)
+      expect(nullFormat.value.input.generation).toEqual(absent.value.input.generation)
+    }
+    const nestedSchema = parseChatRequest({
+      ...base,
+      response_format: { type: "text", json_schema: { name: "greeting", schema: { type: "object" } } },
+    })
+    expect(nestedSchema.ok).toBe(false)
+    if (!nestedSchema.ok) expect(nestedSchema.error).toContain("structured output")
     expect(parseChatRequest({ ...base, response_format: "json_object" }).ok).toBe(false)
   }),
 )

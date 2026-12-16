@@ -127,10 +127,14 @@ export const parseChatRequest = (body: unknown): ParseResult => {
   // canonical request has no response-format field), so reject it loudly —
   // the same policy the Responses door applies to `text.format` — instead
   // of silently dropping the caller's constraint on translated paths.
-  if (body.response_format !== undefined) {
+  if (body.response_format !== undefined && body.response_format !== null) {
     if (!isRecord(body.response_format) || typeof body.response_format.type !== "string")
       return { ok: false, error: "unsupported response_format" }
-    if (body.response_format.type === "json_schema" || body.response_format.type === "json_object")
+    if (
+      body.response_format.type === "json_schema" ||
+      body.response_format.type === "json_object" ||
+      "json_schema" in body.response_format
+    )
       return { ok: false, error: "structured output formats are not supported by this door" }
     if (body.response_format.type !== "text") return { ok: false, error: "unsupported response_format" }
   }
