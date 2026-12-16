@@ -1,6 +1,7 @@
 export * as ForkNoticePlugin from "./fork-notice.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
+import type { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Effect } from "effect"
 
@@ -12,6 +13,8 @@ This conversation is a fork of another conversation, copied up to the previous m
 - If it's unclear whether this fork or the original should do something, ask.
 </fork-notice>`
 
+export const messageID = (sessionID: Session.ID) => SessionMessage.ID.make(`msg_fork_notice_${sessionID}`)
+
 export const Plugin = define({
   id: "opencode.fork-notice",
   effect: Effect.fn(function* (ctx) {
@@ -19,7 +22,7 @@ export const Plugin = define({
       ctx.session
         .synthetic({
           sessionID,
-          id: SessionMessage.ID.make(`msg_fork_notice_${sessionID}`),
+          id: messageID(sessionID),
           text: notice,
           description: "Fork notice",
           resume: false,
