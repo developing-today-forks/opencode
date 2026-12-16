@@ -644,6 +644,36 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("canonicalizes legacy assistant parts before salvage and drops only malformed siblings", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_legacy_inline_parts")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: build,
+        model,
+        started: 1,
+      })
+      // SessionLegacy.part is the compatibility oracle: legacy `state` must become canonical `native`.
+      yield* db.run(
+        sql`update session_message set data = json_set(data, '$.content', json('[{"type":"text","text":"keep me","state":{"provider":"legacy"}},42]')) where id = ${assistantMessageID}`,
+      )
+
+      yield* bus.publish(SessionEvent.Text.Started, { sessionID, assistantMessageID, ordinal: 0 })
+
+      expect((yield* store.message(assistantMessageID))?.message).toMatchObject({
+        type: "assistant",
+        content: [
+          { type: "text", text: "keep me", native: { provider: "legacy" } },
+          { type: "text", text: "" },
+        ],
+      })
+    }),
+  )
+
   it.effect("checks session existence before resolving a missing message cursor", () =>
     Effect.gen(function* () {
       const sessions = yield* Session.Service
