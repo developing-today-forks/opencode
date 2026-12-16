@@ -234,6 +234,20 @@ const layer = Layer.effect(
             SessionEvent.RevertEvent.Staged,
             { sessionID, revert: input.data.info.revert },
             { location: input.location },
+          ).pipe(
+            Effect.onError(() =>
+              sessions
+                .remove(sessionID)
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError("Failed to clean up an import after staged-revert publication failed", {
+                      sessionID,
+                      cause,
+                    }),
+                  ),
+                  Effect.ensuring(Effect.sync(() => SessionFleetContext.end(sessionID))),
+                ),
+            ),
           )
         return yield* sessions.get(sessionID).pipe(Effect.orDie)
       }),
