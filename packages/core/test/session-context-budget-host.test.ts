@@ -103,7 +103,8 @@ describe("context budget host boundary", () => {
       let supplied: unknown
       yield* hooks.register("session", "experimental.context-budget.inventory", (event) =>
         Effect.sync(() => {
-          Reflect.set(event, "inventory", supplied)
+          const uncheckedEvent: { inventory?: unknown } = event
+          uncheckedEvent.inventory = supplied
         }),
       )
       const fixtures = [
