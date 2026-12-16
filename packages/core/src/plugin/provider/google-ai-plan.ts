@@ -58,6 +58,19 @@ export const googleAIPlanErrorMaxResponseBytes = 64 * 1024
 const googleAIPlanErrorOversizedMessage = `Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`
 
 /**
+ * The bounded read's oversized outcome (#3293): a dedicated class, so
+ * classification checks the error's identity, never its message text —
+ * a transport error that happens to carry the same message is still a
+ * read failure, and is still logged as one.
+ */
+class GoogleAIPlanErrorOversized extends Error {
+  constructor() {
+    super(googleAIPlanErrorOversizedMessage)
+    this.name = "GoogleAIPlanErrorOversized"
+  }
+}
+
+/**
  * Discard an error body being replaced (#3191). A cancel rejection is a
  * typed failure here, never an untyped defect: an abort surfaces as
  * interruption, and any other failure is logged and dropped, since the
@@ -207,15 +220,20 @@ export const GoogleAIPlanPlugin = define({
               // The hook event carries undici's Response; the bounded reader takes the DOM type.
               event.response.clone() as unknown as Response,
               googleAIPlanErrorMaxResponseBytes,
-              () => new Error(googleAIPlanErrorOversizedMessage),
+              () => new GoogleAIPlanErrorOversized(),
             ),
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
         }).pipe(
           Effect.map((text) => ({ text }) as const),
-          Effect.catch((error) => Effect.succeed({ error } as const)),
+          Effect.catch((error) =>
+            // A caller abort on the read path is an interruption, not a
+            // read failure (#3293): like cancelErrorBody above, it is
+            // never logged and replaced with the fallback.
+            error.name === "AbortError" ? Effect.interrupt : Effect.succeed({ error } as const),
+          ),
         )
         const text = "text" in inspected ? inspected.text : undefined
-        if ("error" in inspected && inspected.error.message !== googleAIPlanErrorOversizedMessage)
+        if ("error" in inspected && !(inspected.error instanceof GoogleAIPlanErrorOversized))
           // A read failure is not an oversized body (#3191): keep the original
           // error visible instead of collapsing it into the oversized outcome.
           yield* Effect.logWarning("Google AI Plan error response body could not be read", {
