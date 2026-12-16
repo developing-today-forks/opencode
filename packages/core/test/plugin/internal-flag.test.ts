@@ -142,12 +142,24 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 
-      yield* config.setEntries([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      // Publish the sections the real config service would compute for each edit
+      // (changedSections over the entry lists): "*" is reserved for changes that
+      // cannot be attributed to a top-level key, and subscribers such as the
+      // plugin supervisor rightly treat it as "everything changed". Publishing
+      // "*" for a shell-only edit made this fixture misrepresent the product's
+      // event contract and triggered the plugin reloads counted below (#3221).
+      const update = (entries: Parameters<typeof config.setEntries>[0]) =>
+        Effect.gen(function* () {
+          const before = yield* config.entries()
+          yield* config.setEntries(entries)
+          yield* bus.publish(Event.Updated, { sections: Config.changedSections(before, yield* config.entries()) })
+        })
+
+      yield* update([new Document({ type: "document", info: new Info({ shell: "/bin/sh" }) })])
       yield* drain
       expect(builds.count).toBe(initial)
 
-      yield* config.setEntries([
+      yield* update([
         new Document({
           type: "document",
           info: new Info({
@@ -155,7 +167,6 @@ describe("Flag-driven tool reloads", () => {
           }),
         }),
       ])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
       yield* drain
       expect(builds.count).toBe(initial + 1)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain(TodoTool.name)
@@ -164,8 +175,7 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
-      yield* config.setEntries([])
-      yield* bus.publish(Event.Updated, { sections: ["*"] })
+      yield* update([])
       yield* drain
       expect(builds.count).toBe(initial + 2)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
