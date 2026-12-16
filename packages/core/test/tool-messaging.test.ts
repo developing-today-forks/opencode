@@ -414,7 +414,7 @@ describe("MessagingTools", () => {
 
   it.effect("keeps inherited Copilot instructions ahead of fork-specific session details", () =>
     Effect.gen(function* () {
-      const { child } = yield* setup
+      const plugins = yield* Plugin.Service
       const sessions = yield* Session.Service
       const db = (yield* Database.Service).db
       const bus = yield* Bus.Service
@@ -422,6 +422,21 @@ describe("MessagingTools", () => {
       const providers = yield* Provider.Service
       const location = yield* Location.Service
       const vars = yield* MessagingVars.Service
+      const root = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+      const child = yield* sessions.create({ parentID: root.id })
+      const host = yield* PluginHost.make(plugins, "test")
+      // Run the real reload or deletion after the hook reads the source, before it renders that session.
+      let afterSourceLookup = Effect.void
+      yield* MessagingTools.Plugin.effect({
+        ...host,
+        session: {
+          ...host.session,
+          get: (input) =>
+            host.session
+              .get(input)
+              .pipe(Effect.tap(() => (input.sessionID === child.id ? afterSourceLookup : Effect.void))),
+        },
+      })
       const responseModel = Model.ID.make("responses-model")
       const chatModel = Model.ID.make("chat-model")
       yield* providers.transform((editor) => {
@@ -496,10 +511,26 @@ describe("MessagingTools", () => {
         role: "user",
         content: prompt.content,
       })
-      yield* vars.configure(new ConfigMessaging.Info({ session_start: "Custom {session_id}" }), location.directory)
+      const beforeReload = yield* request(fork.id, [history, notice, prompt])
+      afterSourceLookup = vars.configure(
+        new ConfigMessaging.Info({ session_start: "Custom {session_id}" }),
+        location.directory,
+      )
+      const duringReload = yield* request(fork.id, [history, notice, prompt])
+      expect(duringReload.system).toEqual(beforeReload.system)
+      expect(duringReload.messages).toEqual(beforeReload.messages)
+
+      afterSourceLookup = Effect.void
       const custom = yield* request(fork.id, [history, notice, prompt])
       expect(custom.system[1]?.text).toBe(`Custom ${fork.id}`)
       expect(custom.messages).toEqual([history, notice, prompt])
+
+      yield* vars.configure(undefined, location.directory)
+      const own = yield* request(fork.id, [history, notice, prompt], chatModel)
+      afterSourceLookup = sessions.remove(child.id).pipe(Effect.orDie)
+      const duringRemoval = yield* request(fork.id, [history, notice, prompt])
+      expect(duringRemoval.system).toEqual(own.system)
+      expect(duringRemoval.messages).toEqual(own.messages)
     }),
   )
 

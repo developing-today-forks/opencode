@@ -5,7 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Provider } from "@opencode/schema/provider"
 import { Effect, Ref, Schema, Stream } from "effect"
-import type { ConfigMessaging } from "@opencode/schema/config/messaging"
+import { ConfigMessaging } from "@opencode/schema/config/messaging"
 import { Config, reloadsSections } from "../../config.js"
 import { CopilotModels } from "../../github-copilot/models.js"
 import { Messaging } from "../../messaging.js"
@@ -224,9 +224,6 @@ export const Plugin = {
     // and it is added to every request kind so warm-up requests share the same prefix.
     const sessionStart = (event: SessionHooks["context"], inherit = false) =>
       Effect.gen(function* () {
-        const text = yield* vars.sessionStart(event.sessionID)
-        if (!text?.trim()) return
-
         const noticeID =
           inherit && event.model.providerID === Provider.ID.githubCopilot
             ? ForkNoticePlugin.messageID(event.sessionID)
@@ -234,11 +231,16 @@ export const Plugin = {
         const notice = noticeID
           ? event.messages.findIndex((message) => message.role === "user" && message.id === noticeID)
           : -1
-        if (
+        // Use the same config for both renders so a reload cannot introduce a custom source template mid-request.
+        const config =
           notice >= 0 &&
-          (yield* vars.config(ctx.location.directory))?.session_start === undefined &&
           (yield* models.get(event.model.providerID, event.model.id))?.package === CopilotModels.packages.responses
-        ) {
+            ? ((yield* vars.config(ctx.location.directory)) ?? new ConfigMessaging.Info({}))
+            : undefined
+        const text = yield* vars.sessionStart(event.sessionID, config)
+        if (!text?.trim()) return
+
+        if (config && config.session_start === undefined) {
           const current = yield* ctx.session
             .get({ sessionID: event.sessionID })
             .pipe(Effect.orElseSucceed(() => undefined))
@@ -262,7 +264,12 @@ export const Plugin = {
             seen.add(parent.id)
             source = parent
           }
-          const inherited = source.id === current.id ? undefined : yield* vars.sessionStart(source.id)
+          const inherited =
+            source.id === current.id
+              ? undefined
+              : yield* vars
+                  .sessionStart(source.id, config)
+                  .pipe(Effect.catchTag("Messaging.TemplateError", () => Effect.undefined))
           if (inherited?.trim()) {
             event.system.push(SystemPart.make(inherited))
             if (inherited !== text) {
