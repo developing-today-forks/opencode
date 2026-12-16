@@ -4,6 +4,7 @@ import { Flag } from "@opencode/core/flag"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionContextBudgetHost } from "@opencode/core/session/context-budget-host"
 import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Session } from "@opencode/schema/session"
 import { Inventory } from "@opencode/schema/session-context-budget"
 import { Cause, Effect, Exit, Layer, Schema } from "effect"
@@ -14,7 +15,7 @@ const it = testEffect(
 )
 const input = {
   sessionID: Session.ID.make("ses_budget_inventory"),
-  model: Model.Ref.make({ providerID: "github-copilot", id: "claude-opus-5.5" }),
+  model: Model.Ref.make({ providerID: Provider.ID.make("github-copilot"), id: Model.ID.make("claude-opus-5.5") }),
 }
 const known = (role = { lead: false, programLead: false, ownWorkChildren: 0 }) =>
   ({
@@ -158,7 +159,7 @@ describe("context budget host boundary", () => {
           event.inventory = known({ lead: true, programLead: false, ownWorkChildren: 3 })
         }),
       )
-      const selected = Model.Ref.make({ providerID: "github-copilot", id: "claude-haiku-5.5" })
+      const selected = Model.Ref.make({ providerID: input.model.providerID, id: Model.ID.make("claude-haiku-5.5") })
       const snapshot = yield* SessionContextBudgetHost.load({ ...input, model: selected })
       expect(models).toEqual([selected])
       expect(snapshot?.policy).toMatchObject({ refresh: 85_000, price: 100_000, priceException: false })
