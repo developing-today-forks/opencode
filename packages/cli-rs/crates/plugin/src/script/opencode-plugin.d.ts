@@ -1517,6 +1517,7 @@ declare module "opencode:plugin" {
       project_overlay?: boolean
       opencode_api?: boolean
       mcp_skills?: boolean
+      context_budgets?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
       repo_search?: boolean
