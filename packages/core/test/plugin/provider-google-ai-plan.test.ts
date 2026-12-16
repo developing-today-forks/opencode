@@ -508,7 +508,7 @@ it.effect("propagates an abort during the error-body read as interruption (#3293
       })
       .pipe(Effect.exit)
     expect(Exit.isFailure(exit)).toBe(true)
-    if (Exit.isFailure(exit)) expect(Cause.isInterrupted(exit.cause)).toBe(true)
+    if (Exit.isFailure(exit)) expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
   }),
 )
 
@@ -518,13 +518,13 @@ it.effect("logs a transport error that carries the oversized message (#3293)", (
     const hooks = yield* PluginHooks.Service
     const messages: Array<string> = []
     const capture = Logger.make((options) => {
-      messages.push(String(options.message))
+      messages.push(Array.isArray(options.message) ? options.message.join(" ") : String(options.message))
     })
     const respond = (response: Response) =>
       hooks
         .trigger("session", "http.response", { ...context, request: new Request("https://example.com"), response })
         .pipe(
-          Effect.provide(Logger.replace(Logger.defaultLogger, capture)),
+          Effect.provide(Logger.layer([capture])),
           Effect.flatMap((event) =>
             Effect.promise(async () => ({
               status: event.response.status,
