@@ -80,6 +80,77 @@ describe("protected-path probe errors fail closed", () => {
     },
   )
 
+  test("buildPolicy fails closed when existsSync masks EACCES on a config directory", () => {
+    const root = tmpdir()
+    const config = path.join(root, "config")
+    mkdirSync(config, { recursive: true })
+    const moduleUrl = new URL("../src/protected-paths.ts", import.meta.url).href
+    const childScript = `
+      import fs from "node:fs"
+      import { syncBuiltinESMExports } from "node:module"
+
+      const config = process.env.PROTECTED_CONFIG
+      const actualExistsSync = fs.existsSync
+      const actualReaddirSync = fs.readdirSync
+      fs.existsSync = (candidate) => String(candidate) === config ? false : actualExistsSync(candidate)
+      fs.readdirSync = (candidate, ...args) => {
+        if (String(candidate) === config) {
+          const error = new Error("permission denied")
+          error.code = "EACCES"
+          throw error
+        }
+        return actualReaddirSync(candidate, ...args)
+      }
+      syncBuiltinESMExports()
+
+      const { ProtectedPaths } = await import(process.env.PROTECTED_PATHS_MODULE)
+      try {
+        ProtectedPaths.buildPolicy({
+          home: process.env.PROTECTED_HOME,
+          data: process.env.PROTECTED_DATA,
+          config,
+          env: {},
+        })
+      } catch (error) {
+        if (error instanceof ProtectedPaths.ProtectedPathError) process.exit(0)
+        throw error
+      }
+      console.error("an inaccessible config directory was treated as empty")
+      process.exit(1)
+    `
+
+    try {
+      const result = Bun.spawnSync({
+        cmd: [process.execPath, "-e", childScript],
+        cwd: import.meta.dir,
+        env: {
+          ...process.env,
+          HOME: root,
+          XDG_CONFIG_HOME: "",
+          XDG_DATA_HOME: "",
+          XDG_STATE_HOME: "",
+          XDG_CACHE_HOME: "",
+          OPENCODE_CONFIG: "",
+          OPENCODE_CONFIG_DIR: "",
+          OPENCODE_DATA_DIR: "",
+          OPENCODE_STATE_DIR: "",
+          OPENCODE_CACHE_DIR: "",
+          OPENCODE_DB: "",
+          OPENCHAMBER_DATA_DIR: "",
+          PROTECTED_CONFIG: config,
+          PROTECTED_HOME: path.join(root, "home"),
+          PROTECTED_DATA: path.join(root, "data"),
+          PROTECTED_PATHS_MODULE: moduleUrl,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect(result.exitCode, result.stderr.toString()).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(asRoot)("canonical fails closed on a component inside an unreadable directory", () => {
     const root = tmpdir()
     const sealed = path.join(root, "sealed")
