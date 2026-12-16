@@ -1749,6 +1749,63 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("rolls back an import when staged revert publication fails (#3292)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({ location, title: "Fleet parent" })
+      SessionFleetContext.start({ sessionID: parent.id, environment: { FLEET_CTX_ID: "task-3292" } })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      const revert = { messageID, files: [] }
+      const data = {
+        info: { ...parent, id: sessionID, parentID: parent.id, revert },
+        messages: [
+          { id: messageID, type: "user" as const, text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+        ],
+      }
+      let failedStagedPublish = false
+      const unproject = yield* bus.project(SessionEvent.RevertEvent.Staged, (event) => {
+        if (event.data.sessionID !== sessionID) return Effect.void
+        failedStagedPublish = true
+        return Effect.die(new Error("Injected staged-revert publication failure"))
+      })
+
+      const failure = yield* Effect.exit(transfer.import({ data, location })).pipe(Effect.ensuring(unproject))
+
+      expect(failedStagedPublish).toBe(true)
+      expect(failure._tag).toBe("Failure")
+      expect(SessionFleetContext.id(sessionID)).toBeUndefined()
+      expect(SessionFleetContext.id(parent.id)).toBe("task-3292")
+      expect(
+        yield* db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toBeUndefined()
+      expect(
+        yield* db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, sessionID))
+          .all()
+          .pipe(Effect.orDie),
+      ).toEqual([])
+
+      const imported = yield* transfer.import({ data, location })
+      expect(imported.revert).toMatchObject(revert)
+      expect((yield* transfer.export({ sessionID })).messages.map((message) => message.id)).toEqual([messageID])
+      expect(SessionFleetContext.id(sessionID)).toBe("task-3292")
+      expect(yield* Bus.latestSequence(db, sessionID)).toBe(2)
+      SessionFleetContext.end(sessionID)
+      SessionFleetContext.end(parent.id)
+    }),
+  )
+
   it.effect("import drops a staged revert whose boundary message is not imported (#3107)", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
