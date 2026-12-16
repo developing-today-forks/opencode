@@ -196,7 +196,7 @@ describe("Session.create", () => {
     ),
   )
 
-  liveIt.live("stores a Markdown agent's pinned model on a model-less child in a never-initialized directory", () =>
+  liveIt.live("stores a Markdown agent's pinned model on a model-less child", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
         yield* Effect.promise(async () => {
@@ -209,18 +209,22 @@ describe("Session.create", () => {
         })
         const sessions = yield* Session.Service
         const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
-        // Nothing initializes this location before creation: the parent is
-        // created first, then a model-less child of the Markdown-defined
-        // agent. Creation must initialize the location (the #3236 fix), or
-        // the agent's pinned default is invisible and the parent's model is
-        // stored on the child instead.
+        // The parent initializes this location before the Markdown-defined
+        // agent child is created. This covers storing the child's checked
+        // pinned model; it does not cover initialization of a cold location.
         const parent = yield* sessions.create({
           location: ref,
           model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
         })
         const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("pinned") })
         // The checked model is stored with its resolved default variant.
-        expect(child.model).toMatchObject({ id: Model.ID.make("pinned"), providerID: Provider.ID.make("test") })
+        expect(child.model).toEqual(
+          Model.Ref.make({
+            id: Model.ID.make("pinned"),
+            providerID: Provider.ID.make("test"),
+            variant: Model.VariantID.make("default"),
+          }),
+        )
         expect(child.model?.id).toBe(Model.ID.make("pinned"))
         expect(child.model?.providerID).toBe(Provider.ID.make("test"))
         const stored = yield* sessions.get(child.id)
