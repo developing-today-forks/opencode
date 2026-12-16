@@ -68,7 +68,7 @@ export const TranscriptionModelSchema = Schema.declare(
 // Request
 // ---------------------------------------------------------------------------
 
-export const TranscriptionTimestamps = Schema.Literals(["none", "segment", "word"])
+export const TranscriptionTimestamps = Schema.Literals(["none", "segment", "word", "segment+word"])
 export type TranscriptionTimestamps = Schema.Schema.Type<typeof TranscriptionTimestamps>
 
 const TranscriptionRequestSchema = Schema.Struct({
