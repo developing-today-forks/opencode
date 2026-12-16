@@ -196,6 +196,44 @@ describe("Session.create", () => {
     ),
   )
 
+  liveIt.live("stores a Markdown agent's pinned model on a model-less child", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, ".opencode", "agents"), { recursive: true })
+          await fs.writeFile(path.join(directory, "opencode.json"), "{}")
+          await fs.writeFile(
+            path.join(directory, ".opencode", "agents", "pinned.md"),
+            ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
+          )
+        })
+        const sessions = yield* Session.Service
+        const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+        // The parent initializes this location before the Markdown-defined
+        // agent child is created. This covers storing the child's checked
+        // pinned model; it does not cover initialization of a cold location.
+        const parent = yield* sessions.create({
+          location: ref,
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const child = yield* sessions.create({ parentID: parent.id, agent: Agent.ID.make("pinned") })
+        // The checked model is stored with its resolved default variant.
+        expect(child.model).toEqual(
+          Model.Ref.make({
+            id: Model.ID.make("pinned"),
+            providerID: Provider.ID.make("test"),
+            variant: Model.VariantID.make("default"),
+          }),
+        )
+        expect(child.model?.id).toBe(Model.ID.make("pinned"))
+        expect(child.model?.providerID).toBe(Provider.ID.make("test"))
+        const stored = yield* sessions.get(child.id)
+        expect(stored.model?.id).toBe(Model.ID.make("pinned"))
+        expect(stored.model?.providerID).toBe(Provider.ID.make("test"))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("repeat Session.create on the same location spawns no git", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
