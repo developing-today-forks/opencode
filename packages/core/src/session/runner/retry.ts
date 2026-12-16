@@ -1,13 +1,14 @@
 export * as SessionRunnerRetry from "./retry.js"
 
-import { AIError } from "@opencode/ai/effect"
+import { AIError, TransportError, type StreamEvent } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
-import { Clock, Duration, Effect } from "effect"
+import { Clock, Duration, Effect, Stream } from "effect"
 import { Bus } from "../../bus.js"
 import { ModelRetry } from "../../model-retry.js"
 import type { PluginHooks } from "../../plugin/hooks.js"
+import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
@@ -51,6 +52,80 @@ export interface Limits {
  * an exhausted leg while candidates remain. */
 export const MAX_RETRIES = 10
 export const MAX_WAIT_MS = Duration.toMillis("15 minutes")
+
+// Leave room for the default two attempts on eight targets, but do not reset this ceiling
+// when a retry reloads the route or a failover starts another target's per-leg policy.
+const MAX_ROUTE_ATTEMPTS = 16
+const ROUTE_RETRY_WINDOW = "15 minutes"
+const elapsedClock = Clock.currentTimeNanos.pipe(Effect.map((nanos) => Number(nanos / 1_000_000n)))
+
+export interface RouteBudget {
+  readonly exhausted: (delay?: number) => Effect.Effect<SessionError.Error | undefined>
+  readonly within: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StepFailedError, R>
+  readonly stream: (
+    source: Stream.Stream<StreamEvent, AIError>,
+    state: { admitted: boolean; expired: boolean },
+  ) => Stream.Stream<StreamEvent, AIError>
+}
+
+export const routeBudget = (): RouteBudget => {
+  let attempts = 0
+  let deadline: number | undefined
+  const remaining = elapsedClock.pipe(Effect.map((now) => (deadline === undefined ? Infinity : deadline - now)))
+  const timeError = {
+    type: "retry-budget-exhausted",
+    message: `Model request retry budget exhausted (${ROUTE_RETRY_WINDOW} across route targets)`,
+  }
+  const attemptError = {
+    type: "retry-budget-exhausted",
+    message: `Model request retry budget exhausted (${MAX_ROUTE_ATTEMPTS} attempts across route targets)`,
+  }
+  const exhausted = (delay = 0) =>
+    remaining.pipe(
+      Effect.map((ms) => (ms <= delay ? timeError : attempts >= MAX_ROUTE_ATTEMPTS ? attemptError : undefined)),
+    )
+  const within: RouteBudget["within"] = (effect) =>
+    remaining.pipe(
+      Effect.flatMap((ms) => {
+        if (ms === Infinity) return effect
+        const fail = () => Effect.fail(new StepFailedError({ error: timeError }))
+        return ms <= 0 ? fail() : effect.pipe(Effect.timeoutOrElse({ duration: ms, orElse: fail }))
+      }),
+    )
+  const stop = (error: SessionError.Error) =>
+    new AIError({
+      reason: new TransportError({
+        transport: "http",
+        operation: "request",
+        code: "RetryBudgetExceeded",
+        message: error.message,
+      }),
+    })
+  const stream: RouteBudget["stream"] = (source, state) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const now = yield* elapsedClock
+        deadline ??= now + Duration.toMillis(ROUTE_RETRY_WINDOW)
+        const ms = deadline - now
+        if (ms <= 0) return Stream.fail(stop(timeError))
+        if (attempts >= MAX_ROUTE_ATTEMPTS) return Stream.fail(stop(attemptError))
+        attempts++
+        state.admitted = true
+        // Bound in-flight requests too. Tool settlement runs outside this provider stream.
+        return source.pipe(
+          Stream.interruptWhen(
+            Effect.sleep(ms).pipe(
+              Effect.andThen(Effect.suspend(() => {
+                state.expired = true
+                return Effect.fail(stop(timeError))
+              })),
+            ),
+          ),
+        )
+      }),
+    )
+  return { exhausted, within, stream }
+}
 
 /** Text that states a quota window (or a credit balance) is spent. Mirrors the
  * session step's bench-class text (`quotaText` in step.ts, #1806): the retry

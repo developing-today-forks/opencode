@@ -15,7 +15,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { ConfigProvider, DateTime, Effect, Logger, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -229,6 +229,77 @@ describe("SessionModelRequest HTTP hooks", () => {
       expect(new TextDecoder().decode(replaced.body.body)).toBe('{"replaced":true}')
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
+
+  it.effect("captures only allowed metadata for opted-in HTTP 408 responses", Effect.fnUntraced(function* () {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "http.request", (event) =>
+      Effect.sync(() => {
+        if (event.request.method === "POST")
+          event.request = new Request(event.request.url, { method: "POST", body: "秘密" })
+      }),
+    )
+    const messages: unknown[] = []
+    const headers = {
+      "content-length": "15",
+      "retry-after": "2",
+      "x-ratelimit-remaining": "not-a-number-secret",
+      "set-cookie": "private-cookie-secret",
+    }
+    for (const [enabled, status, method] of [
+      [false, 408, "POST"],
+      [true, 503, "POST"],
+      [true, 408, "POST"],
+      [true, 408, "GET"],
+    ] as const) {
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: enabled ? { OPENCODE_HTTP_408_DIAGNOSTICS: "1" } : {} })),
+        ),
+        Effect.provideService(SessionModelTransport.Service, transport),
+      )
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      const http = prepared.options.http
+      if (!http) throw new Error("Expected HTTP middleware")
+      const request = HttpClientRequest.make(method)("https://example.test/?key=private-url-secret")
+      const response = yield* http(request, (sent) =>
+        Effect.succeed(HttpClientResponse.fromWeb(sent, new Response("private-content", { status, headers }))),
+      ).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ message }) => {
+              messages.push(message)
+            }),
+          ]),
+        ),
+      )
+      expect(response.status).toBe(status)
+      expect(yield* response.text).toBe("private-content")
+    }
+    // Two CJK characters in the hook's replacement serialize to six bytes. The entire log entry is allowlisted.
+    expect(messages).toEqual([
+      [
+        "Model HTTP request returned 408",
+        {
+          requestBodyBytes: 6,
+          responseHeaders: { "content-length": "15", "retry-after": "2" },
+        },
+      ],
+      [
+        "Model HTTP request returned 408",
+        {
+          requestBodyBytes: 0,
+          responseHeaders: { "content-length": "15", "retry-after": "2" },
+        },
+      ],
+    ])
+  }))
 
   it.effect("answers a request with a response an http.request hook supplies, without sending it", () =>
     Effect.gen(function* () {
