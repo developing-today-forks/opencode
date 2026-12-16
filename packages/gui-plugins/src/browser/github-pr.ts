@@ -141,12 +141,24 @@ export const GITHUB_PR_FETCH_TIMEOUT_MS = 10_000
 /** Largest PR metadata body worth buffering: only `title`, `state`, `merged`, and `draft` are decoded from it. */
 export const GITHUB_PR_RESPONSE_MAX_BYTES = 1024 * 1024
 
-const readBoundedBody = async (response: Response): Promise<string | undefined> => {
+const readBoundedBody = async (response: Response, signal: AbortSignal): Promise<string | undefined> => {
   if (!response.body) return undefined
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let totalBytes = 0
   let text = ""
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    reader.releaseLock()
+  }
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined)
+    release()
+  }
+  signal.addEventListener("abort", cancel, { once: true })
+  if (signal.aborted) cancel()
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -161,7 +173,8 @@ const readBoundedBody = async (response: Response): Promise<string | undefined> 
   } catch {
     return undefined
   } finally {
-    reader.releaseLock()
+    signal.removeEventListener("abort", cancel)
+    release()
   }
   return text + decoder.decode()
 }
@@ -190,7 +203,7 @@ export const fetchGitHubPR = async (
       aborted,
     ])
     if (!response?.ok) return undefined
-    const body = await Promise.race([readBoundedBody(response), aborted])
+    const body = await Promise.race([readBoundedBody(response, controller.signal), aborted])
     return body ? decodeGitHubPR(body) : undefined
   } finally {
     clearTimeout(timer)

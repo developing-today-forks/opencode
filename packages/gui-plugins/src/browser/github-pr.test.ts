@@ -85,20 +85,30 @@ describe("fetchGitHubPR", () => {
   })
 
   test("settles as undefined when the body never settles, within the deadline", async () => {
+    let body: ReadableStream<Uint8Array> | null = null
+    let cancelled = false
     await stubFetch(
-      async () =>
-        new Response(
-          new ReadableStream({
+      async () => {
+        const response = new Response(
+          new ReadableStream<Uint8Array>({
             start() {
               // A stalled body: no chunk ever arrives and the stream never closes.
+            },
+            cancel() {
+              cancelled = true
             },
           }),
           { status: 200 },
         ),
+        body = response.body
+        return response
+      },
       async () => {
         const started = Date.now()
         await expect(fetchGitHubPR(ref, 25)).resolves.toBeUndefined()
         expect(Date.now() - started).toBeLessThan(5_000)
+        expect(cancelled).toBe(true)
+        expect(body?.locked).toBe(false)
       },
     )
   })
