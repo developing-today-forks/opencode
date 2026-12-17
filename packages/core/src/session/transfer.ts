@@ -149,6 +149,7 @@ const layer = Layer.effect(
               model: input.data.info.model,
               metadata: input.data.info.metadata,
               permissions: input.data.info.permissions,
+              subagentPolicy: input.data.info.subagentPolicy,
               detached: input.data.info.detached,
             },
             {
