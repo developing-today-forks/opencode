@@ -135,17 +135,82 @@ export function decodeGitHubPR(body: string): PullRequestInfo | undefined {
 
 export type GitHubPRFetcher = (ref: PullRequestRef) => Promise<PullRequestInfo | undefined>
 
-const defaultFetcher: GitHubPRFetcher = async (ref) => {
-  const response = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`, {
-    headers: { Accept: "application/vnd.github+json" },
-    credentials: "omit",
-  }).catch(() => undefined)
+/** Deadline for one PR metadata lookup: a stalled response must settle so the cache entry can be retried. */
+export const GITHUB_PR_FETCH_TIMEOUT_MS = 10_000
 
-  if (!response?.ok) return undefined
-  const body = await response.text().catch(() => undefined)
+/** Largest PR metadata body worth buffering: only `title`, `state`, `merged`, and `draft` are decoded from it. */
+export const GITHUB_PR_RESPONSE_MAX_BYTES = 1024 * 1024
 
-  return body ? decodeGitHubPR(body) : undefined
+const readBoundedBody = async (response: Response, signal: AbortSignal): Promise<string | undefined> => {
+  if (!response.body) return undefined
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let totalBytes = 0
+  let text = ""
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    reader.releaseLock()
+  }
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined)
+    release()
+  }
+  signal.addEventListener("abort", cancel, { once: true })
+  if (signal.aborted) cancel()
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalBytes += value.byteLength
+      if (totalBytes > GITHUB_PR_RESPONSE_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined)
+        return undefined
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+  } catch {
+    return undefined
+  } finally {
+    signal.removeEventListener("abort", cancel)
+    release()
+  }
+  return text + decoder.decode()
 }
+
+/**
+ * The default lookup: one fetch bounded by a deadline and a streaming body
+ * cap, settling as `undefined` on timeout, transport failure, or an
+ * oversized body so the cache clears its in-flight entry and can retry.
+ */
+export const fetchGitHubPR = async (
+  ref: PullRequestRef,
+  timeoutMs: number = GITHUB_PR_FETCH_TIMEOUT_MS,
+): Promise<PullRequestInfo | undefined> => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const aborted = new Promise<undefined>((resolve) => {
+    controller.signal.addEventListener("abort", () => resolve(undefined), { once: true })
+  })
+  try {
+    const response = await Promise.race([
+      fetch(`https://api.github.com/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`, {
+        headers: { Accept: "application/vnd.github+json" },
+        credentials: "omit",
+        signal: controller.signal,
+      }).catch(() => undefined),
+      aborted,
+    ])
+    if (!response?.ok) return undefined
+    const body = await Promise.race([readBoundedBody(response, controller.signal), aborted])
+    return body ? decodeGitHubPR(body) : undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const defaultFetcher: GitHubPRFetcher = (ref) => fetchGitHubPR(ref)
 
 /** Reactive, TTL-cached GitHub PR metadata lookup with in-flight deduplication and negative caching for private repos. */
 export function createGitHubPRCache(fetcher: GitHubPRFetcher = defaultFetcher, now: () => number = () => Date.now()) {
