@@ -186,10 +186,11 @@ describe("SessionModelRequest HTTP hooks", () => {
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       let replace = false
+      let replacement = '{"replaced":true}'
       yield* hooks.register("session", "http.request", (event) =>
         Effect.sync(() => {
           if (replace) {
-            event.request = new Request(event.request.url, { method: "POST", body: '{"replaced":true}' })
+            event.request = new Request(event.request.url, { method: "POST", body: replacement })
             return
           }
           event.request.headers.set("x-plugin", "kept")
@@ -224,9 +225,18 @@ describe("SessionModelRequest HTTP hooks", () => {
 
       replace = true
       const replaced = yield* send()
-      expect(replaced.body._tag).toBe("Uint8Array")
-      if (replaced.body._tag !== "Uint8Array") return
-      expect(new TextDecoder().decode(replaced.body.body)).toBe('{"replaced":true}')
+      // A replaced body is never buffered into a full byte array in core (#3152): `fromWeb` carries the
+      // web request's body stream through as-is, and converting back for delivery yields the full body.
+      expect(replaced.body._tag).not.toBe("Uint8Array")
+      const delivered = yield* HttpClientRequest.toWeb(replaced)
+      expect(yield* Effect.promise(() => delivered.text())).toBe('{"replaced":true}')
+
+      // A large replaced body is delivered completely the same way, without core materializing it first.
+      replacement = "x".repeat(8 * 1024 * 1024)
+      const large = yield* send()
+      expect(large.body._tag).not.toBe("Uint8Array")
+      const largeDelivered = yield* HttpClientRequest.toWeb(large)
+      expect(yield* Effect.promise(() => largeDelivered.text())).toHaveLength(8 * 1024 * 1024)
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
