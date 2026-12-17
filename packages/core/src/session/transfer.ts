@@ -139,6 +139,10 @@ const layer = Layer.effect(
               sessionID,
               ...(fleetContext.FLEET_CTX_ID === undefined ? {} : { fleetCtxID: fleetContext.FLEET_CTX_ID }),
               parentID: input.data.info.parentID,
+              // Fork ancestry is preserved exactly as exported, even when the source session is not in the
+              // destination: governance resolves the parent through `fork.sessionID` and fails typed when it
+              // is absent, rather than silently treating the import as an ungoverned top-level session.
+              fork: input.data.info.fork,
               slug: Slug.create(),
               version: app.version,
               projectID: project.id,
