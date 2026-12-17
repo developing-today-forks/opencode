@@ -1,40 +1,67 @@
 import { once } from "node:events"
 import { fstatSync } from "node:fs"
-import { text } from "node:stream/consumers"
 
-export async function readStdin(signal?: AbortSignal, beforeRead?: () => void) {
+/**
+ * Maximum bytes the `run` and `mini` commands read from piped stdin as a
+ * prompt (or, for `run` with a positional message, as extra context).
+ * 10 MiB, matching the CLI's existing ATTACH_FILE_MAX_BYTES precedent
+ * (run/run.ts) and the auth-import cap: a typed or scripted prompt is
+ * kilobytes in practice, and the cap sits ~50x below the ~512 MiB engine
+ * string ceiling past which an unbounded read dies with an opaque
+ * RangeError/OOM instead of a clear too-large error.
+ */
+export const MAX_PROMPT_STDIN_BYTES = 10 * 1024 * 1024
+
+/**
+ * Read piped stdin as prompt text for `run` and `mini`, bounded by
+ * MAX_PROMPT_STDIN_BYTES: the read fails with a clear too-large error as
+ * soon as the running byte total passes the cap, instead of buffering the
+ * whole stream the way `text(process.stdin)` did, and no partial prompt
+ * is returned. Abort keeps the previous contract: a fired signal destroys
+ * the stream and the read resolves to "" so callers drop the input.
+ * The stream and cap are parameters (after the existing arguments) so
+ * tests can feed a fake stream with a small cap.
+ */
+export async function readStdin(
+  signal?: AbortSignal,
+  beforeRead?: () => void,
+  stream: AsyncIterable<Uint8Array | string> & { destroy?: () => void } = process.stdin,
+  maximumBytes: number = MAX_PROMPT_STDIN_BYTES,
+) {
   beforeRead?.()
-  if (!signal) return text(process.stdin)
-  if (signal.aborted) {
-    process.stdin.destroy()
+  if (signal?.aborted) {
+    stream.destroy?.()
     return ""
   }
+  if (!signal) return readBoundedStdin(maximumBytes, stream, "Prompt input")
   const abort = () => {
-    process.stdin.destroy()
+    stream.destroy?.()
   }
   signal.addEventListener("abort", abort, { once: true })
-  return text(process.stdin)
-    .catch((error) => {
-      if (signal.aborted) return ""
-      throw error
-    })
-    .finally(() => {
-      signal.removeEventListener("abort", abort)
-    })
+  try {
+    const value = await readBoundedStdin(maximumBytes, stream, "Prompt input")
+    return signal.aborted ? "" : value
+  } catch (error) {
+    if (signal.aborted) return ""
+    throw error
+  } finally {
+    signal.removeEventListener("abort", abort)
+  }
 }
 
 /**
- * Read stdin as text for auth import, failing as soon as the running byte
- * total exceeds `maximumBytes` instead of buffering the whole stream
- * unbounded the way `text(process.stdin)` does: past the ~512 MiB engine
- * string ceiling an unbounded read dies with an opaque RangeError/OOM
- * instead of this clear too-large error. Scoped to auth import - the
- * other stdin readers stay as they are (mini's unbounded `readStdin`,
- * run's `readStdinIfReady`). The stream is a parameter so tests can feed a fake one.
+ * Read stdin as text, failing as soon as the running byte total exceeds
+ * `maximumBytes` instead of buffering the whole stream unbounded the way
+ * `text(process.stdin)` does: past the ~512 MiB engine string ceiling an
+ * unbounded read dies with an opaque RangeError/OOM instead of this clear
+ * too-large error. `subject` names the payload in the error message
+ * ("Auth data" for auth import, "Prompt input" for run/mini prompts).
+ * The stream is a parameter so tests can feed a fake one.
  */
 export async function readBoundedStdin(
   maximumBytes: number,
   stream: AsyncIterable<Uint8Array | string> = process.stdin,
+  subject = "Auth data",
 ): Promise<string> {
   const encoder = new TextEncoder()
   const chunks: Uint8Array[] = []
@@ -43,7 +70,7 @@ export async function readBoundedStdin(
     const bytes = typeof chunk === "string" ? encoder.encode(chunk) : chunk
     size += bytes.byteLength
     if (size > maximumBytes)
-      throw new Error(`Auth data too large: stdin exceeds the ${maximumBytes}-byte limit`)
+      throw new Error(`${subject} too large: stdin exceeds the ${maximumBytes}-byte limit`)
     chunks.push(bytes)
   }
   // TextDecoder strips a leading UTF-8 BOM, matching text(process.stdin).
