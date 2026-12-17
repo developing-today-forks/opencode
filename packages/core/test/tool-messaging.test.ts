@@ -424,6 +424,8 @@ describe("MessagingTools", () => {
       const vars = yield* MessagingVars.Service
       const root = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
       const child = yield* sessions.create({ parentID: root.id })
+      let activeSessionID: Session.ID | undefined
+      const ancestorLookups = new Map<Session.ID, number>()
       const host = yield* PluginHost.make(plugins, "test")
       // Run the real reload or deletion after the hook reads the source, before it renders that session.
       let afterSourceLookup = Effect.void
@@ -434,7 +436,14 @@ describe("MessagingTools", () => {
           get: (input) =>
             host.session
               .get(input)
-              .pipe(Effect.tap(() => (input.sessionID === child.id ? afterSourceLookup : Effect.void))),
+              .pipe(
+                Effect.tap(() => {
+                  if (activeSessionID && input.sessionID !== activeSessionID) {
+                    ancestorLookups.set(activeSessionID, (ancestorLookups.get(activeSessionID) ?? 0) + 1)
+                  }
+                  return input.sessionID === child.id ? afterSourceLookup : Effect.void
+                }),
+              ),
         },
       })
       const responseModel = Model.ID.make("responses-model")
@@ -463,8 +472,9 @@ describe("MessagingTools", () => {
         messages: SessionRequestMessage[] = [history, prompt],
         id = responseModel,
         hook: "context" | "compaction" | "generate" = "context",
-      ) =>
-        hooks.trigger("session", hook, {
+      ) => {
+        activeSessionID = sessionID
+        return hooks.trigger("session", hook, {
           sessionID,
           model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id }),
           agent: toolIdentity.agent,
@@ -473,6 +483,7 @@ describe("MessagingTools", () => {
           options: {},
           tools: {},
         })
+      }
 
       const source = yield* request(child.id)
       expect(source.system[1]?.text).toContain(`Session ID: ${child.id}.`)
@@ -484,6 +495,8 @@ describe("MessagingTools", () => {
           content: [TextPart.make("Fork notice")],
         })
         const prepared = yield* request(current.id, [history, notice, prompt])
+        const lookupsAfterFirstRequest = ancestorLookups.get(current.id) ?? 0
+        expect(lookupsAfterFirstRequest).toBe(current.id === fork.id ? 1 : 2)
         expect(prepared.system).toEqual(source.system)
         expect(prepared.messages).toEqual([
           history,
@@ -495,6 +508,7 @@ describe("MessagingTools", () => {
           prompt,
         ])
         const continuation = yield* request(current.id, [history, notice, prompt, reply])
+        expect(ancestorLookups.get(current.id) ?? 0).toBe(lookupsAfterFirstRequest)
         expect(continuation.messages).toEqual([...prepared.messages, reply])
         const other = yield* request(current.id, [history, notice, prompt], chatModel)
         expect(other.system[1]?.text).toContain(`Session ID: ${current.id}.`)
