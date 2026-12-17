@@ -51,7 +51,6 @@ describe("OptimizePlugin", () => {
     expect(OptimizePlugin.Plugins.map((plugin) => plugin.id)).toEqual([
       "opencode.prompt.openai",
       "opencode.prompt.anthropic",
-      "opencode.prompt.kimi",
       "opencode.prompt.arcee",
       "opencode.prompt.meta",
       "opencode.prompt.deepseek",
