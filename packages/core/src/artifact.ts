@@ -1,6 +1,7 @@
 export * as Artifact from "./artifact.js"
 
 import { randomUUID } from "node:crypto"
+import { createReadStream } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { lookup } from "mime-types"
@@ -30,6 +31,40 @@ import { State } from "./state.js"
 export { Capability, Content, CreateInput, Event, ID, Info, Provider, ProviderID, UpdateInput }
 
 export const LocalProviderID = ProviderID.make("local")
+
+/**
+ * The largest local artifact file `readLocalFile` will materialize for the
+ * artifact view route, in bytes. 16 MiB matches the Console artifact blob
+ * cap (#3146): artifact files are static pages and their assets, and a file
+ * over the cap fails the read with a clear error instead of allocating an
+ * unbounded buffer in the server on every view request. The cap is
+ * enforced on the streamed bytes while reading, never on a pre-read stat,
+ * so a file that grows after the metadata check still fails.
+ */
+export const MAX_LOCAL_VIEW_BYTES = 16 * 1024 * 1024
+
+/** Thrown by `readBoundedFile` the moment the streamed bytes pass the cap. */
+export class ViewFileTooLargeError extends Error {
+  constructor(readonly maximumBytes: number) {
+    super(`Artifact file is larger than the ${maximumBytes}-byte limit for artifact file views`)
+  }
+}
+
+/**
+ * Stream a file into memory, throwing ViewFileTooLargeError as soon as the
+ * running byte total exceeds `maximumBytes` instead of buffering the whole
+ * file first. Chunks are joined only once the whole file is known to fit.
+ */
+export async function readBoundedFile(target: string, maximumBytes: number): Promise<Uint8Array> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of createReadStream(target)) {
+    size += chunk.byteLength
+    if (size > maximumBytes) throw new ViewFileTooLargeError(maximumBytes)
+    chunks.push(chunk)
+  }
+  return new Uint8Array(Buffer.concat(chunks, size))
+}
 const ItemPrefix = "artifact:item:"
 
 export interface ProviderCreateInput {
@@ -460,7 +495,18 @@ const layer = Layer.effect(
             .catch(() => false),
         )
         if (!exists) return yield* new FileMissingError({ artifactID: id, path: requested })
-        const bytes = yield* Effect.promise(() => fs.readFile(target).then((buf) => new Uint8Array(buf)))
+        const read = yield* Effect.promise(() =>
+          readBoundedFile(target, MAX_LOCAL_VIEW_BYTES).then(
+            (bytes) => ({ ok: true as const, bytes }),
+            (cause: unknown) => ({ ok: false as const, cause }),
+          ),
+        )
+        if (!read.ok) {
+          if (read.cause instanceof ViewFileTooLargeError)
+            return yield* new InvalidError({ reason: read.cause.message, field: "path" })
+          return yield* Effect.die(read.cause)
+        }
+        const bytes = read.bytes
         return { bytes, mime: detectFileMime(requested, bytes) }
       }),
     })
