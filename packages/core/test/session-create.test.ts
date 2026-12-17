@@ -1773,6 +1773,39 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("import preserves a staged revert (#3156)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Exported with revert" })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      const revert = {
+        messageID,
+        files: [{ file: "src/example.ts", patch: "@@ -1 +1 @@", status: "modified" as const, additions: 1, deletions: 2 }],
+      }
+      const imported = yield* transfer.import({
+        data: {
+          info: { ...template, id: sessionID, revert },
+          messages: [
+            { id: messageID, type: "user", text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+          ],
+        },
+        location,
+      })
+      expect(imported.revert).toMatchObject(revert)
+      expect((yield* transfer.export({ sessionID })).info.revert).toMatchObject(revert)
+
+      // A transfer with no staged revert stays revert-free.
+      const plainID = Session.ID.create()
+      const plain = yield* transfer.import({
+        data: { info: { ...template, id: plainID }, messages: [] },
+        location,
+      })
+      expect(plain.revert).toBeUndefined()
+    }),
+  )
+
   it.effect("populates fleet context on import from a live parent and stamps the created event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
