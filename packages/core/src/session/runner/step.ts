@@ -1647,11 +1647,11 @@ export const make = Effect.gen(function* () {
           const prepared = yield* Effect.result(input.routeBudget?.within(prepareNext) ?? prepareNext)
           if (Result.isSuccess(prepared)) return yield* attempt({ ...input, model: next, prepared: prepared.success })
           SessionRunnerModel.releaseProbe(next)
-          if (fallback.failure instanceof StepFailedError) return yield* Effect.fail(fallback.failure)
-          return yield* run(input)
-        }
           if (prepared.failure instanceof StepFailedError) return yield* Effect.fail(prepared.failure)
           return yield* run(input)
+        }
+        if (fallback.failure instanceof StepFailedError) return yield* Effect.fail(fallback.failure)
+        return yield* run(input)
       }
       // Composition (#2383): holding the gate slot, the attempt continues
       // into the hedge path instead of returning through run() — a capped
