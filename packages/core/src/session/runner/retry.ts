@@ -60,6 +60,8 @@ const ROUTE_RETRY_WINDOW = "15 minutes"
 const elapsedClock = Clock.currentTimeNanos.pipe(Effect.map((nanos) => Number(nanos / 1_000_000n)))
 
 export interface RouteBudget {
+  /** Start the shared wall clock at logical step entry, before preparation. */
+  readonly start: Effect.Effect<void>
   readonly exhausted: (delay?: number) => Effect.Effect<SessionError.Error | undefined>
   readonly within: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StepFailedError, R>
   readonly stream: (
@@ -84,6 +86,10 @@ export const routeBudget = (): RouteBudget => {
     remaining.pipe(
       Effect.map((ms) => (ms <= delay ? timeError : attempts >= MAX_ROUTE_ATTEMPTS ? attemptError : undefined)),
     )
+  const start: RouteBudget["start"] = elapsedClock.pipe(
+    Effect.tap((now) => Effect.sync(() => { deadline ??= now + Duration.toMillis(ROUTE_RETRY_WINDOW) })),
+    Effect.asVoid,
+  )
   const within: RouteBudget["within"] = (effect) =>
     remaining.pipe(
       Effect.flatMap((ms) => {
@@ -124,7 +130,7 @@ export const routeBudget = (): RouteBudget => {
         )
       }),
     )
-  return { exhausted, within, stream }
+  return { start, exhausted, within, stream }
 }
 
 /** Text that states a quota window (or a credit balance) is spent. Mirrors the
