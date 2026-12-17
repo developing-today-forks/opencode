@@ -3297,6 +3297,106 @@ describe("google quota leg — per-project no-quota-surface probe (R33)", () => 
     }
   })
 
+  test("an async credential-usability predicate propagates on the detailed listing path instead of being swallowed (#3204)", async () => {
+    // ORACLE: the detailed listing must surface the contract-violation
+    // TypeError, exactly as the catalogue path does — a swallowed
+    // verdict silently drops the provider's rows from the listing.
+    const original = antigravityProvider.isCredentialUsable
+    const row = {
+      id: "row-key",
+      integrationID: "google.muse",
+      active: true,
+      value: { type: "key", key: "fixture-key" },
+    }
+    const ctx = {
+      credentials: [row],
+      disabledProviders: new Set<string>(),
+      instances: new Map([
+        ["google.muse", { base: "google", name: "Google AI Studio (Gemini Free - Muse project)" }],
+      ]),
+      providerConfig: {},
+    }
+
+    try {
+      // oxlint-disable-next-line no-restricted-globals -- Deliberately violate the synchronous provider contract to test runtime rejection.
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.resolve(false))
+      await expect(listConfiguredQuotaProvidersDetailed(ctx)).rejects.toThrow(
+        "non-boolean credential usability verdict",
+      )
+    } finally {
+      // oxlint-disable-next-line no-restricted-globals -- Restore the original hook using the same reflective boundary.
+      Reflect.set(antigravityProvider, "isCredentialUsable", original)
+    }
+  })
+
+  test("an async credential-usability predicate propagates on the per-credential fetch path instead of being swallowed (#3204)", async () => {
+    // ORACLE: fetchPerCredential judges rows for the named provider
+    // directly; the contract-violation TypeError must propagate, not
+    // be catch-alled into "row not usable" (which would silently fall
+    // back to the aggregate fetch with the row dropped).
+    const original = antigravityProvider.isCredentialUsable
+    const row = {
+      id: "row-key",
+      integrationID: "google",
+      active: true,
+      value: { type: "key", key: "fixture-key" },
+    }
+    const ctx = {
+      credentials: [row],
+      disabledProviders: new Set<string>(),
+      instances: new Map(),
+      providerConfig: {},
+      fetchImpl: okFetch,
+      env: {},
+    }
+
+    try {
+      // oxlint-disable-next-line no-restricted-globals -- Deliberately violate the synchronous provider contract to test runtime rejection.
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.resolve(true))
+      await expect(fetchQuotaForProviderInstances(ctx, "_antigravity")).rejects.toThrow(
+        "non-boolean credential usability verdict",
+      )
+    } finally {
+      // oxlint-disable-next-line no-restricted-globals -- Restore the original hook using the same reflective boundary.
+      Reflect.set(antigravityProvider, "isCredentialUsable", original)
+    }
+  })
+
+  test("a genuine per-row judgment failure on the fetch path keeps its not-usable handling (#3204)", async () => {
+    // ORACLE: only the contract-violation TypeError propagates; a hook
+    // that throws an ordinary judgment error still leaves the row
+    // not usable, so the fetch falls back to the aggregate result.
+    const original = antigravityProvider.isCredentialUsable
+    const row = {
+      id: "row-key",
+      integrationID: "google",
+      active: true,
+      value: { type: "key", key: "fixture-key" },
+    }
+    const ctx = {
+      credentials: [row],
+      disabledProviders: new Set<string>(),
+      instances: new Map(),
+      providerConfig: {},
+      fetchImpl: okFetch,
+      env: {},
+    }
+
+    try {
+      // oxlint-disable-next-line no-restricted-globals -- A hook whose judgment itself fails, without violating the sync contract.
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => {
+        throw new Error("judgment failed")
+      })
+      const results = await fetchQuotaForProviderInstances(ctx, "_antigravity")
+      expect(results).toHaveLength(1)
+      expect(results[0]?.ok).toBe(false)
+      expect(results[0]?.error).toBe("Not configured")
+    } finally {
+      // oxlint-disable-next-line no-restricted-globals -- Restore the original hook using the same reflective boundary.
+      Reflect.set(antigravityProvider, "isCredentialUsable", original)
+    }
+  })
+
   test("an OAuth refresh-token row on a google instance still belongs to antigravity", async () => {
     // Base "google" is claimed by _antigravity (OAuth rows) and by
     // google (API-key rows); resolution breaks the tie by row shape.
