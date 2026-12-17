@@ -222,6 +222,33 @@ export const Plugin = {
     // Every session starts with the session-start line (by default its creation date, time and
     // timezone). It is rendered from facts fixed at creation, so the system prompt stays cacheable,
     // and it is added to every request kind so warm-up requests share the same prefix.
+    // Fork ancestry is immutable after session creation, and context hooks run on every turn.
+    // Keep a small per-plugin cache so repeated requests for a fork do not reload its ancestors.
+    const forkRoots = new Map<SessionSchema.ID, SessionSchema.Info>()
+    const forkRoot = (current: SessionSchema.Info) =>
+      Effect.gen(function* () {
+        const cached = forkRoots.get(current.id)
+        if (cached) return cached
+        let source = current
+        const seen = new Set([current.id])
+        while (source.fork && !seen.has(source.fork.sessionID)) {
+          const parent = yield* ctx.session
+            .get({ sessionID: source.fork.sessionID })
+            .pipe(Effect.orElseSucceed(() => undefined))
+          if (
+            !parent ||
+            parent.location.directory !== current.location.directory ||
+            parent.location.workspaceID !== current.location.workspaceID
+          )
+            break
+          seen.add(parent.id)
+          source = parent
+        }
+        // Bound memory for long-lived plugin hosts with many distinct sessions.
+        if (forkRoots.size >= 512) forkRoots.delete(forkRoots.keys().next().value!)
+        forkRoots.set(current.id, source)
+        return source
+      })
     const sessionStart = (event: SessionHooks["context"], inherit = false) =>
       Effect.gen(function* () {
         const noticeID =
@@ -248,22 +275,8 @@ export const Plugin = {
             event.system.push(SystemPart.make(text))
             return
           }
-          const seen = new Set([current.id])
-          let source = current
           // A fork inherits its source's prefix. Follow fork links only: a regular child starts its own prefix.
-          while (source.fork && !seen.has(source.fork.sessionID)) {
-            const parent = yield* ctx.session
-              .get({ sessionID: source.fork.sessionID })
-              .pipe(Effect.orElseSucceed(() => undefined))
-            if (
-              !parent ||
-              parent.location.directory !== current.location.directory ||
-              parent.location.workspaceID !== current.location.workspaceID
-            )
-              break
-            seen.add(parent.id)
-            source = parent
-          }
+          const source = yield* forkRoot(current)
           const inherited =
             source.id === current.id
               ? undefined
