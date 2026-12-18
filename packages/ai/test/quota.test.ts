@@ -3281,19 +3281,78 @@ describe("google quota leg — per-project no-quota-surface probe (R33)", () => 
       ]]),
       providerConfig: {},
     }
+    const fetchCtx = {
+      ...ctx,
+      credentials: [{ ...row, integrationID: "google" }],
+      instances: new Map(),
+    }
 
     try {
       // oxlint-disable-next-line no-restricted-globals -- Deliberately violate the synchronous provider contract to test runtime rejection.
       Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.resolve(false))
       expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
+      await expect(fetchQuotaForProviderInstances(fetchCtx, antigravityProvider.providerId)).rejects.toThrow(
+        "non-boolean credential usability verdict",
+      )
 
       // oxlint-disable-next-line no-restricted-globals -- Genuine reflection installs a deliberately invalid asynchronous hook.
       Reflect.set(antigravityProvider, "isCredentialUsable", () => Promise.reject(new Error("async failure")))
       expect(() => listQuotaProviderCatalogue(ctx)).toThrow("non-boolean credential usability verdict")
+      await expect(fetchQuotaForProviderInstances(fetchCtx, antigravityProvider.providerId)).rejects.toThrow(
+        "non-boolean credential usability verdict",
+      )
       await Promise.resolve()
     } finally {
       // oxlint-disable-next-line no-restricted-globals -- Restore the original hook using the same reflective boundary.
       Reflect.set(antigravityProvider, "isCredentialUsable", original)
+    }
+  })
+
+  test("genuine credential judgment errors remain row-scoped", async () => {
+    const original = antigravityProvider.isCredentialUsable
+    const originalFetch = antigravityProvider.fetchQuota
+    const row = {
+      id: "row-key",
+      integrationID: "google.muse",
+      active: true,
+      value: { type: "key", key: "fixture-key" },
+    }
+    const ctx = {
+      credentials: [row],
+      disabledProviders: new Set<string>(),
+      instances: new Map([[
+        "google.muse",
+        { base: "google", name: "Google AI Studio (Gemini Free - Muse project)" },
+      ]]),
+      providerConfig: {},
+      fetchImpl: async () => new Response("{}"),
+    }
+    const fetchCtx = {
+      ...ctx,
+      credentials: [{ ...row, integrationID: "google" }],
+      instances: new Map(),
+    }
+
+    try {
+      // oxlint-disable-next-line no-restricted-globals -- Inject a genuine row-judgment failure.
+      Reflect.set(antigravityProvider, "isCredentialUsable", () => {
+        throw new Error("credential judgment failed")
+      })
+      // oxlint-disable-next-line no-restricted-globals -- Replace fallback network/keyring work with a deterministic row result.
+      Reflect.set(antigravityProvider, "fetchQuota", async () => ({
+        providerId: antigravityProvider.providerId,
+        providerName: antigravityProvider.providerName,
+        ok: false,
+        configured: false,
+        error: "Not configured",
+      }))
+      const results = await fetchQuotaForProviderInstances(fetchCtx, antigravityProvider.providerId)
+      expect(results[0]?.configured).toBe(false)
+    } finally {
+      // oxlint-disable-next-line no-restricted-globals -- Restore the provider hook after injection.
+      Reflect.set(antigravityProvider, "isCredentialUsable", original)
+      // oxlint-disable-next-line no-restricted-globals -- Restore the provider fallback after injection.
+      Reflect.set(antigravityProvider, "fetchQuota", originalFetch)
     }
   })
 
