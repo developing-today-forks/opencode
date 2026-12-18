@@ -706,7 +706,7 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
         ).pipe(Effect.exit)
         if (Exit.isFailure(decodedPart)) {
           // Malformed stored data may be dropped, but cancellation must abort the repair write.
-          if (Cause.hasInterrupts(decodedPart.cause)) return yield* Effect.failCause(decodedPart.cause)
+          if (Cause.hasInterrupts(decodedPart.cause)) return yield* Effect.interrupt
           dropped.push(index)
           continue
         }
