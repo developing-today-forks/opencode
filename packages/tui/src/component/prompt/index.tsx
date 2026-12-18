@@ -67,6 +67,7 @@ import {
   submitVoiceTranscription,
   submitVoiceTranscriptionStream,
   loadVoiceFile,
+  readVoiceRecording,
   voiceMediaType,
   voicePrivacyNotice,
   voiceRegistration,
@@ -311,15 +312,17 @@ export function Prompt(props: PromptProps) {
     if (!voiceMachine || !file) return
     const elapsed = voice().elapsedSeconds
     // The recorder finalizes the WAV on SIGINT; poll briefly for a
-    // non-header-sized file before reading it back.
-    let bytes: Buffer | undefined
+    // non-header-sized file. readVoiceRecording stats the file and
+    // checks the upload cap before reading, so an oversized recording
+    // is rejected from its size without ever being buffered in full.
+    let loaded: Awaited<ReturnType<typeof readVoiceRecording>> | undefined
     for (let attempt = 0; attempt < 10; attempt++) {
-      bytes = await readFile(file).catch(() => undefined)
-      if (bytes && bytes.length > 44) break
+      loaded = await readVoiceRecording(voiceMachine.registration, file, { stat, read: readFile })
+      if (!("pending" in loaded)) break
       await new Promise((resolve) => setTimeout(resolve, 200))
     }
     void unlink(file).catch(() => {})
-    if (!bytes || bytes.length === 0) {
+    if (!loaded || "pending" in loaded) {
       setVoice(
         voiceMachine.fail(
           "The recorder produced no audio. Check microphone access and try again, or attach an audio file with /voice-file.",
@@ -327,11 +330,15 @@ export function Prompt(props: PromptProps) {
       )
       return
     }
+    if ("problem" in loaded) {
+      setVoice(voiceMachine.fail(loaded.problem))
+      return
+    }
     setVoice(
       voiceMachine.finishRecording({
         name: "microphone recording (wav)",
         mediaType: "audio/wav",
-        bytes: new Uint8Array(bytes),
+        bytes: loaded.bytes,
         source: "recording",
         durationSeconds: elapsed,
       }),

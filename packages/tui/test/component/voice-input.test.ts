@@ -10,6 +10,7 @@ import {
   submitVoiceTranscriptionStream,
   VOICE_RESPONSE_MAX_BYTES,
   loadVoiceFile,
+  readVoiceRecording,
   validateVoiceAudio,
   voiceMediaType,
   voicePrivacyNotice,
@@ -111,6 +112,60 @@ describe("/voice-file loading (§5.1/§5.2 pre-read cap check)", () => {
       },
     })
     expect("problem" in loaded && loaded.problem).toContain("Could not read")
+    expect(reads).toBe(0)
+  })
+})
+
+describe("stopped-recording loading (§6.1 pre-read cap check, #3111)", () => {
+  test("an oversized recording is rejected from its stat size before read is ever called", async () => {
+    let reads = 0
+    const loaded = await readVoiceRecording(registration, "/tmp/recording.wav", {
+      stat: async () => ({ size: 101 * 1024 * 1024 }),
+      read: async () => {
+        reads++
+        return new Uint8Array(101 * 1024 * 1024)
+      },
+    })
+    expect("problem" in loaded && loaded.problem).toContain("25 MiB")
+    expect(reads).toBe(0)
+  })
+
+  test("an in-cap recording is read and reaches review via finishRecording", async () => {
+    const loaded = await readVoiceRecording(registration, "/tmp/recording.wav", {
+      stat: async () => ({ size: 4 + 44 }),
+      read: async () => new Uint8Array(4 + 44),
+    })
+    expect("bytes" in loaded).toBe(true)
+    if (!("bytes" in loaded)) return
+    const machine = new VoiceInputMachine(registration)
+    machine.startRecording()
+    const snapshot = machine.finishRecording({
+      name: "microphone recording (wav)",
+      mediaType: "audio/wav",
+      bytes: loaded.bytes,
+      source: "recording",
+    })
+    expect(snapshot.state).toBe("reviewing")
+  })
+
+  test("a header-sized or missing recording is pending, never read", async () => {
+    let reads = 0
+    const io = {
+      stat: async () => ({ size: 44 }),
+      read: async () => {
+        reads++
+        return new Uint8Array(44)
+      },
+    }
+    expect(await readVoiceRecording(registration, "/tmp/recording.wav", io)).toEqual({ pending: true })
+    expect(
+      await readVoiceRecording(registration, "/tmp/recording.wav", {
+        ...io,
+        stat: async () => {
+          throw new Error("ENOENT")
+        },
+      }),
+    ).toEqual({ pending: true })
     expect(reads).toBe(0)
   })
 })
