@@ -2,7 +2,7 @@ export * as SessionProjector from "./projector.js"
 
 import { castDraft, produce, type WritableDraft } from "immer"
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm"
-import { DateTime, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Cause, DateTime, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import path from "path"
 import { Config } from "../config.js"
 import { Database } from "../database/database.js"
@@ -25,6 +25,7 @@ import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builde
 import { Slug } from "../util/slug.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Money } from "@opencode/schema/money"
+import { SessionLegacy } from "@opencode/schema/session-legacy"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import { Worktree } from "@opencode/schema/worktree"
 import { Project } from "@opencode/schema/project"
@@ -685,19 +686,50 @@ function partRowWrites(db: DatabaseService, event: MessageEvent): Writes {
       .pipe(Effect.orDie)
     if (!full) return
     const decoded = yield* SessionHistory.decodeMessageRow(full).pipe(Effect.catch(() => Effect.succeed(undefined)))
-    const inlineData =
+    const hasInlineContent =
       !decoded &&
       typeof full.data === "object" &&
       full.data !== null &&
       !Array.isArray(full.data) &&
       "content" in full.data
-        ? { ...full.data, content: [] }
-        : undefined
-    const repaired = inlineData
+    // A mixed content array repairs per part (#3190): parts that decode on their own are
+    // kept, only the undecodable ones are dropped, and the drop is logged with the message
+    // ID and the dropped indices instead of silently clearing the whole array.
+    let salvaged: Array<unknown> | undefined
+    const rawContent = hasInlineContent ? (full.data as { content?: unknown }).content : undefined
+    if (Array.isArray(rawContent)) {
+      salvaged = []
+      const dropped: Array<number> = []
+      for (const [index, part] of rawContent.entries()) {
+        const decodedPart = yield* Schema.decodeUnknownEffect(SessionMessage.AssistantContent)(
+          SessionLegacy.part(part),
+        ).pipe(Effect.exit)
+        if (Exit.isFailure(decodedPart)) {
+          // Malformed stored data may be dropped, but cancellation must abort the repair write.
+          if (Cause.hasInterrupts(decodedPart.cause)) return yield* Effect.interrupt
+          dropped.push(index)
+          continue
+        }
+        salvaged.push(SessionHistory.encodePart(decodedPart.value))
+      }
+      if (dropped.length > 0)
+        yield* Effect.logWarning("session projector dropped undecodable inline assistant parts", {
+          messageID,
+          dropped,
+        })
+    }
+    let inlineData = hasInlineContent ? { ...full.data, content: salvaged ?? [] } : undefined
+    let repaired = inlineData
       ? yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
           Effect.catch(() => Effect.succeed(undefined)),
         )
       : undefined
+    if (inlineData && !repaired && salvaged !== undefined) {
+      inlineData = { ...full.data, content: [] }
+      repaired = yield* SessionHistory.decodeMessageRow({ ...full, data: inlineData }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      )
+    }
     if (!decoded && !repaired) return
     if (inlineData && repaired) {
       yield* db
