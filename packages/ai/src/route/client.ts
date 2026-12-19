@@ -51,6 +51,8 @@ export interface StreamOptions {
    * propagates, so callers can read its HTTP status, headers and rate-limit details. A throwing
    * observer never breaks the request it observes. */
   readonly onRejected?: (error: AIError) => void
+  /** Buffered generation only: observes usage when the finish event is folded, before the stream settles. */
+  readonly onFinishUsage?: (usage: TextResponse["usage"]) => void
 }
 
 export interface StreamMethod {
@@ -473,7 +475,12 @@ export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
-      Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
+      Stream.runForEach((event) =>
+        Effect.sync(() => {
+          state = ResponseFold.reduce(state, event)
+          if (event.type === "finish") options?.onFinishUsage?.(state.usage)
+        }),
+      ),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
     if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)

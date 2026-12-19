@@ -20,6 +20,7 @@ import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
 import { IntegrationConnection } from "@opencode/core/integration/connection"
 import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelRoute } from "@opencode/core/model-route"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
@@ -27,7 +28,7 @@ import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
-import { Effect, Exit, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
@@ -231,8 +232,9 @@ retryIt.effect("retries a stateless call the provider never received", () =>
           }),
         }),
       ),
-      TestLLM.text("Fresh answer", "success"),
+      TestLLM.textWithUsage("Fresh answer", "success", 5),
     )
+    const before = ModelRoute.usageOf(reference).day
     const result = yield* generate
       .text({ prompt: "Answer privately", model: reference })
       .pipe(Effect.forkChild({ startImmediately: true }))
@@ -243,6 +245,47 @@ retryIt.effect("retries a stateless call the provider never received", () =>
     expect(requests).toHaveLength(2)
     expect(requests[1]).toBe(requests[0])
     expect(attempts.map((row) => row.outcome)).toEqual(["success"])
+    expect(attempts[0]?.pricing_evidence?.usage).toEqual([{ inputTokens: 5, nonCachedInputTokens: 5 }])
+    expect(ModelRoute.usageOf(reference).day).toEqual({ requests: before.requests + 1, tokens: before.tokens + 5 })
+  }),
+)
+
+retryIt.effect("records one stateless attempt interrupted after receiving finish usage", () =>
+  Effect.gen(function* () {
+    const attempts: ModelRouteLog.Attempt[] = []
+    ModelRouteLog.setSink((event) => {
+      if (event.kind === "attempt") attempts.push(event.row)
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
+    const generate = yield* Generate.Service
+    const llm = yield* TestLLM.Test
+    const received = yield* Deferred.make<void>()
+    yield* llm.push(
+      Stream.concat(
+        Stream.fromIterable(
+          TestLLM.complete({
+            reason: "stop",
+            usage: { inputTokens: 5, nonCachedInputTokens: 5, outputTokens: 2, cost: 0.125 },
+          }),
+        ),
+        Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
+      ),
+    )
+    const before = ModelRoute.usageOf(reference).day
+    const fiber = yield* generate.text({ prompt: "Answer privately", model: reference }).pipe(Effect.forkChild)
+    yield* Deferred.await(received)
+    yield* Fiber.interrupt(fiber)
+
+    expect(yield* llm.requests()).toHaveLength(1)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toMatchObject({
+      outcome: "interrupted",
+      tokens_input: 5,
+      tokens_output: 2,
+      cost_usd: 0.125,
+      pricing_evidence: { source: "provider", usage: [{ inputTokens: 5, outputTokens: 2, cost: 0.125 }] },
+    })
+    expect(ModelRoute.usageOf(reference).day).toEqual({ requests: before.requests + 1, tokens: before.tokens + 7 })
   }),
 )
 

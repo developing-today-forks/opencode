@@ -185,17 +185,32 @@ export const observer = (
   onRateLimit: (snapshot: RateLimitSnapshot) => void = () => {},
 ) => {
   const seen = observeRateLimits(onRateLimit)
+  let finishUsage: Usage | undefined
+  const options = (base: StreamOptions): StreamOptions => ({
+    ...base,
+    onResponse: (http: HttpContext) => {
+      base.onResponse?.(http)
+      seen.options({}).onResponse?.(http)
+    },
+  })
   return {
     get snapshot() {
       return seen.snapshot
     },
-    options: (base: StreamOptions): StreamOptions => ({
-      ...base,
-      onResponse: (http: HttpContext) => {
-        base.onResponse?.(http)
-        seen.options({}).onResponse?.(http)
-      },
-    }),
+    options,
+    get finishUsage() {
+      return finishUsage
+    },
+    bufferedOptions: (base: StreamOptions): StreamOptions => {
+      finishUsage = undefined
+      return {
+        ...options(base),
+        onFinishUsage: (usage) => {
+          finishUsage = usage
+          base.onFinishUsage?.(usage)
+        },
+      }
+    },
     /** Records the attempt. `failure` is the reason the request failed, if it did. */
     done: (
       outcome: "success" | "failure" | "timeout" | "interrupted" | "hedged-out",

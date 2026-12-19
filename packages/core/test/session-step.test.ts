@@ -31,6 +31,7 @@ import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { StepFailedError } from "@opencode/core/session/error"
 import { Model } from "@opencode/core/model"
@@ -47,6 +48,7 @@ import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -375,7 +377,7 @@ it.live(`hedges to the next target and records the losing leg with ${measured ? 
       reason: "stop",
       usage: { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 2 },
     }) : [])))
-    yield* llm.push(TestLLM.text("from the hedge", "t1"))
+    yield* llm.push(TestLLM.textWithUsage("from the hedge", "t1", 3))
 
     const result = yield* steps
       .attempt({
@@ -417,6 +419,8 @@ it.live(`hedges to the next target and records the losing leg with ${measured ? 
     // The cancelled primary counts once; the prompt estimate is a fallback only.
     expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: measured ? 102 : 1_234 })
     const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
+    expect(attempts.map((row) => row.outcome)).toEqual(["hedged-out", "success"])
+    expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 1, tokens: 3 })
     const lost = attempts.find((row) => row.outcome === "hedged-out")
     expect(lost).toMatchObject({
       provider_id: "openai",
@@ -582,11 +586,16 @@ it.live("a capped primary hedges to the next target when it stays silent, and ga
   }),
 )
 
-it.live("releases the hedge slot when the attempt is interrupted while the race is pending (#2417)", () =>
+it.effect("records admitted legs once and releases hedge slots when interrupted before a winner (#2417)", () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
     ModelRoute.resetHealth()
+    const attempts: ModelRouteLog.Attempt[] = []
+    ModelRouteLog.setSink((event) => {
+      if (event.kind === "attempt") attempts.push(event.row)
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
     const offMembershipLimits = ModelRoute.onMembershipLimits(
       () => ({ concurrent: 10, requestsPerMinute: 100 }),
       "/project",
@@ -653,10 +662,22 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
       }),
       membership: { providerID: "openai" },
     }
-    // Neither leg ever answers: the race stays pending, holding the hedge
-    // leg's slot, until the attempt is interrupted.
-    yield* llm.push(TestLLM.hangAfter())
-    yield* llm.push(TestLLM.hangAfter())
+    // A finish alone does not select a winner. Signal only after the consumer has seen it.
+    const primaryReceived = yield* Deferred.make<void>()
+    const hedgeReceived = yield* Deferred.make<void>()
+    yield* llm.push(
+      ...[primaryReceived, hedgeReceived].map((received, index) =>
+        Stream.concat(
+          Stream.fromIterable(
+            TestLLM.complete({
+              reason: "stop",
+              usage: { inputTokens: 5 + index, nonCachedInputTokens: 5 + index, outputTokens: 2 },
+            }),
+          ),
+          Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
+        ),
+      ),
+    )
 
     const fiber = yield* steps
       .attempt({
@@ -674,6 +695,7 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
         retry: (_cause, _error, retry) =>
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         estimatedInputTokens: 1_234,
+        routeBudget: SessionRunnerRetry.routeBudget(),
         prepareFor: (next) =>
           Effect.succeed({
             retry: () => Effect.void,
@@ -687,14 +709,11 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
       })
       .pipe(Effect.exit, Effect.forkScoped)
 
-    // Wait until the hedge has actually started and taken its slot: the
-    // leak under test is precisely that slot, acquired inside the race.
-    let held = false
-    for (let waited = 0; waited < 5_000 && !held; waited += 25) {
-      held = ModelRoute.membershipSnapshot("anthropic").inFlight === 1
-      if (!held) yield* Effect.sleep("25 millis")
-    }
-    expect(held).toBe(true)
+    yield* Deferred.await(primaryReceived)
+    yield* TestClock.adjust("60 millis")
+    yield* Deferred.await(hedgeReceived)
+    expect(yield* llm.requests()).toHaveLength(2)
+    expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(1)
     expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(1)
 
     yield* Fiber.interrupt(fiber)
@@ -704,6 +723,27 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
     // leaking the slot for the process lifetime.
     expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(0)
     expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(0)
+    expect(attempts).toHaveLength(2)
+    expect(attempts.find((row) => row.model_id === "primary")).toMatchObject({
+      outcome: "interrupted",
+      hedged: true,
+      tokens_input: 5,
+      tokens_output: 2,
+      tokens_estimated: false,
+      cost_usd: 0.000009,
+      pricing_evidence: { source: "catalog", usage: [{ inputTokens: 5, outputTokens: 2 }] },
+    })
+    expect(attempts.find((row) => row.model_id === "backup")).toMatchObject({
+      outcome: "interrupted",
+      hedged: true,
+      tokens_input: 6,
+      tokens_output: 2,
+      tokens_estimated: false,
+      cost_usd: 0.00001,
+      pricing_evidence: { source: "catalog", usage: [{ inputTokens: 6, outputTokens: 2 }] },
+    })
+    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: 7 })
+    expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 1, tokens: 8 })
   }),
 )
 

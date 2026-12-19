@@ -142,7 +142,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           },
           (snapshot) => ModelRoute.observeRateLimit(model.ref, snapshot, Date.now(), model.routing?.credentialID),
         )
-        return llm.generate(request, observed.options(prepared.prepared.options)).pipe(
+        return llm.generate(request, observed.bufferedOptions(prepared.prepared.options)).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
               const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
@@ -151,13 +151,14 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
                 : failure instanceof AIError
                   ? failure.partial
                   : undefined
-              const tokens = response?.usage && SessionUsage.tokens(response.usage)
+              const usage = response?.usage ?? (Exit.hasInterrupts(exit) ? observed.finishUsage : undefined)
+              const tokens = usage && SessionUsage.tokens(usage)
               observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
                 failure,
                 outputStarted: response !== undefined && Message.text(response.message).length > 0,
                 firstOutputAt: response === undefined ? undefined : startedAt,
                 tokens,
-                usage: Exit.isSuccess(exit) || response?.usage !== undefined ? [response?.usage] : [],
+                usage: Exit.isSuccess(exit) || usage !== undefined ? [usage] : [],
               })
               ModelRoute.recordRequest(model.ref, tokens)
             }),

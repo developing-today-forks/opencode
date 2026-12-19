@@ -1532,8 +1532,42 @@ export const make = Effect.gen(function* () {
     const releaseHedgeSlots = () => {
       for (const slot of hedgeSlots.splice(0)) SessionMembershipGate.release(slot.membership, slot.result)
     }
+    const recordUnselected = (
+      model: SessionRunnerModel.Resolved,
+      state: ReturnType<typeof request>["state"],
+      startedAt: number,
+      elapsedMs: number,
+      outcome: "interrupted" | "hedged-out",
+      estimatedInputTokens?: number,
+    ) => {
+      const accounting = ModelRouteLog.accounting(state.finish ? [state.finish.usage] : [], model.cost, estimatedInputTokens)
+      ModelRoute.recordUsage(model.ref, ModelRouteLog.attemptTokens(accounting))
+      ModelRouteLog.record({
+        kind: "attempt",
+        row: {
+          time_started: startedAt,
+          time_ended: Date.now(),
+          session_id: input.sessionID,
+          assistant_message_id: input.assistantMessageID,
+          route_id: routing.routeID,
+          provider_id: model.ref.providerID,
+          model_id: model.ref.id,
+          variant: model.ref.variant,
+          credential_id: model.servingCredentialID ?? model.routing?.credentialID,
+          outcome,
+          hedged: true,
+          output_started: false,
+          response_ms: elapsedMs,
+          ...accounting,
+          continuation_index: input.continuation?.index,
+        },
+        continuationOfMessageID: input.continuation?.of,
+      })
+    }
     return yield* Effect.gen(function* () {
       const primary = request(input, primaryLimit)
+      const primaryStartedAt = Date.now()
+      let backup: { model: SessionRunnerModel.Resolved; state: typeof primary.state; startedAt: number } | undefined
       const start = Effect.gen(function* () {
         if (input.routeBudget && (yield* input.routeBudget.exhausted())) return Option.none()
         const next = yield* (routing.origin ? routing.origin() : routing.fallback())
@@ -1558,6 +1592,7 @@ export const make = Effect.gen(function* () {
                 },
               })
             })
+            backup = { model: next, state: hedge.state, startedAt: Date.now() }
             return Option.some({
               value: { model: next, prepared, rateLimit, state: hedge.state },
               stream: hedge.stream,
@@ -1576,7 +1611,20 @@ export const make = Effect.gen(function* () {
         // No next target, or one that cannot be prepared, simply means there is nothing to hedge with.
         // A session that just moved races its origin, where its cache is, rather than the next fallback.
         start: (input.routeBudget?.within(start) ?? start).pipe(Effect.orElseSucceed(() => Option.none())),
-      })
+      }).pipe(
+        // Only the unresolved race owns this cleanup. Once it returns, the normal loser
+        // and winner paths own their accounting. Cancellation alone is not usage evidence.
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            for (const leg of [{ model: input.model, state: primary.state, startedAt: primaryStartedAt }, backup]) {
+              if (!leg) continue
+              SessionRunnerModel.releaseProbe(leg.model)
+              if (leg.state.admitted && leg.state.finish?.usage !== undefined)
+                recordUnselected(leg.model, leg.state, leg.startedAt, Date.now() - leg.startedAt, "interrupted")
+            }
+          }),
+        ),
+      )
       const hedge = raced.hedgeValue
       if (hedge) {
         // The target that lost: the primary when the hedge answered first, otherwise the hedge.
@@ -1585,33 +1633,14 @@ export const make = Effect.gen(function* () {
         SessionRunnerModel.releaseProbe(loser)
         if (state.admitted) {
           if (!state.expired) ModelRoute.slow(loser.ref, routing.policy, Date.now(), loser.ref.variant)
-          const accounting = ModelRouteLog.accounting(
-            state.finish ? [state.finish.usage] : [],
-            loser.cost,
+          recordUnselected(
+            loser,
+            state,
+            Date.now() - raced.loserElapsedMs,
+            raced.loserElapsedMs,
+            state.expired ? "interrupted" : "hedged-out",
             input.estimatedInputTokens,
           )
-          ModelRoute.recordUsage(loser.ref, ModelRouteLog.attemptTokens(accounting))
-          ModelRouteLog.record({
-            kind: "attempt",
-            row: {
-              time_started: Date.now() - raced.loserElapsedMs,
-              time_ended: Date.now(),
-              session_id: input.sessionID,
-              assistant_message_id: input.assistantMessageID,
-              route_id: routing.routeID,
-              provider_id: loser.ref.providerID,
-              model_id: loser.ref.id,
-              variant: loser.ref.variant,
-              credential_id: loser.servingCredentialID ?? loser.routing?.credentialID,
-              outcome: state.expired ? "interrupted" : "hedged-out",
-              hedged: true,
-              output_started: false,
-              response_ms: raced.loserElapsedMs,
-              ...accounting,
-              continuation_index: input.continuation?.index,
-            },
-            continuationOfMessageID: input.continuation?.of,
-          })
         }
       }
       const winner = raced.winner === "hedge" ? raced.value : undefined

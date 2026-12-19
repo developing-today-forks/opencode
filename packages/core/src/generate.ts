@@ -603,13 +603,13 @@ export const layer = Layer.effect(
       // A one-shot retry only repeats calls the provider did not run, so only the settled call is ledgered.
       const started = Date.now()
       const observed = observe(resolved)
-      const call = llm.generate(request, observed.options({}))
+      const call = Effect.suspend(() => llm.generate(request, observed.bufferedOptions({})))
       return yield* (oneShot ? call.pipe(ModelRetry.retryOneShot) : call).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
             const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
             const response = Exit.isSuccess(exit) ? exit.value : failure instanceof AIError ? failure.partial : undefined
-            const usage = response?.usage
+            const usage = response?.usage ?? (Exit.hasInterrupts(exit) ? observed.finishUsage : undefined)
             const tokens = tokensOf(usage)
             observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
               failure,
