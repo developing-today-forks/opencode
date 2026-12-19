@@ -107,13 +107,25 @@ const ONE_SHOT_RETRIES = 3
 // Only codes that fail before a connection exists: a dropped interface or route can also fail a response already being read.
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
+const isPreSendCode = (code: string | undefined) => code !== undefined && NOT_SENT_CODES.has(code)
+
+/** Positive transport evidence of non-delivery, narrower than one-shot retry eligibility. */
+export const isNotSent = (error: AIError) => {
+  const reason = error.reason
+  return (
+    reason._tag === "Transport" &&
+    (reason.delivery === "not-sent" ||
+      (reason.delivery === undefined && reason.operation === "request" && isPreSendCode(reason.code)))
+  )
+}
+
 const notRun = (error: AIError) => {
   if (error.retryHint !== undefined) return error.retryHint
   const reason = error.reason
   if (reason._tag === "RateLimit") return true
   if (reason._tag === "ProviderInternal") return reason.http?.status === 503 || reason.http?.status === 529
   if (reason._tag === "Transport")
-    return reason.delivery === "not-sent" || (reason.code !== undefined && NOT_SENT_CODES.has(reason.code))
+    return reason.delivery === "not-sent" || isPreSendCode(reason.code)
   return false
 }
 

@@ -1,7 +1,7 @@
 export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
-import { AI, AIError, Message, SystemPart, type TextResponse } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Cause, Effect, Exit, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
@@ -126,59 +126,69 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     })
     // Each attempt is one routed request, observed for route health and usage like a step's.
     const model = prepared.model
-    const observed = ModelRouteLog.observer(
-      {
-        routeID: model.routing?.routeID ?? "",
-        providerID: model.ref.providerID,
-        modelID: model.ref.id,
-        variant: model.ref.variant,
-        credentialID: model.servingCredentialID ?? model.routing?.credentialID,
-        sessionID: prepared.session.id,
-        startedAt: Date.now(),
-        costs: model.cost,
-      },
-      (snapshot) => ModelRoute.observeRateLimit(model.ref, snapshot, Date.now(), model.routing?.credentialID),
-    )
-    const started = Date.now()
-    const observe = <A extends TextResponse, E, R>(request: Effect.Effect<A, E, R>) =>
-      request.pipe(
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            const outcome = Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure"
-            const tokens = Exit.isSuccess(exit) ? responseTokens(exit.value) : undefined
-            observed.done(outcome as "success" | "failure" | "interrupted", {
-              failure: Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause),
-              outputStarted: Exit.isSuccess(exit) && Message.text(exit.value.message).length > 0,
-              firstOutputAt: Exit.isSuccess(exit) ? started : undefined,
-              tokens,
-              usage: Exit.isSuccess(exit) ? [exit.value.usage] : undefined,
-            })
-            ModelRoute.recordRequest(model.ref, tokens)
-          }),
-        ),
-      )
-    const send = observe(llm.generate(prepared.prepared.request, observed.options(prepared.prepared.options))).pipe(
-      ModelRetry.retry,
-    )
+    const observe = (request: typeof prepared.prepared.request) =>
+      Effect.suspend(() => {
+        const startedAt = Date.now()
+        const observed = ModelRouteLog.observer(
+          {
+            routeID: model.routing?.routeID ?? "",
+            providerID: model.ref.providerID,
+            modelID: model.ref.id,
+            variant: model.ref.variant,
+            credentialID: model.servingCredentialID ?? model.routing?.credentialID,
+            sessionID: prepared.session.id,
+            startedAt,
+            costs: model.cost,
+          },
+          (snapshot) => ModelRoute.observeRateLimit(model.ref, snapshot, Date.now(), model.routing?.credentialID),
+        )
+        return llm.generate(request, observed.bufferedOptions(prepared.prepared.options)).pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+              const response = Exit.isSuccess(exit)
+                ? exit.value
+                : failure instanceof AIError
+                  ? failure.partial
+                  : undefined
+              const usage = response?.usage ?? (Exit.hasInterrupts(exit) ? observed.finishUsage : undefined)
+              if (
+                response === undefined &&
+                observed.finishUsage === undefined &&
+                failure instanceof AIError &&
+                ModelRetry.isNotSent(failure)
+              )
+                return
+              const countedTokens = observed.done(
+                Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure",
+                {
+                  failure,
+                  outputStarted: response !== undefined && Message.text(response.message).length > 0,
+                  firstOutputAt: response === undefined ? undefined : startedAt,
+                  tokens: usage && SessionUsage.tokens(usage),
+                  usage: Exit.isSuccess(exit) || usage !== undefined ? [usage] : [],
+                },
+              )
+              ModelRoute.recordUsage(model.ref, countedTokens)
+            }),
+          ),
+        )
+      }).pipe(ModelRetry.retry)
+    const send = observe(prepared.prepared.request)
     // Providers or gateways that only accept tool_choice: "auto" reject named toolChoice (#45953). Fall back once to
     // "auto" with only the output tool offered, nudging the model to call it.
     const response = yield* input.output === undefined
       ? send
       : send.pipe(
           Effect.catchIf(isToolChoiceRejected, () =>
-            observe(
-              llm.generate(
-                {
-                  ...prepared.prepared.request,
-                  toolChoice: { type: "auto" },
-                  system: [
-                    ...prepared.prepared.request.system,
-                    SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
-                  ],
-                },
-                observed.options(prepared.prepared.options),
-              ),
-            ).pipe(ModelRetry.retry),
+            observe({
+              ...prepared.prepared.request,
+              toolChoice: { type: "auto" },
+              system: [
+                ...prepared.prepared.request.system,
+                SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
+              ],
+            }),
           ),
         )
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
@@ -190,11 +200,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
   }).pipe(instances.provide(input.session))
 })
-
-const responseTokens = (response: TextResponse) => {
-  const usage = response.usage
-  return usage && SessionUsage.tokens(usage)
-}
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false

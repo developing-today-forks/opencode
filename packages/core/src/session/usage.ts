@@ -109,7 +109,10 @@ export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]):
   if (!hasTokens(usage) || usage.nonCachedInputTokens === undefined) return
   const billed = tokens(usage)
   const context = usage.contextTokens === undefined ? undefined : safe(usage.contextTokens)
-  if (!selectCost(costs, billed, context)) return
+  const rate = selectCost(costs, billed, context)
+  // A priced output bucket needs the inclusive output count. An absent total
+  // on a partial response is not evidence that nothing was generated.
+  if (!rate || (rate.output > 0 && usage.outputTokens === undefined)) return
   return calculateCost(costs, billed, context)
 }
 

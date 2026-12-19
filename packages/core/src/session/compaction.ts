@@ -896,13 +896,13 @@ export const layer = Layer.effect(
       }).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
+            const tokens = observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
               failure: Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined,
               outputStarted: textOf(exit).length > 0,
               tokens: usage?.tokens,
               usage: rawUsage,
             })
-            ModelRoute.recordRequest(context.model.ref, usage?.tokens)
+            ModelRoute.recordUsage(context.model.ref, tokens)
           }),
         ),
       )

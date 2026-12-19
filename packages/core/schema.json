@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9b75415c-c884-4984-9933-1145fb4e0ab4",
-  "prevIds": ["00000000-0000-0000-0000-000000000000"],
+  "id": "15fe5e32-9b4d-4f1f-a928-66b7e44389f5",
+  "prevIds": ["9b75415c-c884-4984-9933-1145fb4e0ab4"],
   "ddl": [
     {
       "name": "account_state",
@@ -1913,6 +1913,16 @@
       "default": null,
       "generated": null,
       "name": "cost_usd",
+      "entityType": "columns",
+      "table": "route_attempt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "pricing_evidence",
       "entityType": "columns",
       "table": "route_attempt"
     },

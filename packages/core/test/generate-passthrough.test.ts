@@ -10,6 +10,7 @@ import { ModelResolver, type Resolved } from "@opencode/core/model-resolver"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { ID, Info, Model, Ref } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
+import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
@@ -18,6 +19,13 @@ import { testEffect } from "./lib/effect"
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
+  cost: [
+    {
+      input: Money.USDPerMillionTokens.make(2),
+      output: Money.USDPerMillionTokens.make(10),
+      cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(2.5) },
+    },
+  ],
 })
 const ref = Ref.make({ providerID: selected.providerID, id: selected.id })
 
@@ -58,7 +66,7 @@ const bodyTextOf = (request: HttpClientRequest.HttpClientRequest): string => {
   return ""
 }
 
-const chatSSE = (text: string) =>
+const chatSSE = (text: string, cost?: number) =>
   new Response(
     `data: ${JSON.stringify({
       id: "completion",
@@ -66,7 +74,7 @@ const chatSSE = (text: string) =>
       created: 1,
       model: "gemini",
       choices: [{ index: 0, delta: { content: text }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, cost },
     })}\n\ndata: [DONE]\n\n`,
     { headers: { "content-type": "text/event-stream" } },
   )
@@ -251,7 +259,15 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
         outcome: "success",
         tokens_input: 5,
         tokens_output: 2,
+        cost_usd: 0.00003, // 5 × $2/M + 2 × $10/M
+        pricing_evidence: {
+          source: "catalog",
+          catalog: selected.cost,
+          usage: [{ inputTokens: 5, outputTokens: 2, totalTokens: 7 }],
+        },
       })
+      expect(attempts[0]?.tokens_cache_write).toBe(0) // The measured five fresh tokens account for the whole prompt.
+      expect(attempts[0]?.pricing_evidence?.usage[0]?.cacheWriteInputTokens).toBeUndefined()
       expect(attempts[0]?.session_id).toBeUndefined()
     }),
   )
@@ -273,7 +289,25 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
       expect(list.at(-1)?.type).toBe("finish")
       expect(bodies.at(-1)).toBe(rawChat)
       expect(attempts).toHaveLength(1)
-      expect(attempts[0]?.outcome).toBe("success")
+      expect(attempts[0]).toMatchObject({
+        outcome: "success",
+        cost_usd: 0.00003,
+        pricing_evidence: { source: "catalog", catalog: selected.cost, usage: [{ inputTokens: 5, outputTokens: 2 }] },
+      })
+    }),
+  )
+}
+
+{
+  const { it } = setup(chatRuntime, () => chatSSE("OK", 0))
+  it.effect("preserves a provider-reported zero on a streamed façade attempt", () =>
+    Effect.gen(function* () {
+      const generate = yield* Generate.Service
+      const { attempts } = yield* capturing(
+        generate.stream({ model: ref, messages: [Message.user("hi")] }).pipe(Stream.runDrain),
+      )
+      expect(attempts).toHaveLength(1)
+      expect(attempts[0]).toMatchObject({ cost_usd: 0, pricing_evidence: { source: "provider", usage: [{ cost: 0 }] } })
     }),
   )
 }

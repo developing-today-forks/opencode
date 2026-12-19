@@ -84,6 +84,7 @@ import m81 from "./migration/20261201211559_inbox_wake_on_restart.js"
 import m82 from "./migration/20261202041631_blob_hash.js"
 import m83 from "./migration/20261202051500_blob_hash_cleanup.js"
 import m84 from "./migration/20261203211648_session_parent_time_updated.js"
+import m85 from "./migration/20261219003652_route_attempt_pricing_evidence.js"
 
 export const migrations = [
   m00,
@@ -171,4 +172,5 @@ export const migrations = [
   m82,
   m83,
   m84,
+  m85,
 ] satisfies DatabaseMigration.Migration[]
