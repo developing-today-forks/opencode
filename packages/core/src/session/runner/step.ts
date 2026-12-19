@@ -46,6 +46,7 @@ import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { Location } from "../../location.js"
+import { ModelRetry } from "../../model-retry.js"
 import { ModelRoute } from "../../model-route.js"
 import { ModelRouteAutonomy } from "../../model-route-autonomy.js"
 import { ModelRouteLimits } from "../../model-route-limits.js"
@@ -523,7 +524,13 @@ export const make = Effect.gen(function* () {
         Stream.tapError((error) =>
           Effect.sync(() => {
             // Only positive evidence of non-delivery can undo the start marker.
-            if (!state.finish && error.reason._tag === "Transport" && error.reason.delivery === "not-sent")
+            const reason = error.reason
+            if (
+              !state.finish &&
+              reason._tag === "Transport" &&
+              (reason.delivery === "not-sent" ||
+                (reason.delivery === undefined && reason.operation === "request" && ModelRetry.isPreSendCode(reason.code)))
+            )
               state.startedAt = undefined
           }),
         ),

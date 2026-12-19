@@ -593,6 +593,7 @@ for (const scenario of [
   "winner waiting for snapshot",
   "backup preparing",
   "backup not sent",
+  "backup connection refused",
 ] as const)
 it.effect(`records started requests once and releases hedge slots on cancellation: ${scenario}`, () =>
   Effect.gen(function* () {
@@ -625,7 +626,7 @@ it.effect(`records started requests once and releases hedge slots on cancellatio
           capture: () =>
             scenario === "winner waiting for snapshot"
               ? Deferred.succeed(snapshotStarted, undefined).pipe(Effect.andThen(Effect.never))
-              : Effect.void,
+              : Effect.succeed(undefined),
           files: () => Effect.succeed([]),
         }),
       ),
@@ -684,6 +685,18 @@ it.effect(`records started requests once and releases hedge slots on cancellatio
     // Signal on the pull after the fixture's events, so any supplied finish is already observed.
     const primaryReceived = yield* Deferred.make<void>()
     const hedgeReceived = yield* Deferred.make<void>()
+    const noSendFailure =
+      scenario === "backup not sent" || scenario === "backup connection refused"
+        ? new AIError({
+            reason: new TransportError({
+              operation: "request",
+              message: "Connection closed before sending",
+              ...(scenario === "backup not sent"
+                ? { transport: "websocket", phase: "connect", delivery: "not-sent" }
+                : { transport: "http", code: "ECONNREFUSED" }),
+            }),
+          })
+        : undefined
     yield* llm.push(
       ...[primaryReceived, hedgeReceived].map((received, index) =>
         Stream.concat(
@@ -695,18 +708,8 @@ it.effect(`records started requests once and releases hedge slots on cancellatio
                 )
               : [],
           ),
-          scenario === "backup not sent" && index === 1
-            ? Stream.fail(
-                new AIError({
-                  reason: new TransportError({
-                    transport: "websocket",
-                    operation: "request",
-                    phase: "connect",
-                    delivery: "not-sent",
-                    message: "Connection closed before sending",
-                  }),
-                }),
-              )
+          noSendFailure && index === 1
+            ? Stream.fail(noSendFailure)
             : Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
         ).pipe(
           Stream.ensuring(
@@ -740,9 +743,7 @@ it.effect(`records started requests once and releases hedge slots on cancellatio
           stream: (source, state) =>
             routeBudget.stream(source, state).pipe(
               Stream.tapError((error) =>
-                error.reason._tag === "Transport" && error.reason.delivery === "not-sent"
-                  ? Deferred.succeed(backupNotSent, undefined)
-                  : Effect.void,
+                error === noSendFailure ? Deferred.succeed(backupNotSent, undefined) : Effect.void,
               ),
             ),
         },
@@ -767,7 +768,7 @@ it.effect(`records started requests once and releases hedge slots on cancellatio
     yield* Deferred.await(primaryReceived)
     yield* TestClock.adjust("60 millis")
     const backupInvoked = scenario !== "backup preparing"
-    const backupSent = backupInvoked && scenario !== "backup not sent"
+    const backupSent = backupInvoked && !noSendFailure
     yield* Deferred.await(!backupInvoked ? preparing : backupSent ? hedgeReceived : backupNotSent)
     if (scenario === "winner waiting for snapshot") yield* Deferred.await(snapshotStarted)
     expect(yield* llm.requests()).toHaveLength(backupInvoked ? 2 : 1)
