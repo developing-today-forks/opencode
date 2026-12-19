@@ -330,7 +330,7 @@ for (const method of ["complete", "stream"] as const) {
         const exit = yield* (method === "complete"
           ? generate.complete(input).pipe(Effect.exit)
           : generate.stream(input).pipe(Stream.runDrain, Effect.exit))
-        expect(Exit.isSuccess(exit)).toBe(scenario === "without usage")
+        expect(exit._tag).toBe(scenario === "without usage" ? "Success" : "Failure")
         expect(yield* llm.requests()).toHaveLength(1)
 
         const live = ModelRoute.usageOf(reference).day
