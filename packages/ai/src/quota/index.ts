@@ -78,6 +78,8 @@ export const getQuotaProvider = (providerId: string): QuotaProvider | undefined 
 
 const disabledIdsOf = (provider: QuotaProvider): string[] => provider.disabledBy ?? [provider.providerId]
 
+class CredentialUsabilityContractError extends TypeError {}
+
 export const isProviderDisabled = (ctx: QuotaContext, provider: QuotaProvider): boolean =>
   disabledIdsOf(provider).some((id) => ctx.disabledProviders.has(id))
 
@@ -87,7 +89,9 @@ const credentialIsUsable = (provider: QuotaProvider, ctx: QuotaContext, row: Quo
   // Attach a rejection handler before reporting a contract violation: a
   // rejected async predicate must not become an unhandled rejection.
   void Promise.resolve(verdict).catch(() => {})
-  throw new TypeError(`Quota provider ${provider.providerId} returned a non-boolean credential usability verdict`)
+  throw new CredentialUsabilityContractError(
+    `Quota provider ${provider.providerId} returned a non-boolean credential usability verdict`,
+  )
 }
 
 const resolveInstanceProvider = (ctx: QuotaContext, instanceId: string) => {
@@ -216,7 +220,8 @@ export const listConfiguredQuotaProvidersDetailed = async (
           usable = true
           break
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof CredentialUsabilityContractError) throw error
         // A row that cannot be judged is not usable.
       }
     }
@@ -335,7 +340,8 @@ const fetchPerCredential = async (
         credentials: [{ ...row, integrationID: options.authKey, active: true }],
       }
       if (await provider.isConfigured(single)) usable.push(row)
-    } catch {
+    } catch (error) {
+      if (error instanceof CredentialUsabilityContractError) throw error
       // A row that cannot be judged is not usable.
     }
   }
