@@ -64,7 +64,7 @@ export interface RouteBudget {
   readonly within: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | StepFailedError, R>
   readonly stream: (
     source: Stream.Stream<StreamEvent, AIError>,
-    state: { admitted: boolean; expired: boolean },
+    state: { expired: boolean },
   ) => Stream.Stream<StreamEvent, AIError>
 }
 
@@ -110,7 +110,6 @@ export const routeBudget = (): RouteBudget => {
         if (ms <= 0) return Stream.fail(stop(timeError))
         if (attempts >= MAX_ROUTE_ATTEMPTS) return Stream.fail(stop(attemptError))
         attempts++
-        state.admitted = true
         // Bound in-flight requests too. Tool settlement runs outside this provider stream.
         return source.pipe(
           Stream.interruptWhen(

@@ -100,7 +100,8 @@ const startLeg = (
       Effect.asVoid,
       Effect.forkScoped,
     )
-    return { stream: Stream.fromQueue(queue), settled, fiber }
+    // Closing the replay stream also stops its producer before the caller settles the attempt.
+    return { stream: Stream.fromQueue(queue).pipe(Stream.ensuring(Fiber.interrupt(fiber))), settled, fiber }
   })
 
 export interface Started<T> {
