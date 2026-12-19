@@ -152,15 +152,24 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
                   ? failure.partial
                   : undefined
               const usage = response?.usage ?? (Exit.hasInterrupts(exit) ? observed.finishUsage : undefined)
-              const tokens = usage && SessionUsage.tokens(usage)
-              observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
-                failure,
-                outputStarted: response !== undefined && Message.text(response.message).length > 0,
-                firstOutputAt: response === undefined ? undefined : startedAt,
-                tokens,
-                usage: Exit.isSuccess(exit) || usage !== undefined ? [usage] : [],
-              })
-              ModelRoute.recordRequest(model.ref, tokens)
+              if (
+                response === undefined &&
+                observed.finishUsage === undefined &&
+                failure instanceof AIError &&
+                ModelRetry.isNotSent(failure)
+              )
+                return
+              const countedTokens = observed.done(
+                Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure",
+                {
+                  failure,
+                  outputStarted: response !== undefined && Message.text(response.message).length > 0,
+                  firstOutputAt: response === undefined ? undefined : startedAt,
+                  tokens: usage && SessionUsage.tokens(usage),
+                  usage: Exit.isSuccess(exit) || usage !== undefined ? [usage] : [],
+                },
+              )
+              ModelRoute.recordUsage(model.ref, countedTokens)
             }),
           ),
         )

@@ -524,14 +524,7 @@ export const make = Effect.gen(function* () {
         Stream.tapError((error) =>
           Effect.sync(() => {
             // Only positive evidence of non-delivery can undo the start marker.
-            const reason = error.reason
-            if (
-              !state.finish &&
-              reason._tag === "Transport" &&
-              (reason.delivery === "not-sent" ||
-                (reason.delivery === undefined && reason.operation === "request" && ModelRetry.isPreSendCode(reason.code)))
-            )
-              state.startedAt = undefined
+            if (!state.finish && ModelRetry.isNotSent(error)) state.startedAt = undefined
           }),
         ),
       )

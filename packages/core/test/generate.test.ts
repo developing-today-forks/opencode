@@ -16,17 +16,20 @@ import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
+import { Database } from "@opencode/core/database/database"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
 import { IntegrationConnection } from "@opencode/core/integration/connection"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { ModelRoute } from "@opencode/core/model-route"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
+import { RouteAttemptTable } from "@opencode/core/model-route-log/sql"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 import { Money } from "@opencode/schema/money"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -249,6 +252,112 @@ retryIt.effect("retries a stateless call the provider never received", () =>
     expect(ModelRoute.usageOf(reference).day).toEqual({ requests: before.requests + 1, tokens: before.tokens + 5 })
   }),
 )
+
+retryIt.effect("does not count a stateless retry interrupted in proven no-send backoff", () =>
+  Effect.gen(function* () {
+    const attempts: ModelRouteLog.Attempt[] = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        ModelRouteLog.setSink((event) => {
+          if (event.kind === "attempt") attempts.push(event.row)
+        })
+      }),
+      () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
+    )
+    const generate = yield* Generate.Service
+    const llm = yield* TestLLM.Test
+    yield* llm.push(
+      TestLLM.failAfter(
+        new AIError({
+          reason: new TransportError({
+            message: "connect ECONNREFUSED",
+            transport: "http",
+            operation: "request",
+            code: "ECONNREFUSED",
+          }),
+        }),
+      ),
+    )
+    const before = ModelRoute.usageOf(reference).day
+    const result = yield* generate
+      .text({ prompt: "Draft an answer", model: reference })
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* llm.wait(1)
+    yield* TestClock.adjust("1 millis")
+    yield* Fiber.interrupt(result)
+    expect(yield* llm.requests()).toHaveLength(1)
+    expect(attempts).toEqual([])
+    expect(ModelRoute.usageOf(reference).day).toEqual(before)
+  }),
+)
+
+for (const method of ["complete", "stream"] as const) {
+  for (const scenario of ["without usage", "provider rejected", "not sent"] as const) {
+    retryIt.effect(`keeps stateless ${method} request counts live and restored: ${scenario}`, () =>
+      Effect.gen(function* () {
+        ModelRoute.resetHealth()
+        const attempts: ModelRouteLog.Attempt[] = []
+        ModelRouteLog.setSink((event) => {
+          if (event.kind === "attempt") attempts.push(event.row)
+        })
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            ModelRouteLog.setSink(undefined)
+            ModelRoute.resetHealth()
+          }),
+        )
+        const db = (yield* Database.Service).db
+        const generate = yield* Generate.Service
+        const llm = yield* TestLLM.Test
+        const response =
+          scenario === "without usage"
+            ? TestLLM.text("Answer without usage", "answer")
+            : TestLLM.failAfter(
+                new AIError({
+                  reason:
+                    scenario === "provider rejected"
+                      ? new ProviderInternalError({ message: "Provider rejected the request" })
+                      : new TransportError({
+                          message: "Connection refused before sending",
+                          transport: "http",
+                          operation: "request",
+                          code: "ECONNREFUSED",
+                        }),
+                }),
+              )
+        yield* llm.push(response)
+        const input = { model: reference, messages: [{ role: "user", content: "Draft an answer" }] } as const
+        const exit = yield* (method === "complete"
+          ? generate.complete(input).pipe(Effect.exit)
+          : generate.stream(input).pipe(Stream.runDrain, Effect.exit))
+        expect(Exit.isSuccess(exit)).toBe(scenario === "without usage")
+        expect(yield* llm.requests()).toHaveLength(1)
+
+        const live = ModelRoute.usageOf(reference).day
+        if (attempts.length) yield* db.insert(RouteAttemptTable).values(attempts).run()
+        ModelRoute.resetHealth()
+        yield* ModelRouteLog.restoreUsageFrom(db)
+        const restored = ModelRoute.usageOf(reference).day
+        // Only the transport refusal proves no request went out. No fixture supplied token or cost evidence.
+        expect({ live, restored, outcomes: attempts.map((row) => row.outcome) }).toEqual({
+          live: { requests: scenario === "not sent" ? 0 : 1, tokens: 0 },
+          restored: { requests: scenario === "not sent" ? 0 : 1, tokens: 0 },
+          outcomes: scenario === "not sent" ? [] : [scenario === "without usage" ? "success" : "failure"],
+        })
+        for (const row of attempts) {
+          expect(row.tokens_input).toBeUndefined()
+          expect(row.tokens_output).toBeUndefined()
+          expect(row.tokens_reasoning).toBeUndefined()
+          expect(row.tokens_cache_read).toBeUndefined()
+          expect(row.tokens_cache_write).toBeUndefined()
+          expect(row.cost_usd).toBeUndefined()
+          expect(row.pricing_evidence?.usage).toEqual(scenario === "without usage" ? [null] : [])
+          expect(row.pricing_evidence?.source).toBeUndefined()
+        }
+      }).pipe(Effect.provide(LayerNode.compile(Database.node))),
+    )
+  }
+}
 
 retryIt.effect("records one stateless attempt interrupted after receiving finish usage", () =>
   Effect.gen(function* () {
