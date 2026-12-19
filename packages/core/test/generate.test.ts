@@ -20,6 +20,7 @@ import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
 import { IntegrationConnection } from "@opencode/core/integration/connection"
 import { ModelResolver } from "@opencode/core/model-resolver"
+import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { ID, Info, Model, Ref, VariantID } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -208,6 +209,15 @@ failingIt(new AIError({ reason: new QuotaExceededError({ message: quotaHint }) }
 
 retryIt.effect("retries a stateless call the provider never received", () =>
   Effect.gen(function* () {
+    const attempts: ModelRouteLog.Attempt[] = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        ModelRouteLog.setSink((event) => {
+          if (event.kind === "attempt") attempts.push(event.row)
+        })
+      }),
+      () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
+    )
     const generate = yield* Generate.Service
     const llm = yield* TestLLM.Test
     yield* llm.push(
@@ -232,6 +242,7 @@ retryIt.effect("retries a stateless call the provider never received", () =>
     const requests = yield* llm.requests()
     expect(requests).toHaveLength(2)
     expect(requests[1]).toBe(requests[0])
+    expect(attempts.map((row) => row.outcome)).toEqual(["success"])
   }),
 )
 

@@ -15,7 +15,13 @@ import { DEFAULT_MAX_AGE_MS } from "./quota-snapshot.js"
 import { QuotaCurrent } from "./quota-current.js"
 import { Global } from "@opencode/util/global"
 import { Database } from "./database/database.js"
-import { RouteAttemptTable, RouteDecisionTable, RouteHealthTable, RouteNoteTable } from "./model-route-log/sql.js"
+import {
+  RouteAttemptTable,
+  RouteDecisionTable,
+  RouteHealthTable,
+  RouteNoteTable,
+  type AttemptUsage,
+} from "./model-route-log/sql.js"
 
 export type Decision = typeof RouteDecisionTable.$inferInsert
 export type Attempt = typeof RouteAttemptTable.$inferInsert
@@ -106,6 +112,74 @@ export type RateLimitSnapshot = {
   readonly retryAfterMs?: number
 }
 
+const measured = (value: number | undefined) =>
+  value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined
+
+export const accounting = (
+  finishes: readonly (Usage | undefined)[],
+  catalog?: Model.Info["cost"],
+  estimatedInput?: number,
+) => {
+  const usage = finishes.map((value): AttemptUsage | null =>
+    value
+      ? {
+          contextTokens: measured(value.contextTokens),
+          inputTokens: measured(value.inputTokens),
+          outputTokens: measured(value.outputTokens),
+          nonCachedInputTokens: measured(value.nonCachedInputTokens),
+          cacheReadInputTokens: measured(value.cacheReadInputTokens),
+          cacheWriteInputTokens: measured(value.cacheWriteInputTokens),
+          reasoningTokens: measured(value.reasoningTokens),
+          totalTokens: measured(value.totalTokens),
+          cost: SessionUsage.reportedCost(value),
+        }
+      : null,
+  )
+  const sum = (bucket: (value: AttemptUsage) => number | undefined) => {
+    const counts = usage.map((value) => (value ? bucket(value) : undefined))
+    if (counts.length && counts.every((count) => count !== undefined)) return counts.reduce((a, b) => a + b, 0)
+  }
+  const costs = usage.map((value) => SessionUsage.ledgerCost(value ?? undefined, catalog ?? []))
+  // A known subtotal isn't the price of the whole request when any finish lacks evidence.
+  const cost =
+    costs.length && costs.every((value) => value !== undefined) ? costs.reduce((a, b) => a + b, 0) : undefined
+  const source =
+    cost === undefined
+      ? undefined
+      : usage.every((value) => value?.cost !== undefined)
+        ? "provider"
+        : usage.some((value) => value?.cost !== undefined)
+          ? "mixed"
+          : "catalog"
+  const input = sum((value) => value.nonCachedInputTokens)
+  const hasInput = usage.some((value) => value?.inputTokens !== undefined || value?.nonCachedInputTokens !== undefined)
+  const estimate = hasInput ? undefined : estimatedInput
+  // Keep omitted cache counts unknown unless the measured prompt reconciles without them.
+  const cache = (value: AttemptUsage, bucket: "cacheReadInputTokens" | "cacheWriteInputTokens") =>
+    value[bucket] ??
+    (value.nonCachedInputTokens !== undefined &&
+    value.inputTokens ===
+      value.nonCachedInputTokens + (value.cacheReadInputTokens ?? 0) + (value.cacheWriteInputTokens ?? 0)
+      ? 0
+      : undefined)
+  return {
+    tokens_input: input ?? estimate,
+    tokens_output: sum((value) =>
+      value.outputTokens === undefined ? undefined : Math.max(0, value.outputTokens - (value.reasoningTokens ?? 0)),
+    ),
+    tokens_reasoning: sum((value) => value.reasoningTokens),
+    tokens_cache_read: sum((value) => cache(value, "cacheReadInputTokens")),
+    tokens_cache_write: sum((value) => cache(value, "cacheWriteInputTokens")),
+    tokens_estimated: estimate !== undefined,
+    cost_usd: cost,
+    pricing_evidence: { usage, catalog, source },
+  } satisfies Partial<Attempt>
+}
+
+/** Non-cache tokens counted against a routing target, under both live and restored accounting. */
+export const attemptTokens = (row: Pick<Attempt, "tokens_input" | "tokens_output" | "tokens_reasoning">) =>
+  (row.tokens_input ?? 0) + (row.tokens_output ?? 0) + (row.tokens_reasoning ?? 0)
+
 export const observer = (
   request: RequestObservation,
   onRateLimit: (snapshot: RateLimitSnapshot) => void = () => {},
@@ -145,46 +219,44 @@ export const observer = (
         ? failureFields(reasonOf(result.failure), { captureBody: request.captureBody })
         : {}
       const tokens = result.tokens
-      const costs = result.usage?.map((usage) => SessionUsage.ledgerCost(usage, request.costs ?? []))
-      // A known subtotal is not the price of the whole request when any finish lacks evidence.
-      const cost =
-        costs?.length && costs.every((value) => value !== undefined)
-          ? costs.reduce((total, value) => total + value, 0)
-          : undefined
-      record({
-        kind: "attempt",
-        row: {
-          time_started: request.startedAt,
-          time_ended: at,
-          session_id: request.sessionID,
-          assistant_message_id: request.assistantMessageID,
-          route_id: request.routeID,
-          provider_id: request.providerID,
-          model_id: request.modelID,
-          variant: request.variant,
-          credential_id: request.credentialID,
-          outcome,
-          ...fields,
-          // A failed request's own details win; a successful one keeps what its response said.
-          quota: fields.quota ?? (seen.snapshot && { ...seen.snapshot }),
-          retryable: result.failure ? observerRetryable(result.failure) : undefined,
-          output_started: result.outputStarted,
-          hedged: request.hedged,
-          first_token_ms: result.firstOutputAt === undefined ? undefined : result.firstOutputAt - request.startedAt,
-          response_ms: at - request.startedAt,
-          tokens_per_second:
-            tokens && result.firstOutputAt !== undefined
-              ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, at - result.firstOutputAt)
-              : undefined,
-          tokens_input: tokens ? tokens.input : request.inputTokens,
-          tokens_estimated: result.tokensEstimated ?? (tokens === undefined && request.inputTokens !== undefined),
-          tokens_output: tokens?.output,
-          tokens_reasoning: tokens?.reasoning,
-          tokens_cache_read: tokens?.cache.read,
-          tokens_cache_write: tokens?.cache.write,
-          cost_usd: cost,
-        },
-      })
+      const ledger = accounting(result.usage ?? [], request.costs, request.inputTokens)
+      const row: Attempt = {
+        time_started: request.startedAt,
+        time_ended: at,
+        session_id: request.sessionID,
+        assistant_message_id: request.assistantMessageID,
+        route_id: request.routeID,
+        provider_id: request.providerID,
+        model_id: request.modelID,
+        variant: request.variant,
+        credential_id: request.credentialID,
+        outcome,
+        ...fields,
+        // A failed request's own details win; a successful one keeps what its response said.
+        quota: fields.quota ?? (seen.snapshot && { ...seen.snapshot }),
+        retryable: result.failure ? observerRetryable(result.failure) : undefined,
+        output_started: result.outputStarted,
+        hedged: request.hedged,
+        first_token_ms: result.firstOutputAt === undefined ? undefined : result.firstOutputAt - request.startedAt,
+        response_ms: at - request.startedAt,
+        tokens_per_second:
+          tokens && result.firstOutputAt !== undefined
+            ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, at - result.firstOutputAt)
+            : undefined,
+        ...ledger,
+        ...(result.usage === undefined && tokens
+          ? {
+              tokens_input: tokens.input,
+              tokens_output: tokens.output,
+              tokens_reasoning: tokens.reasoning,
+              tokens_cache_read: tokens.cache.read,
+              tokens_cache_write: tokens.cache.write,
+              tokens_estimated: result.tokensEstimated ?? false,
+            }
+          : {}),
+      }
+      record({ kind: "attempt", row })
+      return attemptTokens(row)
     },
   }
 }
@@ -519,9 +591,9 @@ export const restoreUsageFrom = (db: Database.Interface["db"]) =>
         time: RouteAttemptTable.time_ended,
         providerID: RouteAttemptTable.provider_id,
         modelID: RouteAttemptTable.model_id,
-        input: RouteAttemptTable.tokens_input,
-        output: RouteAttemptTable.tokens_output,
-        reasoning: RouteAttemptTable.tokens_reasoning,
+        tokens_input: RouteAttemptTable.tokens_input,
+        tokens_output: RouteAttemptTable.tokens_output,
+        tokens_reasoning: RouteAttemptTable.tokens_reasoning,
       })
       .from(RouteAttemptTable)
       // A request that never went out is not counted live, so it is not restored either.
@@ -538,7 +610,7 @@ export const restoreUsageFrom = (db: Database.Interface["db"]) =>
         time: row.time,
         providerID: row.providerID,
         modelID: row.modelID,
-        tokens: (row.input ?? 0) + (row.output ?? 0) + (row.reasoning ?? 0),
+        tokens: attemptTokens(row),
       })),
     )
   })

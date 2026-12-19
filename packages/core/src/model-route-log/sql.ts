@@ -1,4 +1,27 @@
 import { index, integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import type { Usage } from "@opencode/ai/effect"
+import type { Model } from "@opencode/schema/model"
+
+export type AttemptUsage = Pick<
+  Usage,
+  | "contextTokens"
+  | "inputTokens"
+  | "outputTokens"
+  | "nonCachedInputTokens"
+  | "cacheReadInputTokens"
+  | "cacheWriteInputTokens"
+  | "reasoningTokens"
+  | "totalTokens"
+  | "cost"
+>
+
+type PricingEvidence = {
+  /** Normalized accounting only: never store arbitrary provider metadata. Null in the array means a finish without usage. */
+  readonly usage: readonly (AttemptUsage | null)[]
+  /** Resolved before the request. An empty catalog is distinct from a row without historical evidence. */
+  readonly catalog?: Model.Info["cost"]
+  readonly source?: "provider" | "catalog" | "mixed"
+}
 
 // Append-only routing telemetry. Deliberately no foreign keys: rows outlive the sessions they describe,
 // and `session_id` / `assistant_message_id` are join keys into the event-sourced session tables, which
@@ -62,15 +85,16 @@ export const RouteAttemptTable = sqliteTable(
     response_ms: real(),
     tokens_per_second: real(),
     tokens_input: integer(),
-    /** True when a request was cancelled before the provider returned usage. */
+    /** True when tokens_input is a local prompt estimate rather than a reported bucket. */
     tokens_estimated: integer({ mode: "boolean" }),
     tokens_output: integer(),
     tokens_reasoning: integer(),
     tokens_cache_read: integer(),
     tokens_cache_write: integer(),
-    /** What the request cost in USD, from the model's catalog prices and the tokens it used. Null when the request
-     * did not finish with usage. Stored with the attempt so the cost outlives the session it belongs to. */
+    /** Provider USD or catalog estimate. Null when there is insufficient evidence to price the attempt. */
     cost_usd: real(),
+    /** Request-time pricing and provider token evidence; null for legacy rows and resolution failures. */
+    pricing_evidence: text({ mode: "json" }).$type<PricingEvidence>(),
     /** What prompt caching saved on this request in USD: cache-read tokens at the input price minus their
      * cache-read price, from the same catalog prices as `cost_usd`. Null for attempts recorded before this
      * column existed or without usage — historical rows carry no pricing snapshot, so their savings are

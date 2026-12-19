@@ -303,7 +303,8 @@ it.effect("fails over a routed request before any output is committed", () =>
   }),
 )
 
-it.live("hedges to the next target when the first stays silent, and the faster answer wins", () =>
+for (const measured of [false, true])
+it.live(`hedges to the next target and records the losing leg with ${measured ? "reported usage" : "only a prompt estimate"}`, () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -370,7 +371,10 @@ it.live("hedges to the next target when the first stays silent, and the faster a
         },
       },
     })
-    yield* llm.push(TestLLM.hangAfter())
+    yield* llm.push(TestLLM.hangAfter(...(measured ? TestLLM.complete({
+      reason: "stop",
+      usage: { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 2 },
+    }) : [])))
     yield* llm.push(TestLLM.text("from the hedge", "t1"))
 
     const result = yield* steps
@@ -410,16 +414,20 @@ it.live("hedges to the next target when the first stays silent, and the faster a
     // The slow primary is counted as slow but not cooled by a single miss.
     expect(ModelRoute.coolingDown(primary.ref)).toBe(false)
     expect(fallbackCalls).toBe(1)
-    // The cancelled primary still cost a request, charged at the prompt-size estimate.
-    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: 1_234 })
+    // The cancelled primary counts once; the prompt estimate is a fallback only.
+    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: measured ? 102 : 1_234 })
     const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
     const lost = attempts.find((row) => row.outcome === "hedged-out")
     expect(lost).toMatchObject({
       provider_id: "openai",
       model_id: "primary",
-      tokens_input: 1_234,
-      tokens_estimated: true,
+      tokens_input: measured ? 100 : 1_234,
+      tokens_estimated: !measured,
+      pricing_evidence: { catalog: cost },
     })
+    expect(lost?.cost_usd).toBe(measured ? 0.000104 : undefined) // 100 × $1/M + 2 × $2/M.
+    expect(lost?.tokens_output).toBe(measured ? 2 : undefined)
+    expect(lost?.pricing_evidence?.usage).toHaveLength(measured ? 1 : 0)
     expect(attempts.find((row) => row.outcome === "success")).toMatchObject({
       provider_id: "anthropic",
       model_id: "backup",

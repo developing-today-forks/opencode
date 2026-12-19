@@ -441,11 +441,22 @@ export const make = Effect.gen(function* () {
   }
 
   const request = (input: Input, rateLimit: ReturnType<typeof captureRateLimit>, onStart?: () => void) => {
+    const state: { admitted: boolean; expired: boolean; finish?: Extract<StreamEvent, { type: "finish" }> } = {
+      admitted: !input.routeBudget,
+      expired: false,
+    }
     const stream = Stream.suspend(() => {
       onStart?.()
-      return llm.stream(input.prepared.request, rateLimit.options(input.prepared.options))
+      return llm.stream(input.prepared.request, rateLimit.options(input.prepared.options)).pipe(
+        Stream.tap((event) =>
+          event.type === "finish"
+            ? Effect.sync(() => {
+                state.finish = event
+              })
+            : Effect.void,
+        ),
+      )
     })
-    const state = { admitted: !input.routeBudget, expired: false }
     return { state, stream: input.routeBudget?.stream(stream, state) ?? stream }
   }
 
@@ -738,6 +749,8 @@ export const make = Effect.gen(function* () {
             ),
           )
         }
+        const finish = provider.state.finish
+        const accounting = ModelRouteLog.accounting(finish ? [finish.usage] : [], input.model.cost)
         if (
           !publisher.record().outputStarted &&
           streamFailure instanceof AIError &&
@@ -767,6 +780,7 @@ export const make = Effect.gen(function* () {
               retryable: false,
               output_started: false,
               response_ms: streamedAt - requestStarted,
+              ...accounting,
               continuation_index: input.continuation?.index,
             },
             continuationOfMessageID: input.continuation?.of,
@@ -805,6 +819,7 @@ export const make = Effect.gen(function* () {
               retryable: true,
               output_started: false,
               response_ms: streamedAt - requestStarted,
+              ...accounting,
               continuation_index: input.continuation?.index,
             },
             continuationOfMessageID: input.continuation?.of,
@@ -848,7 +863,7 @@ export const make = Effect.gen(function* () {
         const failed = llmFailure !== undefined
         const timedOut = failed && llmFailure.reason._tag === "Transport" && llmFailure.reason.code === "Timeout"
         const tokens = recorded.finish ? SessionUsage.tokens(recorded.finish.usage) : undefined
-        if (provider.state.admitted) ModelRoute.recordRequest(input.model.ref, tokens)
+        if (provider.state.admitted) ModelRoute.recordUsage(input.model.ref, ModelRouteLog.attemptTokens(accounting))
         const failureLog = failed ? ModelRouteLog.failureFields(llmFailure.reason) : undefined
         if (failed)
           ModelRoute.observeRateLimit(
@@ -1028,14 +1043,8 @@ export const make = Effect.gen(function* () {
                 tokens && firstOutputAt !== undefined
                   ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, streamedAt - firstOutputAt)
                   : undefined,
-              tokens_input: tokens?.input,
-              tokens_estimated: false,
               hedged: raced !== undefined,
-              tokens_output: tokens?.output,
-              tokens_reasoning: tokens?.reasoning,
-              tokens_cache_read: tokens?.cache.read,
-              tokens_cache_write: tokens?.cache.write,
-              cost_usd: SessionUsage.ledgerCost(recorded.finish?.usage, input.model.cost),
+              ...accounting,
               cache_savings_usd: tokens ? SessionUsage.calculateCacheSavings(input.model.cost, tokens) : undefined,
               continuation_index: input.continuation?.index,
             },
@@ -1576,7 +1585,12 @@ export const make = Effect.gen(function* () {
         SessionRunnerModel.releaseProbe(loser)
         if (state.admitted) {
           if (!state.expired) ModelRoute.slow(loser.ref, routing.policy, Date.now(), loser.ref.variant)
-          ModelRoute.recordUsage(loser.ref, input.estimatedInputTokens ?? 0)
+          const accounting = ModelRouteLog.accounting(
+            state.finish ? [state.finish.usage] : [],
+            loser.cost,
+            input.estimatedInputTokens,
+          )
+          ModelRoute.recordUsage(loser.ref, ModelRouteLog.attemptTokens(accounting))
           ModelRouteLog.record({
             kind: "attempt",
             row: {
@@ -1587,13 +1601,13 @@ export const make = Effect.gen(function* () {
               route_id: routing.routeID,
               provider_id: loser.ref.providerID,
               model_id: loser.ref.id,
+              variant: loser.ref.variant,
               credential_id: loser.servingCredentialID ?? loser.routing?.credentialID,
               outcome: state.expired ? "interrupted" : "hedged-out",
               hedged: true,
               output_started: false,
               response_ms: raced.loserElapsedMs,
-              tokens_input: input.estimatedInputTokens,
-              tokens_estimated: true,
+              ...accounting,
               continuation_index: input.continuation?.index,
             },
             continuationOfMessageID: input.continuation?.of,
