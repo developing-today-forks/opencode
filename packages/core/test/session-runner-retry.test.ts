@@ -82,6 +82,28 @@ describe("SessionRunnerRetry.policy", () => {
     }),
   )
 
+  // Oracle: prepared request admission happens only after its asynchronous preparation settles.
+  // The same step budget wraps preparation, so exceeding it must fail before the request is admitted.
+  it.effect("does not admit the first request when routed preparation exhausts the step budget", () =>
+    Effect.gen(function* () {
+      const budget = SessionRunnerRetry.routeBudget()
+      yield* budget.start
+      let admitted = false
+      const prepared = yield* Effect.result(
+        budget.within(
+          Effect.sleep(Duration.minutes(16)).pipe(
+            Effect.tap(() => Effect.sync(() => (admitted = true))),
+          ),
+        ),
+      )
+
+      expect(admitted).toBe(false)
+      expect(Result.isFailure(prepared) && prepared.failure).toMatchObject({
+        error: { type: "retry-budget-exhausted" },
+      })
+    }),
+  )
+
   it.effect("stops retrying transport timeouts after three attempts", () =>
     Effect.gen(function* () {
       expect(yield* decisions(timeout, 4)).toEqual([true, true, true, false])
