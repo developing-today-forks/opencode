@@ -367,7 +367,29 @@ const layer = Layer.effect(
       )
       if (result.exitCode !== 0) return yield* commandFailure("fetch", repository.worktree, result)
       const branch = result.text.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m)?.[1]
-      if (!branch) return undefined
+      // A non-symref remote HEAD (empty repository, detached HEAD) must not
+      // silently refresh against the stale cached default branch (#3294).
+      if (!branch)
+        return yield* new OperationError({
+          operation: "fetch",
+          directory: repository.worktree,
+          message: `Remote ${remoteName} HEAD is not a symbolic ref to a branch; refusing to refresh against a stale default branch`,
+        })
+      // The branch name is remote-controlled: never let it reach a git
+      // command where a leading dash could be parsed as an option (#3294).
+      if (
+        branch.startsWith("-") ||
+        branch.includes("..") ||
+        branch.endsWith(".lock") ||
+        branch.endsWith(".") ||
+        branch.endsWith("/") ||
+        /[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch)
+      )
+        return yield* new OperationError({
+          operation: "fetch",
+          directory: repository.worktree,
+          message: `Remote ${remoteName} default branch name is not a safe branch name: ${JSON.stringify(branch)}`,
+        })
       // Fetch the branch before pointing HEAD at it: `remote set-head`
       // refuses a remote-tracking ref the clone's narrow refspec has not
       // fetched yet.
