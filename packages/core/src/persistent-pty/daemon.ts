@@ -463,9 +463,18 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   const subscribe = Effect.fn("PersistentPty.daemon.subscribe")(function* (terminalID: number, input: SubscribeInput) {
     const attempt = withRegistration(false, (current) =>
       Effect.tryPromise({
-        try: () => subscribePromise(current, terminalID, input),
+        try: (signal) => subscribePromise(current, terminalID, input, signal),
         catch: (cause) => (cause instanceof DaemonError ? cause : failure("connect", cause)),
-      }),
+      }).pipe(
+        // Only the handshake is bounded: the deadline covers the connect and the first `attached`
+        // frame, and interrupting it (or the caller) destroys the handshake socket through the
+        // tryPromise signal. A successful attachment keeps its socket for the long-lived stream.
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(15),
+          orElse: () =>
+            Effect.fail(new DaemonError({ kind: "response", message: "opencode-pty subscribe request timed out" })),
+        }),
+      ),
     )
     return yield* attempt.pipe(Effect.catch((error) => (error.kind === "registration" ? attempt : Effect.fail(error))))
   })
@@ -605,9 +614,15 @@ async function subscribePromise(
   registration: Registration,
   id: number,
   input: SubscribeInput,
+  signal: AbortSignal,
 ): Promise<DaemonAttachment> {
   const socket = net.createConnection(registration.socket)
   const frames = decoder(socket)
+  // Interrupting the handshake destroys its socket; the listener is removed once the initial
+  // `attached` frame arrives, so the long-lived event stream is not tied to the caller's signal.
+  const abort = () => socket.destroy()
+  signal.addEventListener("abort", abort, { once: true })
+  if (signal.aborted) socket.destroy()
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", resolve)
@@ -631,6 +646,7 @@ async function subscribePromise(
     const response = decodeResponse(initial.value)
     if (response.type === "error") throw responseError(response.message)
     if (response.type !== "attached") throw new Error(`unexpected opencode-pty response: ${response.type}`)
+    signal.removeEventListener("abort", abort)
     let detached = false
     const pump = async () => {
       try {
@@ -710,6 +726,7 @@ async function subscribePromise(
       },
     }
   } catch (error) {
+    signal.removeEventListener("abort", abort)
     socket.destroy()
     throw error
   }

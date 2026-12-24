@@ -314,6 +314,57 @@ it.effect("bounds a genuinely stalled one-shot daemon response", () =>
   }),
 )
 
+it.effect("bounds a subscribe handshake whose daemon never sends the attached frame", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const subscribeReceived = deferred<void>()
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op === "subscribe") subscribeReceived.resolve(undefined)
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+    const attaching = yield* daemon
+      .subscribe(1, { cursor: 0, attachmentID: "attachment", role: "observer", onEvent: () => {}, onEnd: () => {} })
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => subscribeReceived.promise)
+
+    const beforeDeadline = yield* Effect.raceFirst(
+      Fiber.await(attaching).pipe(Effect.as("finished")),
+      TestClock.adjust(Duration.seconds(14)).pipe(Effect.as("still-waiting")),
+    )
+    expect(beforeDeadline).toBe("still-waiting")
+    yield* TestClock.adjust(Duration.seconds(2))
+    const error = yield* Fiber.join(attaching).pipe(Effect.flip)
+    expect(error).toMatchObject({ kind: "response", message: "opencode-pty subscribe request timed out" })
+  }),
+)
+
+it.live("closes the subscribe connection when the attach is interrupted", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const subscribing: net.Socket[] = []
+    yield* listen(socketPath, (socket, request) => {
+      if (request.op === "ping") return pong
+      subscribing.push(socket)
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    const fiber = yield* daemon
+      .subscribe(1, { cursor: 0, attachmentID: "attachment", role: "observer", onEvent: () => {}, onEnd: () => {} })
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* poll(() => subscribing.length === 1)
+    const closed = new Promise<void>((resolve) => subscribing[0].once("close", () => resolve()))
+    yield* Fiber.interrupt(fiber)
+    yield* Effect.promise(() => closed)
+  }),
+)
+
 it.live("reports a corrupt wait reply as a response failure, not an unreachable daemon", () =>
   Effect.gen(function* () {
     const { root, directory } = yield* temporaryRuntime()
