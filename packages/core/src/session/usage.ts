@@ -6,6 +6,10 @@ import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { Model } from "@opencode/schema/model"
 
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)
+// A price that is negative or non-finite is not a price: usage in that bucket is
+// unpriced (unknown), never negative spend or a known zero (#3212). A bucket with
+// no tokens needs no price, so its rate cannot make the total unknown.
+const priced = (value: number, tokens: number) => tokens === 0 || (Number.isFinite(value) && value >= 0)
 const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
 
 export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
@@ -31,6 +35,13 @@ const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTo
 export function knownCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
   const cost = selectCost(costs, usage, contextTokens)
   if (!cost) return undefined
+  if (
+    !priced(cost.input, usage.input) ||
+    !priced(cost.output, usage.output + usage.reasoning) ||
+    !priced(cost.cache.read, usage.cache.read) ||
+    !priced(cost.cache.write, usage.cache.write)
+  )
+    return undefined
   return Money.USD.make(
     (usage.input * finite(cost.input) +
       (usage.output + usage.reasoning) * finite(cost.output) +
@@ -54,6 +65,7 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info,
 export function knownCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.Info) {
   const cost = selectCost(costs, usage)
   if (!cost) return undefined
+  if (!priced(cost.input, usage.cache.read) || !priced(cost.cache.read, usage.cache.read)) return undefined
   return Money.USD.make((usage.cache.read * (finite(cost.input) - finite(cost.cache.read))) / 1_000_000)
 }
 

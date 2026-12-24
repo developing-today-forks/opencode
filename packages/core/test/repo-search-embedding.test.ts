@@ -601,4 +601,26 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
       expect(calls).toEqual([])
     }),
   )
+
+  it.live("hashes a snapshot file only through a descriptor pinned to the observed identity (#3233)", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, { "model.onnx": "graph-bytes-v1" })
+      const file = path.join(directory, "model.onnx")
+      const stat = yield* Effect.promise(() => fs.stat(file, { bigint: true }))
+      const identity = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+      const digest = yield* Effect.promise(() => RepoSearchEmbedding.sha256SnapshotFile(file, identity))
+      expect(digest).toMatch(/^[0-9a-f]{64}$/)
+      // A descriptor opened on a different object than the one observed —
+      // the A->B swap the path-based hash would have read — refuses instead
+      // of digesting the wrong bytes under the observed identity.
+      const refused = yield* Effect.promise(() =>
+        RepoSearchEmbedding.sha256SnapshotFile(file, "0:0:0:0:0").then(
+          () => undefined,
+          (error: Error) => error,
+        ),
+      )
+      expect(refused?.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+    }),
+  )
 })

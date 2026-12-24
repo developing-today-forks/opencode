@@ -164,3 +164,23 @@ test("cache savings keep unpriced usage unknown and priced zero reads known (#32
   expect(SessionUsage.knownCacheSavings(costs, usage)).toBe(Money.USD.make(1))
   expect(SessionUsage.knownCacheSavings(costs, { ...usage, cache: { read: 0, write: 0 } })).toBe(Money.USD.zero)
 })
+
+test("negative catalog prices are unknown, not negative spend or known savings (#3212)", () => {
+  const negative = [
+    {
+      input: Money.USDPerMillionTokens.make(-1),
+      output: Money.USDPerMillionTokens.make(2),
+      cache: { read: Money.USDPerMillionTokens.make(-0.5), write: Money.USDPerMillionTokens.zero },
+    },
+  ]
+  const usage = { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 1_000_000, write: 0 } }
+  expect(SessionUsage.knownCost(negative, usage)).toBeUndefined()
+  expect(SessionUsage.knownCacheSavings(negative, usage)).toBeUndefined()
+  const recorded = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), negative)
+  expect(recorded.cost).toBe(Money.USD.zero)
+  expect(recorded.costKnown).toBe(false)
+  // A negative rate for a bucket with no tokens does not poison a priced total.
+  expect(SessionUsage.knownCost(negative, { ...usage, input: 0, cache: { read: 0, write: 0 } })).toBe(
+    Money.USD.zero,
+  )
+})

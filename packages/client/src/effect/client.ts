@@ -65,15 +65,36 @@ export function eventErrorRetryable(error: unknown): boolean {
 // Bounded exponential backoff for event reconnects: 250ms doubling to a 5s cap.
 const eventReconnectDelay = (attempt: number) => Math.min(250 * 2 ** (attempt - 1), 5_000)
 
-export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly baseUrl?: URL | string }) {
+/** Header carrying the interactive-client token to user-origin launch routes (#3227). */
+export const INTERACTIVE_TOKEN_HEADER = "x-opencode-interactive-token"
+
+export const make = Effect.fn("OpenCode.make")(function* (options?: {
+  readonly baseUrl?: URL | string
+  /**
+   * Per-launch token proving an interactive human client (#3227), at parity
+   * with the promise client: when the server is launched with
+   * OPENCODE_INTERACTIVE_TOKEN set, user-origin terminal/shell routes grant
+   * unsandboxed user origin only to requests presenting this token. The
+   * token belongs to the interactive UI alone; a blank token is refused
+   * rather than silently presenting nothing, and an explicit per-call
+   * header wins over this option.
+   */
+  readonly interactiveToken?: string
+}) {
+  const interactiveToken = options?.interactiveToken?.trim()
+  if (options?.interactiveToken !== undefined && !interactiveToken)
+    throw new Error("interactiveToken must not be blank")
   const httpClient = yield* HttpClient.HttpClient
   const raw = yield* OpenCode.make(options).pipe(
     Effect.provideService(
       HttpClient.HttpClient,
       HttpClient.mapRequestEffect(httpClient, (request) =>
-        Effect.map(CurrentHeaders, (headers) =>
-          headers ? HttpClientRequest.setHeaders(request, new Headers(headers)) : request,
-        ),
+        Effect.map(CurrentHeaders, (headers) => {
+          const merged = new Headers(headers)
+          if (interactiveToken && !merged.has(INTERACTIVE_TOKEN_HEADER))
+            merged.set(INTERACTIVE_TOKEN_HEADER, interactiveToken)
+          return HttpClientRequest.setHeaders(request, merged)
+        }),
       ),
     ),
   )
@@ -98,7 +119,12 @@ export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly b
   const shared = SharedEvents.make(
     (signal, onActivity, resume) =>
       Stream.toAsyncIterableWith(
-        eventFrames(eventClient, { lastEventID: resume.lastEventID, onEventId: resume.onEventId, onActivity }).pipe(
+        eventFrames(eventClient, {
+          lastEventID: resume.lastEventID,
+          onEventId: resume.onEventId,
+          onActivity,
+          interactiveToken,
+        }).pipe(
           Stream.interruptWhen(RpcClientRuntime.aborted(signal)),
           Stream.catchCause((cause) => Stream.fail(new EventFailure(cause))),
         ),
@@ -152,10 +178,14 @@ function eventFrames(
     readonly lastEventID?: string
     readonly onEventId: (id: string) => void
     readonly onActivity: () => void
+    readonly interactiveToken?: string
   },
 ) {
   const request = HttpClientRequest.get("/api/event").pipe(
-    HttpClientRequest.setHeaders(options.lastEventID === undefined ? {} : { "last-event-id": options.lastEventID }),
+    HttpClientRequest.setHeaders({
+      ...(options.lastEventID === undefined ? {} : { "last-event-id": options.lastEventID }),
+      ...(options.interactiveToken === undefined ? {} : { [INTERACTIVE_TOKEN_HEADER]: options.interactiveToken }),
+    }),
   )
   return Stream.unwrap(
     client.execute(request).pipe(

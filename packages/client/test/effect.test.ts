@@ -55,6 +55,30 @@ test("server.connect defaults to an explicit JSON Accept header", async () => {
   expect(result).toEqual({ token: "session-token" })
 })
 
+test("interactiveToken is presented on requests and server.connect (#3227)", async () => {
+  const seen: Array<string | undefined> = []
+  const httpClient = HttpClient.make((request) => {
+    seen.push(request.headers["x-opencode-interactive-token"])
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        Response.json({ token: "session-token", version: "current", pid: 1, urls: [], paths: { tmp: "/tmp" } }),
+      ),
+    )
+  })
+  await Effect.gen(function* () {
+    const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: " ui-secret " })
+    yield* client.server.info()
+    yield* client.server.connect({ code: "pairing-code" })
+  }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
+  expect(seen).toEqual(["ui-secret", "ui-secret"])
+  await expect(
+    Effect.gen(function* () {
+      yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "  " })
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise),
+  ).rejects.toThrow("interactiveToken must not be blank")
+})
+
 test("vcs.base decodes nullable review-base metadata", async () => {
   const location = { directory: "/repo", project: { id: "global", directory: "/repo", canonical: "/repo" } }
   const base = {
