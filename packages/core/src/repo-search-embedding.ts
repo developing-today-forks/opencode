@@ -178,6 +178,12 @@ async function observe(directory: string, graph: string, external: readonly stri
         identityOf(directory),
         ...prefixes.map((prefix) => identityOf(path.join(directory, prefix))),
       ])
+      // Every link object on the resolution chain from the logical path to
+      // its target, including intermediate links the canonical path no
+      // longer names (store/current -> real-a): swapping one A->B->A leaves
+      // the logical link, its ancestors and the canonical target identical
+      // at both boundaries, but replaces that chain link object (#3233).
+      const chainIdentities = await chainIdentitiesOf(logical)
       const real = await fs.realpath(logical).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
         throw error
@@ -188,7 +194,8 @@ async function observe(directory: string, graph: string, external: readonly stri
             throw error
           })
         : undefined
-      if (!real || !stat?.isFile()) return { name, logicalIdentity, parentIdentity, ancestorIdentities }
+      if (!real || !stat?.isFile())
+        return { name, logicalIdentity, parentIdentity, ancestorIdentities, chainIdentities }
       return {
         name,
         real,
@@ -196,6 +203,7 @@ async function observe(directory: string, graph: string, external: readonly stri
         logicalIdentity,
         parentIdentity,
         ancestorIdentities,
+        chainIdentities,
       }
     }),
   )
@@ -211,8 +219,49 @@ const generationOf = (observed: Awaited<ReturnType<typeof observe>>) =>
       entry.logicalIdentity ?? null,
       entry.parentIdentity ?? null,
       entry.ancestorIdentities.map((identity) => identity ?? null),
+      entry.chainIdentities,
     ]),
   )
+
+/**
+ * Identity of every symlink object traversed resolving `logical`, in
+ * traversal order, each prefixed by its path. Intermediate directory links
+ * in a hop's target (the `current` in `store/current/model.onnx`) are
+ * visited as their own hops: the walk re-enters each path component, so a
+ * swapped intermediate link changes the recorded object even when the
+ * final canonical target is restored. Bounded like the kernel's symlink
+ * limit; a loop or missing hop ends the walk (realpath already failed).
+ */
+async function chainIdentitiesOf(logical: string): Promise<string[]> {
+  const identities: string[] = []
+  const seen = new Set<string>()
+  let current = logical
+  for (let hop = 0; hop < 40; hop++) {
+    // Visit each component of the current path: a component that is itself
+    // a link redirects the rest of the path, so resolve it and restart.
+    const parts = current.split(path.sep)
+    let redirected: string | undefined
+    for (let index = 1; index <= parts.length; index++) {
+      const prefix = parts.slice(0, index).join(path.sep) || path.sep
+      const stat = await fs.lstat(prefix, { bigint: true }).catch(() => undefined)
+      if (!stat?.isSymbolicLink()) continue
+      const identity = await identityOf(prefix)
+      const key = `${prefix}=${identity ?? ""}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        identities.push(key)
+      }
+      const target = await fs.readlink(prefix).catch(() => undefined)
+      if (target === undefined) return identities
+      const rest = parts.slice(index)
+      redirected = path.join(path.resolve(path.dirname(prefix), target), ...rest)
+      break
+    }
+    if (redirected === undefined || redirected === current) return identities
+    current = redirected
+  }
+  return identities
+}
 
 /** lstat identity of a path itself (a link, not its target), plus the link text for symlinks. */
 async function identityOf(target: string) {

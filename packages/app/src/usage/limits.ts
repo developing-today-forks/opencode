@@ -188,7 +188,7 @@ export function servedByConsole(model: {
 export type LimitedModel = {
   readonly id: string
   readonly provider: { readonly id: string; readonly integrationID?: string }
-  readonly cost?: { readonly input: number }
+  readonly cost?: { readonly input: number; readonly known?: boolean }
   readonly limit: { readonly context: number }
 }
 
@@ -202,7 +202,8 @@ export type UsageLevel = "plenty" | "low" | "out" | "reached" | "unknown"
 export function usageLevel(usage: ModelUsage, model: LimitedModel): UsageLevel {
   if (usage.reached || usage.left <= 0) return "reached"
   // No price is unknown, not a known zero: a reached budget above stays authoritative.
-  if (model.cost === undefined) return "unknown"
+  // The normalized catalog carries known=false with zeroed fields (#3212).
+  if (model.cost === undefined || model.cost.known === false) return "unknown"
   const request = (model.limit.context / 1_000_000) * model.cost.input
 
   if (usage.left < request) return "out"

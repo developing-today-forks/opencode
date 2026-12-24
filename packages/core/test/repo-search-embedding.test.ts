@@ -565,4 +565,40 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
       expect(calls).toEqual([])
     }),
   )
+
+  it.live("refuses a prepared embedder when a chain link is swapped A->B->A (#3233)", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const directory = yield* temp
+      yield* write(directory, {
+        "real-a/model.onnx": SNAPSHOT["onnx/model_int8.onnx"],
+        "real-b/model.onnx": "graph-bytes-other",
+        "linked/tokenizer.json": SNAPSHOT["tokenizer.json"],
+      })
+      yield* Effect.promise(async () => {
+        // The graph link names store/current, itself a link: swapping
+        // `current` A->B->A leaves the graph link, its ancestors and the
+        // canonical target identical at both boundaries.
+        await fs.mkdir(path.join(directory, "store"), { recursive: true })
+        await fs.mkdir(path.join(directory, "linked/onnx"), { recursive: true })
+        await fs.symlink(path.join(directory, "real-a"), path.join(directory, "store/current"))
+        await fs.symlink(
+          path.join(directory, "store/current/model.onnx"),
+          path.join(directory, "linked/onnx/model_int8.onnx"),
+        )
+      })
+      const { calls, service } = yield* adapter(modelAt(path.join(directory, "linked")))
+      const embedder = yield* space(service)
+      yield* Effect.promise(async () => {
+        const current = path.join(directory, "store/current")
+        await fs.rm(current)
+        await fs.symlink(path.join(directory, "real-b"), current)
+        await fs.rm(current)
+        await fs.symlink(path.join(directory, "real-a"), current)
+      })
+      const refused = yield* embedder.embed(["one document"], "document").pipe(Effect.flip)
+      expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      expect(calls).toEqual([])
+    }),
+  )
 })

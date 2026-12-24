@@ -162,6 +162,10 @@ describe("usageLevel", () => {
     const unpriced = { ...opusModel, cost: undefined }
     expect(usageLevel({ left: 3, reached: false, resetsAt: RESET }, unpriced)).toBe("unknown")
     expect(usageLevel({ left: 0, reached: true, resetsAt: RESET }, unpriced)).toBe("reached")
+    // The normalized catalog's unknown price (known=false, zeroed input) is unknown too.
+    expect(
+      usageLevel({ left: 3, reached: false, resetsAt: RESET }, { ...opusModel, cost: { input: 0, known: false } }),
+    ).toBe("unknown")
     // A known zero price remains distinct from an absent one.
     expect(usageLevel({ left: 3, reached: false, resetsAt: RESET }, { ...opusModel, cost: { input: 0 } })).toBe(
       "plenty",
