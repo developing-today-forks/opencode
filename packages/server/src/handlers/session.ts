@@ -9,6 +9,7 @@ import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
+import { HttpServerRequest } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
 import { SessionMediaInboxResponse } from "@opencode/protocol/groups/session"
@@ -31,6 +32,7 @@ import {
 } from "@opencode/protocol/errors"
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
+import { interactiveOrigin } from "../interactive-token"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
 function missingForm(id: Form.ID) {
@@ -585,6 +587,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.shell",
         Effect.fnUntraced(function* (ctx) {
+          const request = yield* HttpServerRequest.HttpServerRequest
           return {
             data: yield* session
               .shell({
@@ -592,6 +595,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 id: ctx.payload.id,
                 command: ctx.payload.command,
                 delivery: ctx.payload.delivery,
+                // Same interactive-token gate as the other user-origin launch routes (#3227).
+                origin: interactiveOrigin(request.headers),
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),

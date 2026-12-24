@@ -366,7 +366,9 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
     const decoded = decodeUsage(row.data)
     if (Option.isNone(decoded)) return
     addTokens(totals.tokens, decoded.value.tokens)
-    totals.cost += decoded.value.cost
+    // Unpriced recorded usage is unknown, not free (#3212).
+    if (decoded.value.costKnown === false) totals.unknownCostSteps++
+    else totals.cost += decoded.value.cost
   })
 
   const days = [...activity.entries()].sort(([a], [b]) => a.localeCompare(b))

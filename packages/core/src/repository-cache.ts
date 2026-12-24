@@ -231,6 +231,10 @@ const layer = Layer.effect(
               } satisfies Result
             }),
             key,
+            undefined,
+            // A suspended holder resumed after heartbeat takeover could remove/reset
+            // the cache under the new holder; require proof it is dead (#3235).
+            { liveness: "process" },
           )
           .pipe(
             Effect.mapError((error) =>

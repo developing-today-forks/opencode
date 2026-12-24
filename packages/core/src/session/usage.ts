@@ -27,9 +27,10 @@ const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTo
 }
 
 // Catalog pricing is the fallback for endpoints that don't report what they charged (`Usage.cost`).
-export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
+/** Catalog cost, or undefined when no price applies: unknown is not a known zero (#3212). */
+export function knownCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
   const cost = selectCost(costs, usage, contextTokens)
-  if (!cost) return Money.USD.zero
+  if (!cost) return undefined
   return Money.USD.make(
     (usage.input * finite(cost.input) +
       (usage.output + usage.reasoning) * finite(cost.output) +
@@ -37,6 +38,11 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info,
       usage.cache.write * finite(cost.cache.write)) /
       1_000_000,
   )
+}
+
+/** Legacy numeric cost: an unpriced model reads as zero. Prefer knownCost where unknown matters. */
+export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
+  return knownCost(costs, usage, contextTokens) ?? Money.USD.zero
 }
 
 /**
@@ -53,6 +59,8 @@ export function calculateCacheSavings(costs: Model.Info["cost"], usage: TokenUsa
 export type Recorded = {
   readonly tokens: TokenUsage.Info
   readonly cost: Money.USD
+  /** False when neither the endpoint nor the catalog priced this usage: cost is a placeholder zero. */
+  readonly costKnown: boolean
 }
 
 /**
@@ -81,11 +89,13 @@ const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | und
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
   const billed = tokens(usage)
   const contextTokens = usage?.contextTokens === undefined ? undefined : safe(usage.contextTokens)
+  // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
+  // A reported zero is authoritative. A non-finite or negative reported cost falls back to the catalog.
+  const cost = reportedCost(usage) ?? knownCost(costs, billed, contextTokens)
   return {
     tokens: contextSizedTokens(billed, contextTokens),
-    // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
-    // A reported zero is authoritative. A non-finite or negative reported cost falls back to the catalog.
-    cost: reportedCost(usage) ?? calculateCost(costs, billed, contextTokens),
+    cost: cost ?? Money.USD.zero,
+    costKnown: cost !== undefined,
   }
 }
 
@@ -118,6 +128,7 @@ export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]):
 
 export const add = (a: Recorded, b: Recorded): Recorded => ({
   cost: Money.USD.make(a.cost + b.cost),
+  costKnown: a.costKnown && b.costKnown,
   tokens: {
     input: a.tokens.input + b.tokens.input,
     output: a.tokens.output + b.tokens.output,

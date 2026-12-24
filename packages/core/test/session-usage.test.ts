@@ -60,6 +60,7 @@ test("keeps a reported zero cost, as for a request a subscription covered", () =
   expect(recorded).toEqual({
     tokens: { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     cost: Money.USD.zero,
+    costKnown: true,
   })
   expect(recorded).not.toHaveProperty("contextTokens")
 })
@@ -142,4 +143,16 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
     cache: { read: 200_000, write: 0 },
   })
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
+})
+
+test("unpriced usage records costKnown=false, distinct from a reported or catalog zero (#3212)", () => {
+  const unknown = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), [])
+  expect(unknown.cost).toBe(Money.USD.zero)
+  expect(unknown.costKnown).toBe(false)
+  expect(SessionUsage.knownCost([], unknown.tokens)).toBeUndefined()
+  const priced = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs)
+  expect(priced.costKnown).toBe(true)
+  // Aggregation stays unknown if any part is unpriced.
+  expect(SessionUsage.add(priced, unknown).costKnown).toBe(false)
+  expect(SessionUsage.add(priced, priced).costKnown).toBe(true)
 })

@@ -12,7 +12,11 @@ import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionCwd } from "./cwd.js"
 
-export const start = Effect.fn("SessionShell.start")(function* (input: { session: Session.Info; command: string }) {
+export const start = Effect.fn("SessionShell.start")(function* (input: {
+  session: Session.Info
+  command: string
+  origin?: "user" | "agent"
+}) {
   const instances = yield* Instance.Service
   const context = yield* Effect.gen(function* () {
     yield* Plugin.awaitActivation
@@ -27,7 +31,7 @@ export const start = Effect.fn("SessionShell.start")(function* (input: { session
     environment: context.cwd?.environment,
     timeout: 0,
     metadata: { sessionID: input.session.id, background: true },
-    origin: "user",
+    origin: input.origin ?? "user",
   })
   // Keep completion tied to the original shell even if the Session moves.
   return {
@@ -52,6 +56,7 @@ export const execute = Effect.fn("SessionShell.execute")(function* (input: {
   session: Session.Info
   id?: SessionMessage.ID
   command: string
+  origin?: "user" | "agent"
   bus: Bus.Interface
   notify: (input: {
     text: string
@@ -60,7 +65,7 @@ export const execute = Effect.fn("SessionShell.execute")(function* (input: {
   }) => Effect.Effect<void>
 }) {
   const sessionID = input.session.id
-  const started = yield* start({ session: input.session, command: input.command }).pipe(
+  const started = yield* start({ session: input.session, command: input.command, origin: input.origin }).pipe(
     Effect.tapError((error) =>
       input.notify({
         text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,

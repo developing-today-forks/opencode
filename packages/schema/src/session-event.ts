@@ -186,6 +186,8 @@ export const UsageRecorded = Event.durable({
     ...Base,
     source: Schema.Literals(["title", "compaction", "generate"]),
     cost: Money.USD,
+    // False when cost is a placeholder zero for unpriced usage (#3212); absent on older events.
+    costKnown: Schema.optional(Schema.Boolean),
     tokens: TokenUsage.Info,
   },
 })
