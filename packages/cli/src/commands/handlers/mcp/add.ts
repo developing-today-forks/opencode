@@ -38,23 +38,33 @@ export default Runtime.handler(
   }),
 )
 
+const configCandidates = (directory: string) => [
+  path.join(directory, "opencode.json"),
+  path.join(directory, "opencode.jsonc"),
+  path.join(directory, ".opencode", "opencode.json"),
+  path.join(directory, ".opencode", "opencode.jsonc"),
+]
+
+const isFile = (candidate: string) =>
+  stat(candidate).then(
+    (info) => info.isFile(),
+    () => false,
+  )
+
 export async function resolveConfigPath(directory: string) {
-  const candidates = [
-    path.join(directory, "opencode.json"),
-    path.join(directory, "opencode.jsonc"),
-    path.join(directory, ".opencode", "opencode.json"),
-    path.join(directory, ".opencode", "opencode.jsonc"),
-  ]
+  const candidates = configCandidates(directory)
   for (const candidate of candidates) {
-    if (
-      await stat(candidate).then(
-        (info) => info.isFile(),
-        () => false,
-      )
-    )
-      return candidate
+    if (await isFile(candidate)) return candidate
   }
   return candidates[0]
+}
+
+/** Every candidate that exists: the runtime loads all of them, so writers that must not leave a
+ * declaration behind (such as plugin removal) have to inspect each one, not just the first. */
+export async function resolveConfigPaths(directory: string) {
+  const candidates = configCandidates(directory)
+  const present = await Promise.all(candidates.map(isFile))
+  return candidates.filter((_, index) => present[index])
 }
 
 export const writeMcpConfig = Effect.fnUntraced(function* (configPath: string, name: string, server: unknown) {
