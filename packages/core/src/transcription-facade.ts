@@ -374,7 +374,7 @@ export interface ParsedTranscriptionRequest {
   readonly prompt?: string
   readonly responseFormat: "json" | "verbose_json"
   readonly stream?: boolean
-  readonly timestamps?: "segment" | "word"
+  readonly timestamps?: "segment" | "word" | "segment+word"
   readonly diarize?: boolean
   readonly speakers?: number
   readonly providerOptions?: Record<string, unknown>
@@ -468,7 +468,7 @@ export const parseTranscriptionRequest = (
       ),
     )
 
-  let timestamps: "segment" | "word" | undefined
+  let timestamps: "segment" | "word" | "segment+word" | undefined
   const granularities = fieldList(form, "timestamp_granularities")
   for (const granularity of granularities) {
     if (granularity !== "segment" && granularity !== "word")
@@ -481,9 +481,15 @@ export const parseTranscriptionRequest = (
           `${registration.ref} cannot produce ${granularity} timestamps; supported: ${capabilities.timestamps.join(", ") || "none"}`,
         ),
       )
-    // Word is the finer granularity and routes may return more than
-    // asked, so a segment+word request is honored at word level.
-    if (granularity === "word" || timestamps === undefined) timestamps = granularity
+    // Both granularities are preserved as "segment+word" (#3104): collapsing a combined
+    // request to "word" silently dropped the requested segments on routes whose segment
+    // output needs a separate provider feature (Deepgram utterances).
+    timestamps =
+      timestamps === undefined || timestamps === granularity
+        ? granularity
+        : timestamps === "segment+word"
+          ? timestamps
+          : "segment+word"
   }
 
   let diarize: boolean | undefined
