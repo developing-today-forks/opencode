@@ -75,6 +75,8 @@ type Model = {
     interleaved: boolean | { field: "reasoning" | "reasoning_content" | "reasoning_details" }
   }
   cost: {
+    /** False when the catalog carries no price for this model: numeric fields are placeholders, not a known zero (#3212). */
+    known?: boolean
     input: number
     output: number
     cache: {

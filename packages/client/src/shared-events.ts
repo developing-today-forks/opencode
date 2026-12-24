@@ -38,6 +38,13 @@ export type Resume = {
 export type ReconnectPolicy = {
   readonly shouldRetry: (error: unknown) => boolean
   readonly delay: (attempt: number) => number
+  /**
+   * Give up after this many consecutive failed attempts (the counter resets
+   * once a non-handshake event is read) and complete subscribers with the
+   * last failure — or, after a clean end, an unavailable-stream error —
+   * instead of retrying forever (#3325). Unset keeps retrying indefinitely.
+   */
+  readonly maxAttempts?: number
 }
 
 export function make<A extends { readonly type: string }>(
@@ -151,9 +158,15 @@ export function make<A extends { readonly type: string }>(
           connection.subscribers.size > 0 &&
           (!failed || reconnect.shouldRetry((completion as { readonly error: unknown }).error))
         ) {
-          retryable = true
           connection.attempt += 1
-          delayMs = reconnect.delay(connection.attempt)
+          if (reconnect.maxAttempts !== undefined && connection.attempt > reconnect.maxAttempts) {
+            // Bounded give-up (#3325): a server that stays down must settle
+            // subscribers, not hold them on backoff forever.
+            if (!failed) completion = { error: new Error("event stream ended and reconnect attempts were exhausted") }
+          } else {
+            retryable = true
+            delayMs = reconnect.delay(connection.attempt)
+          }
         }
       } catch (error) {
         stop(connection)

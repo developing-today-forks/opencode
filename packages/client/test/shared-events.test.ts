@@ -634,3 +634,39 @@ test("a throwing reconnect delay completes subscribers with the thrown error", a
   await expect(iterator.next()).rejects.toThrow("delay broke")
   expect(calls).toBe(1)
 })
+
+test("maxAttempts gives up and completes subscribers instead of retrying forever (#3325)", async () => {
+  let calls = 0
+  const shared = SharedEvents.make(
+    () => {
+      calls += 1
+      return (async function* () {
+        yield { type: "server.connected" }
+        throw new Error("server down")
+      })()
+    },
+    { reconnect: { shouldRetry: () => true, delay: () => 1, maxAttempts: 2 } },
+  )
+  const iterator = shared.subscribe()[Symbol.asyncIterator]()
+  expect(await iterator.next()).toEqual({ done: false, value: { type: "server.connected" } })
+  await expect(iterator.next()).rejects.toThrow("server down")
+  // Initial attempt plus two reconnects, then give-up: no fourth connection.
+  expect(calls).toBe(3)
+})
+
+test("maxAttempts after clean ends completes with an unavailable-stream error (#3325)", async () => {
+  let calls = 0
+  const shared = SharedEvents.make(
+    () => {
+      calls += 1
+      return (async function* () {
+        yield { type: "server.connected" }
+      })()
+    },
+    { reconnect: { shouldRetry: () => true, delay: () => 1, maxAttempts: 1 } },
+  )
+  const iterator = shared.subscribe()[Symbol.asyncIterator]()
+  expect(await iterator.next()).toEqual({ done: false, value: { type: "server.connected" } })
+  await expect(iterator.next()).rejects.toThrow("reconnect attempts were exhausted")
+  expect(calls).toBe(2)
+})

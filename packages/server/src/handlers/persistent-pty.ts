@@ -18,6 +18,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
+import { interactiveOrigin } from "../interactive-token"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
@@ -112,6 +113,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.create",
         Effect.fnUntraced(function* (ctx) {
+          const request = yield* HttpServerRequest.HttpServerRequest
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
@@ -122,7 +124,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                 env: ctx.payload.env,
                 cols: ctx.payload.size?.cols,
                 rows: ctx.payload.size?.rows,
-                origin: "user",
+                origin: interactiveOrigin(request.headers),
               })
               .pipe(
                 Effect.catchTags({

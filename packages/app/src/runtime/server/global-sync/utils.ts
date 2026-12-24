@@ -107,6 +107,9 @@ export function normalizeProviderList(
         interleaved: false,
       },
       cost: {
+        // No catalog price is unknown, not a known zero (#3212); the numeric
+        // fields stay for legacy consumers, `known` carries the distinction.
+        known: cost !== undefined,
         input: cost?.input ?? 0,
         output: cost?.output ?? 0,
         cache: {

@@ -88,7 +88,7 @@ describe("normalizeProviderList", () => {
       providerID: "openai",
       release_date,
       capabilities: { toolcall: true, attachment: true, reasoning: true },
-      cost: { input: 1, output: 2 },
+      cost: { known: true, input: 1, output: 2 },
       variants: { high: {} },
     })
   })
@@ -130,6 +130,8 @@ describe("normalizeProviderList", () => {
     const result = normalizeProviderList(providers, models)
 
     expect(result.all.get("opencode")?.models.model?.capabilities.reasoning).toBe(expected)
+    // No catalog price is unknown, not a known zero (#3212).
+    expect(result.all.get("opencode")?.models.model?.cost).toMatchObject({ known: false, input: 0 })
   })
 })
 

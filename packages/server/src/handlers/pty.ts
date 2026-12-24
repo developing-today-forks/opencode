@@ -16,6 +16,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/pty"
 import { locationErrors, requestRef, response } from "../location"
+import { interactiveOrigin } from "../interactive-token"
 import { holdLocation, makePtyOutbox, runPtySocket, withPtySocketTracked } from "./pty-socket"
 
 const notFound = (ptyID: Pty.ID) => new PtyNotFoundError({ ptyID, message: `PTY session not found: ${ptyID}` })
@@ -39,6 +40,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
         Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           const location = yield* Location.Service
+          const request = yield* HttpServerRequest.HttpServerRequest
           return yield* response(
             pty
               .create(
@@ -46,7 +48,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
                   ...ctx.payload,
                   cwd: ctx.payload.cwd || location.directory,
                 },
-                { origin: "user" },
+                { origin: interactiveOrigin(request.headers) },
               )
               .pipe(
                 Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "pty" })),
