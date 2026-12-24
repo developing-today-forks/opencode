@@ -16,7 +16,8 @@ export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
  * targets — into the model context, and a public URL could redirect into one. Every destination is
  * therefore checked before any request is sent: the hostname must resolve only to public addresses,
  * and every redirect hop is revalidated the same way; names are denied if ANY answer is non-public.
- * Public hostname checking does not pin transport DNS, so it is not rebinding-safe (#3188).
+ * Public hostname checking pins transport to the validated addresses (see `connection`), so a
+ * name that rebinds between validation and connection cannot redirect the request (#3188).
  *
  * A host operator can enable local development services with OPENCODE_CODEMODE_ALLOW_LOOPBACK=1:
  * only literal 127/8, ::1 and exact localhost mapped to a literal connection are admitted. Private LAN,
@@ -132,28 +133,57 @@ const denied = (target: string) =>
       `opt in to loopback only with ${ALLOW_LOOPBACK_ENV}=1, or all private destinations with ${ALLOW_PRIVATE_NETWORK_ENV}=1)`,
   )
 
-/** Exact localhost never reaches transport as a hostname under the loopback opt-in. */
-export const connection = (url: URL): { url: URL; host?: string } => {
-  if (!loopbackAllowed() || url.hostname !== "localhost") return { url }
-  const literal = new URL(url)
-  literal.hostname = "127.0.0.1"
-  return { url: literal, host: url.host }
+export interface Connection {
+  readonly url: URL
+  /** Host header to send when the transport URL names a literal address instead of the host. */
+  readonly host?: string
+  /** TLS server name (SNI + certificate authority) when pinned to a literal address. */
+  readonly serverName?: string
 }
 
-/** Throws unless the destination is public or covered by an explicit host opt-in. */
-export const assertPublicDestination = async (url: URL): Promise<void> => {
+/**
+ * Transport targets for a validated destination. A public hostname is pinned to each validated
+ * address in turn — the name never reaches transport, so DNS cannot rebind between validation
+ * and connection (#3188) — while Host and the TLS server name keep the original authority.
+ * Exact localhost under the loopback opt-in pins to 127.0.0.1 the same way. Literal addresses
+ * and operator opt-ins need no pinning and yield the URL unchanged.
+ */
+export const connections = (url: URL, addresses: ReadonlyArray<string> = []): Array<Connection> => {
+  if (loopbackAllowed() && url.hostname === "localhost") {
+    const literal = new URL(url)
+    literal.hostname = "127.0.0.1"
+    return [{ url: literal, host: url.host }]
+  }
+  if (addresses.length === 0) return [{ url }]
+  return addresses.map((address) => {
+    const literal = new URL(url)
+    literal.hostname = isIP(address) === 6 ? `[${address}]` : address
+    return {
+      url: literal,
+      host: url.host,
+      ...(url.protocol === "https:" ? { serverName: url.hostname } : {}),
+    }
+  })
+}
+
+/**
+ * Throws unless the destination is public or covered by an explicit host opt-in. Returns the
+ * validated addresses a public hostname resolved to, for transport pinning; empty when the
+ * destination needs no pinning (literal address or operator opt-in).
+ */
+export const assertPublicDestination = async (url: URL): Promise<Array<string>> => {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error(`fetch cannot be used with the ${url.protocol} protocol.`)
   }
-  if (privateNetworkAllowed()) return
+  if (privateNetworkAllowed()) return []
   const hostname = url.hostname.replace(/^\[|\]$/g, "")
   if (isIP(hostname)) {
-    if (loopbackAllowed() && isLoopbackIPAddress(hostname)) return
+    if (loopbackAllowed() && isLoopbackIPAddress(hostname)) return []
     if (!isPublicIPAddress(hostname)) throw denied(hostname)
-    return
+    return []
   }
   if (hostname.toLowerCase() === "localhost") {
-    if (loopbackAllowed()) return
+    if (loopbackAllowed()) return []
     throw denied(hostname)
   }
   if (hostname.toLowerCase().endsWith(".localhost")) throw denied(hostname)
@@ -163,6 +193,7 @@ export const assertPublicDestination = async (url: URL): Promise<void> => {
   if (addresses.length === 0 || addresses.some((entry) => !isPublicIPAddress(entry.address))) {
     throw denied(hostname)
   }
+  return [...new Set(addresses.map((entry) => entry.address))]
 }
 
 /**

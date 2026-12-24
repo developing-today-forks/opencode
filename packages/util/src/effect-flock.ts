@@ -8,6 +8,7 @@ import { FSUtil } from "./fs-util.js"
 import { Global } from "./global.js"
 import { makeGlobalNode } from "./effect/app-node.js"
 import { Hash } from "./hash.js"
+import { ProcessIdentity } from "./process-identity.js"
 
 export namespace EffectFlock {
   // ---------------------------------------------------------------------------
@@ -39,6 +40,13 @@ export namespace EffectFlock {
   export interface Options {
     readonly staleMs?: number
     readonly timeoutMs?: number
+    /**
+     * Stale-takeover policy. `"heartbeat"` (default) breaks a lock whose heartbeat aged out.
+     * `"process"` additionally requires same-host proof the holder is dead or replaced before
+     * breaking a stale lock, so a suspended-but-live holder keeps exclusivity (#3235); other
+     * callers keep heartbeat behavior unchanged.
+     */
+    readonly liveness?: "heartbeat" | "process"
   }
 
   // ---------------------------------------------------------------------------
@@ -69,6 +77,15 @@ export namespace EffectFlock {
       pid: Schema.Number,
       hostname: Schema.String,
       createdAt: Schema.String,
+      // Holder process identity, recorded under the "process" liveness policy so a later
+      // acquirer can tell a suspended holder from a dead/replaced one. Optional so locks
+      // written by older versions still decode.
+      identity: Schema.optional(
+        Schema.Struct({
+          bootId: Schema.optional(Schema.String),
+          startTime: Schema.optional(Schema.String),
+        }),
+      ),
     }),
   )
 
@@ -174,11 +191,63 @@ export namespace EffectFlock {
         return now - mtimeMs(dir) > staleMs
       })
 
+      /**
+       * Whether a stale lock may be broken. Heartbeat policy: staleness alone decides.
+       * Process policy: staleness plus same-host proof of a dead/replaced holder; a live
+       * holder with matching identity (e.g. suspended past the stale window), a cross-host
+       * holder, or unreadable identity all fail closed. A missing/unreadable meta file means
+       * the holder crashed before recording identity — it never returned from acquire, so its
+       * exclusive heartbeat/meta writes will collide with the new owner's and it cannot have
+       * done protected work yet; breaking is deliberate there.
+       */
+      const canBreak = Effect.fnUntraced(function* (
+        lockDir: string,
+        heartbeatPath: string,
+        metaPath: string,
+        staleMs: number,
+        liveness: Options["liveness"],
+      ) {
+        if (!(yield* isStale(lockDir, heartbeatPath, metaPath, staleMs))) return false
+        if (liveness !== "process") return true
+        const raw = yield* fs.readFileString(metaPath).pipe(Effect.catch(() => Effect.void))
+        if (raw === undefined) return true
+        const meta = yield* Effect.sync(() => {
+          try {
+            return decodeMeta(raw)
+          } catch {
+            return undefined
+          }
+        })
+        if (!meta) return true
+        if (meta.hostname !== hostname) return false
+        const inspected = yield* Effect.promise(() => ProcessIdentity.read(meta.pid))
+        if (ProcessIdentity.differs(meta.identity, inspected)) return true
+        const dead = yield* Effect.sync(() => {
+          try {
+            process.kill(meta.pid, 0)
+            return false
+          } catch (error) {
+            return error instanceof Error && "code" in error && error.code === "ESRCH"
+          }
+        })
+        if (dead) return true
+        // Live pid: only a complete recorded identity matching the live process proves this
+        // is the holder (fail closed); anything else is also fail-closed, since PID reuse
+        // without a recorded identity cannot be distinguished from the suspended holder.
+        return false
+      })
+
       // -- single lock attempt --
 
       type Handle = { token: string; metaPath: string; heartbeatPath: string; lockDir: string }
 
-      const tryAcquireLockDir = (lockDir: string, key: string, staleMs: number) =>
+      const tryAcquireLockDir = (
+        lockDir: string,
+        key: string,
+        staleMs: number,
+        liveness: Options["liveness"],
+        identity: ProcessIdentity.Snapshot | undefined,
+      ) =>
         Effect.gen(function* () {
           const token = randomUUID()
           const metaPath = path.join(lockDir, "meta.json")
@@ -188,7 +257,8 @@ export namespace EffectFlock {
           const created = yield* atomicMkdir(lockDir)
 
           if (!created) {
-            if (!(yield* isStale(lockDir, heartbeatPath, metaPath, staleMs))) return yield* new NotAcquired()
+            if (!(yield* canBreak(lockDir, heartbeatPath, metaPath, staleMs, liveness)))
+              return yield* new NotAcquired()
 
             // Stale — race for breaker ownership
             const breakerPath = lockDir + ".breaker"
@@ -207,7 +277,7 @@ export namespace EffectFlock {
 
             // We own the breaker — double-check staleness, nuke, recreate
             const recreated = yield* Effect.gen(function* () {
-              if (!(yield* isStale(lockDir, heartbeatPath, metaPath, staleMs))) return false
+              if (!(yield* canBreak(lockDir, heartbeatPath, metaPath, staleMs, liveness))) return false
               yield* forceRemove(lockDir)
               return yield* atomicMkdir(lockDir)
             }).pipe(Effect.ensuring(forceRemove(breakerPath)))
@@ -218,7 +288,13 @@ export namespace EffectFlock {
           // We own the lock dir — write heartbeat + meta with exclusive create
           yield* exclusiveWrite(heartbeatPath, "", lockDir, "heartbeat already existed")
 
-          const metaJson = encodeMeta({ token, pid: process.pid, hostname, createdAt: new Date().toISOString() })
+          const metaJson = encodeMeta({
+            token,
+            pid: process.pid,
+            hostname,
+            createdAt: new Date().toISOString(),
+            ...(identity ? { identity } : {}),
+          })
           yield* exclusiveWrite(metaPath, metaJson, lockDir, "meta.json already existed")
 
           return { token, metaPath, heartbeatPath, lockDir } satisfies Handle
@@ -233,9 +309,10 @@ export namespace EffectFlock {
       const acquireHandle = (
         lockfile: string,
         key: string,
-        options: { staleMs: number; timeoutMs: number },
+        options: { staleMs: number; timeoutMs: number; liveness: Options["liveness"] },
+        identity: ProcessIdentity.Snapshot | undefined,
       ): Effect.Effect<Handle, LockError> =>
-        tryAcquireLockDir(lockfile, key, options.staleMs).pipe(
+        tryAcquireLockDir(lockfile, key, options.staleMs, options.liveness, identity).pipe(
           Effect.retry({
             while: (err) => err._tag === "NotAcquired",
             schedule: retrySchedule(options.timeoutMs),
@@ -278,9 +355,15 @@ export namespace EffectFlock {
 
         const lockfile = path.join(lockDir, Hash.fast(key) + ".lock")
 
+        // Read our own identity before the acquisition deadline starts, so slow identity
+        // discovery (Windows CIM) does not consume a short caller's whole budget (#3235).
+        const identity =
+          options.liveness === "process" ? yield* Effect.promise(() => ProcessIdentity.read(process.pid)) : undefined
+
         // acquireRelease: acquire is uninterruptible, release is guaranteed
-        const handle = yield* Effect.acquireRelease(acquireHandle(lockfile, key, { staleMs, timeoutMs }), (handle) =>
-          release(handle),
+        const handle = yield* Effect.acquireRelease(
+          acquireHandle(lockfile, key, { staleMs, timeoutMs, liveness: options.liveness }, identity),
+          (handle) => release(handle),
         )
 
         // Heartbeat fiber — scoped, so it's interrupted before release runs

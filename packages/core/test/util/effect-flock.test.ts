@@ -8,6 +8,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
+import { ProcessIdentity } from "@opencode/util/process-identity"
 import { runLockWorker, spawnLockWorker, stopLockWorker, waitForFile } from "../fixture/lock-worker"
 import { tmpdir } from "../fixture/tmpdir"
 
@@ -294,6 +295,91 @@ describe("util.effect-flock", () => {
         }
       }),
     60_000,
+  )
+
+  it.live(
+    "process liveness refuses to break a stale lock whose holder is alive (#3235)",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
+      const dir = path.join(tmp, "locks")
+      const key = "eflock:suspended"
+      const lockDir = lock(dir, key)
+      const identity = yield* Effect.promise(() => ProcessIdentity.read(process.pid))
+      if (!ProcessIdentity.complete(identity)) return
+
+      // A suspended holder: heartbeat long stale, but the recorded pid is this live process
+      // with matching identity.
+      yield* Effect.promise(async () => {
+        await fs.mkdir(lockDir, { recursive: true })
+        await fs.writeFile(path.join(lockDir, "heartbeat"), "")
+        await fs.writeFile(
+          path.join(lockDir, "meta.json"),
+          JSON.stringify({
+            token: "suspended-holder",
+            pid: process.pid,
+            hostname: os.hostname(),
+            createdAt: new Date(Date.now() - 120_000).toISOString(),
+            identity,
+          }),
+        )
+        const old = new Date(Date.now() - 120_000)
+        await fs.utimes(path.join(lockDir, "heartbeat"), old, old)
+        await fs.utimes(path.join(lockDir, "meta.json"), old, old)
+        await fs.utimes(lockDir, old, old)
+      })
+
+      const error = yield* Effect.scoped(
+        flock.acquire(key, dir, { staleMs: 1_000, timeoutMs: 300, liveness: "process" }),
+      ).pipe(Effect.flip)
+      expect(error._tag).toBe("LockTimeoutError")
+      // The suspended holder's lock is untouched.
+      expect(yield* Effect.promise(() => exists(path.join(lockDir, "meta.json")))).toBe(true)
+    }),
+  )
+
+  it.live(
+    "process liveness breaks a stale lock whose holder is dead (#3235)",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
+      const dir = path.join(tmp, "locks")
+      const key = "eflock:dead-holder"
+      const lockDir = lock(dir, key)
+      const identity = yield* Effect.promise(() => ProcessIdentity.read(process.pid))
+      if (!ProcessIdentity.complete(identity)) return
+
+      // A crashed holder: recorded pid is dead (ESRCH) even though identity fields are present.
+      yield* Effect.promise(async () => {
+        await fs.mkdir(lockDir, { recursive: true })
+        await fs.writeFile(path.join(lockDir, "heartbeat"), "")
+        await fs.writeFile(
+          path.join(lockDir, "meta.json"),
+          JSON.stringify({
+            token: "dead-holder",
+            pid: 2_147_483_646,
+            hostname: os.hostname(),
+            createdAt: new Date(Date.now() - 120_000).toISOString(),
+            identity,
+          }),
+        )
+        const old = new Date(Date.now() - 120_000)
+        await fs.utimes(path.join(lockDir, "heartbeat"), old, old)
+        await fs.utimes(path.join(lockDir, "meta.json"), old, old)
+        await fs.utimes(lockDir, old, old)
+      })
+
+      let hit = false
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* flock.acquire(key, dir, { staleMs: 1_000, timeoutMs: 5_000, liveness: "process" })
+          hit = true
+          const meta = yield* Effect.promise(() => readJson<{ identity?: unknown }>(path.join(lockDir, "meta.json")))
+          expect(meta.identity).toEqual(identity)
+        }),
+      )
+      expect(hit).toBe(true)
+    }),
   )
 
   it.live(

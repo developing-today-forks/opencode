@@ -111,6 +111,29 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
     expect(hits).toBe(0)
   })
 
+  test("a validated public hostname is pinned to its addresses, never re-resolved (#3188)", () => {
+    // Deterministic rebinding oracle: whatever DNS would answer later, transport targets are
+    // exactly the validated literals, with Host and TLS authority preserved.
+    const pinned = CodeModeNetwork.connections(new URL("https://example.com:8443/path?q=1"), [
+      "93.184.216.34",
+      "2606:4700:4700::1111",
+    ])
+    expect(pinned.map((entry) => entry.url.href)).toEqual([
+      "https://93.184.216.34:8443/path?q=1",
+      "https://[2606:4700:4700::1111]:8443/path?q=1",
+    ])
+    expect(pinned.map((entry) => entry.host)).toEqual(["example.com:8443", "example.com:8443"])
+    expect(pinned.map((entry) => entry.serverName)).toEqual(["example.com", "example.com"])
+    const plain = CodeModeNetwork.connections(new URL("http://example.com/"), ["93.184.216.34"])
+    expect(plain[0]?.url.href).toBe("http://93.184.216.34/")
+    expect(plain[0]?.host).toBe("example.com")
+    expect(plain[0]?.serverName).toBeUndefined()
+    // No validated addresses (literal or opt-in) leaves the URL untouched.
+    expect(CodeModeNetwork.connections(new URL("http://93.184.216.34/"))[0]?.url.href).toBe(
+      "http://93.184.216.34/",
+    )
+  })
+
   test("private, link-local and localhost destinations are denied without any request", async () => {
     for (const url of [
       "http://192.168.1.1/",

@@ -211,6 +211,14 @@ const makeLayer = (options: Options = {}) =>
         options.handoff,
       ).pipe(Effect.mapError(unavailable))
       const removing = new Set<Pty.ID>()
+      // Launch origin per terminal created by this server. The daemon does not persist it, so a
+      // terminal from an earlier server (handoff/restart) has no recorded origin and reads as
+      // unknown; agent-facing consumers fail closed on unknown (#3227).
+      const origins = new Map<Pty.ID, ChildSandbox.LaunchOrigin>()
+      const withOrigin = (info: Info): Info => {
+        const origin = origins.get(info.id)
+        return origin === undefined ? info : { ...info, origin }
+      }
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
 
@@ -219,7 +227,7 @@ const makeLayer = (options: Options = {}) =>
         if (!response) return []
         if (response.type !== "processes") return yield* unexpected(response)
         return response.processes
-          .map(toInfo)
+          .map((process) => withOrigin(toInfo(process)))
           .filter((terminal) => sessionID === undefined || terminal.sessionID === sessionID)
       })
 
@@ -229,7 +237,7 @@ const makeLayer = (options: Options = {}) =>
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
         if (found?.mode !== "pty") return yield* new NotFoundError({ ptyID: id })
-        return toInfo(found)
+        return withOrigin(toInfo(found))
       })
 
       const create = Effect.fn("PersistentPty.create")(function* (
@@ -266,7 +274,9 @@ const makeLayer = (options: Options = {}) =>
           true,
         )
         if (response.type !== "created") return yield* unexpected(response)
-        const terminal = toInfo(response.process)
+        const created = toInfo(response.process)
+        if (input.origin !== undefined) origins.set(created.id, input.origin)
+        const terminal = withOrigin(created)
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       })
@@ -317,7 +327,7 @@ const makeLayer = (options: Options = {}) =>
         const response = yield* request(daemon, { op: "snapshot", id: fromID(id) })
         if (response.type !== "snapshot") return yield* unexpected(response)
         return {
-          info: toInfo(response.process),
+          info: withOrigin(toInfo(response.process)),
           text: response.text,
           checkpoint: Buffer.from(response.checkpoint_base64, "base64"),
           cursor: { x: response.cursor_x, y: response.cursor_y },
@@ -356,6 +366,7 @@ const makeLayer = (options: Options = {}) =>
         const terminal = yield* get(id)
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
         if (response.type !== "ok") return yield* unexpected(response)
+        origins.delete(id)
         if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined
@@ -368,6 +379,7 @@ const makeLayer = (options: Options = {}) =>
         handoffExpiresAt = 0
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
+        origins.clear()
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })
@@ -439,7 +451,7 @@ const makeLayer = (options: Options = {}) =>
             },
           })
           .pipe(Effect.mapError(unavailable))
-        const info = toInfo(attachment.terminal)
+        const info = withOrigin(toInfo(attachment.terminal))
         if (attachment.role === "controller") current.set(info.sessionID, id)
         return {
           info,
