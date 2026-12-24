@@ -58,22 +58,31 @@ test("PostExitDrainMs false delivers complete finite output to a slow consumer w
   runTest(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      const totalBytes = 20 * 16384
-      // 320 KiB in 16 KiB slices: fills PassThrough + leaves unread bytes in proc.stdout after child exits 0.
-      const script = [
-        "const chunk = Buffer.alloc(16384, 65)",
-        "let n = 0",
-        "const next = () => {",
-        "  if (++n > 20) return process.exit(0)",
-        "  process.stdout.write(chunk, () => setTimeout(next, 2))",
-        "}",
-        "next()",
-      ].join("\n")
+      // Slices with a pause between writes, so the producer can exit while
+      // unread output still keeps the pipe open. Pipe capacities and runtime
+      // buffering differ by platform (#3231): on Linux 128 KiB drains into
+      // buffering before the premise can occur and 512 KiB blocks the
+      // producer on backpressure, so the total stays at the measured
+      // 320 KiB and the complete case sweeps write granularity instead.
+      // Every case asserts the premise (child exited, pipe still open)
+      // before trusting the drain result.
+      const scriptFor = (chunkBytes: number, chunks: number) =>
+        [
+          `const chunk = Buffer.alloc(${chunkBytes}, 65)`,
+          "let n = 0",
+          "const next = () => {",
+          `  if (++n > ${chunks}) return process.exit(0)`,
+          "  process.stdout.write(chunk, () => setTimeout(next, 2))",
+          "}",
+          "next()",
+        ].join("\n")
 
-      const runCase = (optOut: boolean) =>
+      const runCase = (optOut: boolean, chunkBytes = 16384, chunkCount = 20) =>
         Effect.scoped(
           Effect.gen(function* () {
-            const spawned = spawner.spawn(ChildProcess.make(process.execPath, ["-e", script], { stdin: "ignore" }))
+            const spawned = spawner.spawn(
+              ChildProcess.make(process.execPath, ["-e", scriptFor(chunkBytes, chunkCount)], { stdin: "ignore" }),
+            )
             const handle = yield* optOut
               ? spawned.pipe(Effect.provideService(CrossSpawnSpawner.PostExitDrainMs, false))
               : spawned
@@ -91,15 +100,17 @@ test("PostExitDrainMs false delivers complete finite output to a slow consumer w
 
       const bounded = yield* runCase(false)
       expect(bounded.runningAfterDeadline).toBe(false)
-      expect(bounded.bytes).toBeLessThan(totalBytes)
+      expect(bounded.bytes).toBeLessThan(20 * 16384)
       expect(bounded.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
 
-      const complete = yield* runCase(true)
-      expect(complete.runningAfterDeadline).toBe(true)
-      expect(complete.bytes).toBe(totalBytes)
-      expect(complete.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+      for (const chunkBytes of [8192, 16384, 32768]) {
+        const complete = yield* runCase(true, chunkBytes, 327680 / chunkBytes)
+        expect(complete.runningAfterDeadline).toBe(true)
+        expect(complete.bytes).toBe(327680)
+        expect(complete.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+      }
     }),
-  ))
+  ), 20_000)
 
 for (const killOptions of [undefined, { killSignal: "SIGKILL" as const }] as const) {
   const label = killOptions?.killSignal ?? "default SIGTERM"

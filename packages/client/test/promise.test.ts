@@ -241,6 +241,48 @@ test("server.connect defaults to an explicit JSON Accept header", async () => {
   expect(request?.headers.get("accept")).toBe("application/json")
 })
 
+test("interactiveToken is presented on requests and server.connect (#3227)", async () => {
+  const requests: Request[] = []
+  const client = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    interactiveToken: " ui-secret ",
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      requests.push(request)
+      return Response.json(
+        new URL(request.url).pathname.endsWith("/connect")
+          ? { token: "session-token" }
+          : { version: "2.0.0", pid: 1, urls: [], paths: { tmp: "/tmp" } },
+      )
+    },
+  })
+
+  await client.server.info()
+  await client.server.connect({ code: "pairing-code" })
+  expect(requests.map((request) => request.headers.get("x-opencode-interactive-token"))).toEqual([
+    "ui-secret",
+    "ui-secret",
+  ])
+  // A blank token presents nothing, so it is refused instead of silently
+  // sandboxing the real user's terminals.
+  expect(() => OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "  " })).toThrow(
+    "interactiveToken must not be blank",
+  )
+  // An explicit header is not overwritten by the convenience option.
+  const explicit: Request[] = []
+  const explicitClient = OpenCode.make({
+    baseUrl: "http://localhost:3000",
+    interactiveToken: "option-token",
+    headers: { "x-opencode-interactive-token": "header-token" },
+    fetch: async (input, init) => {
+      explicit.push(input instanceof Request ? input : new Request(input, init))
+      return Response.json({ version: "2.0.0", pid: 1, urls: [], paths: { tmp: "/tmp" } })
+    },
+  })
+  await explicitClient.server.info()
+  expect(explicit[0]?.headers.get("x-opencode-interactive-token")).toBe("header-token")
+})
+
 test("requests join against the base URL pathname", async () => {
   let request: Request | undefined
   const client = OpenCode.make({
