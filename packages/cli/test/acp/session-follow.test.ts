@@ -27,6 +27,8 @@ describe("acp session follower failed writes", () => {
       modes: [{ id: "build", name: "Build" }],
       defaultModeID: "build",
       commands: [{ name: "review", description: "Review changes" }],
+      providerNames: new Map([["test", "Test Provider"]]),
+      skills: [],
     } as unknown as Catalog
     const catalogB = {
       models: [model],
@@ -40,6 +42,8 @@ describe("acp session follower failed writes", () => {
         { name: "review", description: "Review changes" },
         { name: "deploy", description: "Deploy it" },
       ],
+      providerNames: new Map([["test", "Test Provider"]]),
+      skills: [],
     } as unknown as Catalog
 
     const received: SessionNotification[] = []

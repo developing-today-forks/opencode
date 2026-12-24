@@ -48,7 +48,7 @@ type ModelRef = typeof Model.Ref.Encoded
 type PermissionRequestInfo = typeof Permission.Request.Encoded
 type FormInfo = typeof Form.Info.Encoded
 type PluginInfo = typeof Plugin.Info.Encoded
-type ProviderInfo = typeof Provider.Info.Encoded
+type ProviderInfo = typeof Provider.Info.Encoded & { models: ModelInfo[] }
 type SkillInfo = typeof Skill.Info.Encoded
 type SessionInfo = typeof Session.Info.Encoded
 type SessionMessageInfo = typeof SessionMessage.Info.Encoded
@@ -78,7 +78,7 @@ const PromptBody = Schema.Struct({
   delivery: Delivery,
   resume: Schema.optional(Schema.Boolean),
 })
-const CommandBody = Schema.Struct({ name: Schema.String, text: Schema.String, files: Files, delivery: Delivery })
+const CommandBody = Schema.Struct({ id: Schema.optional(Schema.String), name: Schema.String, text: Schema.String, files: Files, delivery: Delivery })
 const CompactBody = Schema.Struct({ id: Schema.String })
 const SyntheticBody = Schema.Struct({
   text: Schema.String,
@@ -627,7 +627,7 @@ function startServer(options: WireOptions, changed: () => void) {
     agents: [buildAgent, planAgent],
     commands: [reviewCommand],
     skills: [],
-    providers: [{ id: "test", name: "Test Provider", activation: "auto", package: "" }],
+    providers: [{ id: "test", name: "Test Provider", activation: "auto", package: "", models: [testModel, secondModel] }],
     projectID: "global",
     plugins: [
       {
@@ -867,7 +867,11 @@ function startServer(options: WireOptions, changed: () => void) {
       "/api/session/:sessionID/command": {
         POST: body(CommandBody, (req, input) => {
           fake.submissions.push({ kind: "command", sessionID: req.params.sessionID, ...input })
-          return noContent()
+          return enqueued(req.params.sessionID, input.id ?? "msg_command", "command", {
+            command: input.name,
+            text: input.text,
+            files: input.files,
+          })
         }),
       },
       "/api/session/:sessionID/compact": {

@@ -2,7 +2,7 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option } from "effect"
+import { Cause, Effect, Option } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
@@ -77,18 +77,39 @@ const fetch = (input: string | URL, given: Init = {}) =>
     let target = url
     let request = init
     for (let redirects = 0; ; redirects++) {
-      // Every hop's destination meets the outbound-network policy before its request is sent.
-      yield* Effect.tryPromise({
+      // Every hop's destination meets the outbound-network policy before its request is sent,
+      // and transport is pinned to the validated addresses so DNS cannot rebind in between.
+      const addresses = yield* Effect.tryPromise({
         try: () => CodeModeNetwork.assertPublicDestination(new URL(target)),
         catch: (error) => error,
       })
-      const destination = CodeModeNetwork.connection(new URL(target))
-      const headers = new Headers(request.headers)
-      if (destination.host !== undefined) headers.set("host", destination.host)
-      const response = yield* Effect.tryPromise({
-        try: () => globalThis.fetch(destination.url.href, { ...request, headers, redirect: "manual", signal }),
-        catch: (error) => error,
-      })
+      const destinations = CodeModeNetwork.connections(new URL(target), addresses)
+      // Try each validated address in turn; only a transport failure before any response
+      // moves to the next address, never a second resolution.
+      let response: Response | undefined
+      let failure: unknown
+      for (const destination of destinations) {
+        const headers = new Headers(request.headers)
+        if (destination.host !== undefined) headers.set("host", destination.host)
+        const attempt = yield* Effect.tryPromise({
+          try: () =>
+            globalThis.fetch(destination.url.href, {
+              ...request,
+              headers,
+              redirect: "manual",
+              signal,
+              ...(destination.serverName === undefined ? {} : { tls: { serverName: destination.serverName } }),
+            } as RequestInit),
+          catch: (error) => error,
+        }).pipe(Effect.exit)
+        if (attempt._tag === "Success") {
+          response = attempt.value
+          break
+        }
+        failure = Cause.squash(attempt.cause)
+        if (signal.aborted) break
+      }
+      if (response === undefined) return yield* Effect.fail(failure)
       const location = response.headers.get("location")
       if (!redirectStatuses.has(response.status) || location === null)
         return new Extension.StreamingResponse(

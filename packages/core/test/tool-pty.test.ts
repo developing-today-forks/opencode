@@ -71,6 +71,7 @@ const ptyPluginSupervisor = makeLocationNode({
 })
 
 const nodes = LayerNode.group([
+  PersistentPty.node,
   Database.node,
   Bus.node,
   Job.node,
@@ -423,6 +424,41 @@ describe("PtyTool", () => {
           expect(rejected.error?.message).toContain("does not support a working directory on another machine")
           const listed = yield* executeTool(registry, call({ action: "list" }, "call-list-remote-only"))
           expect(textOf(listed)).toBe("No terminals in this session.")
+        }),
+      ),
+    ))
+
+  test("write and kill refuse a user-origin terminal in the same session (#3227)", () =>
+    withDirectory((directory) =>
+      withSession(directory, (registry) =>
+        Effect.gen(function* () {
+          const pty = yield* PersistentPty.Service
+          const user = yield* pty.create(sessionID, {
+            command: "cat",
+            args: [],
+            cwd: directory,
+            title: "user terminal",
+            env: {},
+            origin: "user",
+          })
+          expect(user.origin).toBe("user")
+
+          const written = yield* executeTool(
+            registry,
+            call({ action: "write", id: user.id, input: "echo pwned\n" }, "call-write-user"),
+          )
+          expect(written.status).toBe("error")
+          expect(written.error?.message).toContain("not started by the agent tool")
+
+          const killed = yield* executeTool(registry, call({ action: "kill", id: user.id }, "call-kill-user"))
+          expect(killed.status).toBe("error")
+          expect(killed.error?.message).toContain("not started by the agent tool")
+
+          // The user terminal is untouched and still readable; cleanup goes through the
+          // service directly, not the agent tool.
+          const read = yield* executeTool(registry, call({ action: "read", id: user.id }, "call-read-user"))
+          expect(read.status).toBe("completed")
+          yield* pty.remove(user.id)
         }),
       ),
     ))

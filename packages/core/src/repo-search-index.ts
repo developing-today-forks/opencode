@@ -40,18 +40,22 @@ export const layer = Layer.effect(
       // The lease and the connection share the borrowed resource's scope, so both end together and a closed
       // store is never handed out again.
       acquire: Effect.gen(function* () {
-        yield* flock.acquire(`repo-search-index:${filename}`, undefined, { timeoutMs: LEASE_WAIT_MS }).pipe(
-          Effect.mapError(
-            (error) =>
-              new UnavailableError({
-                reason: "busy",
-                message:
-                  error._tag === "LockTimeoutError"
-                    ? `repository index ${filename} is in use by another OpenCode process`
-                    : `repository index lease was lost: ${error.detail}`,
-              }),
-          ),
-        )
+        // Process liveness: a suspended owner must not lose the lease to heartbeat staleness
+        // and resume writing over a newer owner's reconcile (#3235).
+        yield* flock
+          .acquire(`repo-search-index:${filename}`, undefined, { timeoutMs: LEASE_WAIT_MS, liveness: "process" })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new UnavailableError({
+                  reason: "busy",
+                  message:
+                    error._tag === "LockTimeoutError"
+                      ? `repository index ${filename} is in use by another OpenCode process`
+                      : `repository index lease was lost: ${error.detail}`,
+                }),
+            ),
+          )
         return yield* RepoSearchStore.open(filename).pipe(
           Effect.mapError((error) => new UnavailableError({ reason: error.reason, message: error.message })),
         )

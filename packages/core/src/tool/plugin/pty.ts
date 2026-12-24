@@ -133,6 +133,22 @@ export const Plugin = {
       return info
     })
 
+    // A user-origin terminal runs outside the agent sandbox, so typing into it (or killing it)
+    // would hand the agent an unsandboxed shell in the same session. Only terminals this tool
+    // spawned (origin "agent") may be written to or killed; user and unknown-origin terminals
+    // fail closed (#3227). Reading and listing stay available.
+    const agentOwned = Effect.fn("PtyTool.agentOwned")(function* (id: Pty.ID, sessionID: Tool.Context["sessionID"]) {
+      const info = yield* owned(id, sessionID)
+      if (info.origin !== "agent")
+        return yield* Effect.fail(
+          new Error(
+            `Terminal ${id} was not started by the agent tool (origin: ${info.origin ?? "unknown"}); ` +
+              `refusing to write to or kill a user terminal. Spawn your own terminal instead.`,
+          ),
+        )
+      return info
+    })
+
     const spawn = Effect.fn("PtyTool.spawn")(function* (input: typeof Input.Type, context: Tool.Context) {
       const source = { type: "tool" as const, messageID: context.messageID, id: context.id }
       const target = yield* access.resolve({ path: input.workdir ?? ".", kind: "directory" })
@@ -209,7 +225,7 @@ export const Plugin = {
     })
 
     const write = Effect.fn("PtyTool.write")(function* (id: Pty.ID, data: string, context: Tool.Context) {
-      const info = yield* owned(id, context.sessionID)
+      const info = yield* agentOwned(id, context.sessionID)
       yield* permission.assert({
         action: name,
         resources: [info.command],
@@ -254,7 +270,7 @@ export const Plugin = {
     })
 
     const kill = Effect.fn("PtyTool.kill")(function* (id: Pty.ID, context: Tool.Context) {
-      const info = yield* owned(id, context.sessionID)
+      const info = yield* agentOwned(id, context.sessionID)
       pending.delete(info.id)
       yield* pty.remove(info.id)
       return toolResult({ output: `Stopped ${info.id}.`, ptyID: info.id })

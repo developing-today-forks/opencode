@@ -16,6 +16,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenAp
 import {
   ConflictError,
   LocationNotFoundError,
+  CommandExecutionError,
   CommandNotFoundError,
   FormAlreadySettledError,
   FormInvalidAnswerError,
@@ -513,7 +514,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
         }),
         success: Schema.Struct({ data: SessionInbox.Command }),
-        error: [ConflictError, SessionNotFoundError, CommandNotFoundError],
+        error: [ConflictError, SessionNotFoundError, CommandNotFoundError, CommandExecutionError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(

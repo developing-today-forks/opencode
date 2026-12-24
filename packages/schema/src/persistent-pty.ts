@@ -9,6 +9,10 @@ import { Session } from "./session.js"
 export const Info = Schema.Struct({
   ...Pty.Info.fields,
   sessionID: Session.ID,
+  // Who started this terminal, when the creating server recorded it. Absent means unknown
+  // (created by an earlier server or handed off); consumers that act for the agent must fail
+  // closed on anything that is not "agent" (#3227).
+  origin: optional(Schema.Literals(["user", "agent"])),
   userTitle: Schema.NullOr(Schema.String),
   foregroundProcess: Schema.NullOr(Schema.String),
   size: Schema.Struct({ cols: PositiveInt, rows: PositiveInt }),
