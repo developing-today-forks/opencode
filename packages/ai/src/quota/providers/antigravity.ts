@@ -151,6 +151,21 @@ const resolveCandidates = async (ctx: QuotaContext): Promise<AntigravityAuth[]> 
   return candidates
 }
 
+/**
+ * Sorted model ids from a `:fetchAvailableModels` response, read through
+ * the bounded quota reader: an oversized catalog is rejected at
+ * QUOTA_RESPONSE_MAX_BYTES instead of being buffered and parsed whole by
+ * an unbounded `Response.clone().json()` in the catalog refresh script
+ * (#3176).
+ */
+export const catalogModelIds = async (response: Response): Promise<string[]> => {
+  const payload = asObject(await readQuotaJson(response))
+  if (!payload || !("models" in payload)) throw new Error("Unexpected catalog payload")
+  const models = asObject(payload.models)
+  if (!models) throw new Error("Unexpected model map")
+  return Object.keys(models).sort()
+}
+
 // ---- wire ----
 
 const antigravityHeaders = (): Record<string, string> => {

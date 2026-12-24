@@ -1,4 +1,4 @@
-import { provider } from "../src/quota/providers/antigravity.js"
+import { catalogModelIds, provider } from "../src/quota/providers/antigravity.js"
 import type { QuotaContext } from "../src/quota/types.js"
 
 const endpoints = [
@@ -22,13 +22,10 @@ for (const endpoint of endpoints) {
 
     const response = await fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) })
     if (url.pathname.endsWith(":fetchAvailableModels") && response.ok) {
-      const payload: unknown = await response.clone().json()
-      if (typeof payload !== "object" || payload === null || !("models" in payload))
-        throw new Error(`Unexpected catalog payload from ${endpoint.name}`)
-      const models = payload.models
-      if (typeof models !== "object" || models === null || Array.isArray(models))
-        throw new Error(`Unexpected model map from ${endpoint.name}`)
-      modelIds = Object.keys(models).sort()
+      // The clone is read through the bounded quota reader, so an oversized
+      // catalog is rejected instead of buffered whole; the original response
+      // is still consumed by the quota provider below.
+      modelIds = await catalogModelIds(response.clone())
     }
     return response
   }
