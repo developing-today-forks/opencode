@@ -2,7 +2,7 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option } from "effect"
+import { Cause, Effect, Option } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
@@ -101,12 +101,12 @@ const fetch = (input: string | URL, given: Init = {}) =>
               ...(destination.serverName === undefined ? {} : { tls: { serverName: destination.serverName } }),
             } as RequestInit),
           catch: (error) => error,
-        }).pipe(Effect.either)
-        if (attempt._tag === "Right") {
-          response = attempt.right
+        }).pipe(Effect.exit)
+        if (attempt._tag === "Success") {
+          response = attempt.value
           break
         }
-        failure = attempt.left
+        failure = Cause.squash(attempt.cause)
         if (signal.aborted) break
       }
       if (response === undefined) return yield* Effect.fail(failure)

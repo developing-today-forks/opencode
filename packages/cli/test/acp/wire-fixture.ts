@@ -48,7 +48,7 @@ type ModelRef = typeof Model.Ref.Encoded
 type PermissionRequestInfo = typeof Permission.Request.Encoded
 type FormInfo = typeof Form.Info.Encoded
 type PluginInfo = typeof Plugin.Info.Encoded
-type ProviderInfo = typeof Provider.Info.Encoded
+type ProviderInfo = typeof Provider.Info.Encoded & { models: ModelInfo[] }
 type SkillInfo = typeof Skill.Info.Encoded
 type SessionInfo = typeof Session.Info.Encoded
 type SessionMessageInfo = typeof SessionMessage.Info.Encoded
@@ -627,7 +627,7 @@ function startServer(options: WireOptions, changed: () => void) {
     agents: [buildAgent, planAgent],
     commands: [reviewCommand],
     skills: [],
-    providers: [{ id: "test", name: "Test Provider", activation: "auto", package: "" }],
+    providers: [{ id: "test", name: "Test Provider", activation: "auto", package: "", models: [testModel, secondModel] }],
     projectID: "global",
     plugins: [
       {

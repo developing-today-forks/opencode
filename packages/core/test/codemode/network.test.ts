@@ -196,7 +196,7 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
     // special/private ranges remain blocked, including IPv4-mapped aliases.
     test("permits strict loopback and localhost without admitting private or metadata addresses", async () => {
       for (const url of ["http://127.0.0.1/", "http://127.255.255.255/", "http://[::1]/", "http://localhost/"]) {
-        await expect(CodeModeNetwork.assertPublicDestination(new URL(url))).resolves.toBeUndefined()
+        await expect(CodeModeNetwork.assertPublicDestination(new URL(url))).resolves.toEqual([])
       }
       for (const url of [
         "http://10.0.0.1/",
