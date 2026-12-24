@@ -20,6 +20,27 @@ export function classify(error: unknown): Effect.Effect<never, ACPError.Error> {
       (error.cause.reason._tag === "DecodeError" && error.cause.reason.cause !== undefined))
   )
     return Effect.fail(new ACPError.ServerUnavailableError())
+  // Any other generated-client failure (unexpected status, malformed
+  // response, decode failure) is a service failure, not a defect: surface
+  // its class so the failing boundary is identifiable (#3323) without
+  // leaking the raw cause, which can carry response bodies or secrets.
+  if (error instanceof ClientError) {
+    const cause: unknown = error.cause
+    const http = HttpClientError.isHttpClientError(cause) ? cause : undefined
+    const status =
+      http && (http.reason._tag === "StatusCodeError" || http.reason._tag === "DecodeError")
+        ? http.reason.response.status
+        : undefined
+    return Effect.fail(
+      new ACPError.ServiceFailureError({
+        safeMessage: "Internal service failure",
+        service: "client",
+        errorName: "ClientError",
+        kind: http ? http.reason._tag : cause instanceof Error ? cause.name : typeof cause,
+        ...(status !== undefined ? { status } : {}),
+      }),
+    )
+  }
   if (error instanceof SessionNotFoundError)
     return Effect.fail(new ACPError.SessionNotFoundError({ sessionId: error.sessionID }))
   if (error instanceof InvalidRequestError)

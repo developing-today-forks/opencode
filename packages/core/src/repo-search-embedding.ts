@@ -149,7 +149,17 @@ async function observe(directory: string, graph: string) {
   const names = files(graph)
   return Promise.all(
     [...names.required, ...names.optional].map(async (name) => {
-      const real = await fs.realpath(path.join(directory, name)).catch((error: NodeJS.ErrnoException) => {
+      const logical = path.join(directory, name)
+      // The loader opens the logical path, so the generation also names the
+      // logical object and its parent directory, not only the canonical
+      // target: a link swapped A->B->A during inference replaces the link
+      // object (and usually its ctime), so the boundary check sees a new
+      // generation even though the canonical target is A again (#3233).
+      // Remaining limit: a swap that also restores the exact link object
+      // identity and timestamps is indistinguishable at this layer.
+      const logicalIdentity = await identityOf(logical)
+      const parentIdentity = await identityOf(path.dirname(logical))
+      const real = await fs.realpath(logical).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
         throw error
       })
@@ -159,15 +169,40 @@ async function observe(directory: string, graph: string) {
             throw error
           })
         : undefined
-      if (!real || !stat?.isFile()) return { name }
-      return { name, real, identity: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` }
+      if (!real || !stat?.isFile()) return { name, logicalIdentity, parentIdentity }
+      return {
+        name,
+        real,
+        identity: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+        logicalIdentity,
+        parentIdentity,
+      }
     }),
   )
 }
 
 /** One string naming a file generation: equal only while every loaded file is the same object, unmodified. */
 const generationOf = (observed: Awaited<ReturnType<typeof observe>>) =>
-  JSON.stringify(observed.map((entry) => [entry.name, entry.real ?? null, entry.identity ?? null]))
+  JSON.stringify(
+    observed.map((entry) => [
+      entry.name,
+      entry.real ?? null,
+      entry.identity ?? null,
+      entry.logicalIdentity ?? null,
+      entry.parentIdentity ?? null,
+    ]),
+  )
+
+/** lstat identity of a path itself (a link, not its target), plus the link text for symlinks. */
+async function identityOf(target: string) {
+  const stat = await fs.lstat(target, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
+    throw error
+  })
+  if (!stat) return undefined
+  const link = stat.isSymbolicLink() ? await fs.readlink(target).catch(() => undefined) : undefined
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${link ?? ""}`
+}
 
 const currentGeneration = (directory: string, graph: string) => observe(directory, graph).then(generationOf)
 

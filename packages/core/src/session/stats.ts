@@ -59,6 +59,7 @@ type ModelAggregate = {
   steps: number
   tokens: Tokens
   cost: number
+  unknownCostSteps: number
 }
 
 type ToolAggregate = {
@@ -127,6 +128,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
     steps: 0,
     tokens: emptyTokens(),
     cost: 0,
+    unknownCostSteps: 0,
   }
   const toolTotals = { calls: 0, succeeded: 0, failed: 0, unfinished: 0 }
   const dateKey = makeDateKey(input.timezone)
@@ -175,7 +177,11 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
                 totals.steps++
                 const tokens = rowTokens(row)
                 addTokens(totals.tokens, tokens)
-                totals.cost += row.cost ?? 0
+                // Absent recorded cost is unknown, not free: keep it out of
+                // the known subtotal and disclose the count (#3212). A
+                // recorded zero remains a known zero.
+                if (row.cost === null) totals.unknownCostSteps++
+                else totals.cost += row.cost
                 const day = dateKey(row.timeCreated)
                 activity.set(day, (activity.get(day) ?? 0) + 1)
                 if (!row.providerID || !row.modelID) return
@@ -189,10 +195,12 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
                   steps: 0,
                   tokens: emptyTokens(),
                   cost: 0,
+                  unknownCostSteps: 0,
                 }
                 models.set(key, model)
                 model.steps++
-                model.cost += row.cost ?? 0
+                if (row.cost === null) model.unknownCostSteps++
+                else model.cost += row.cost
                 addTokens(model.tokens, tokens)
               })
             }),
@@ -370,6 +378,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
     steps: totals.steps,
     tokens: totals.tokens,
     cost: Money.USD.make(totals.cost),
+    unknownCostSteps: totals.unknownCostSteps,
     tools:
       toolMode === "none"
         ? { mode: toolMode }
