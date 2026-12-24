@@ -22,6 +22,13 @@ describe("interactive token canonicalization and launcher helper (#3227)", () =>
     const env = { OPENCODE_INTERACTIVE_TOKEN: " ui-secret\n" }
     expect(interactiveOrigin({ "X-OpenCode-Interactive-Token": " ui-secret " }, env)).toBe("user")
     expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "ui secret" }, env)).toBe("agent")
+    // Case-variant duplicates fail closed even when one copy matches (#3227).
+    expect(
+      interactiveOrigin(
+        { [INTERACTIVE_TOKEN_HEADER]: "ui-secret", "X-OpenCode-Interactive-Token": "ui-secret" },
+        env,
+      ),
+    ).toBe("agent")
   })
 
   test("non-ASCII configured token fails closed and is refused at launch (#3227)", () => {

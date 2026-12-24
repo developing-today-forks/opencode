@@ -392,4 +392,27 @@ describe("Credential", () => {
       expect(Credential.redactedValue(oauth)).toBe(oauth)
     }),
   )
+
+  it.effect("refuses to create a session-cookie credential from the blank redacted shape (#2490)", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("quota")
+      const real = yield* credentials.create({
+        integrationID,
+        label: "Real",
+        value: Credential.SessionCookie.make({
+          type: "session-cookie",
+          cookie: "fixture-cookie",
+          workspaceID: "wrk_fixture",
+        }),
+      })
+      const refused = yield* credentials
+        .create({ integrationID, label: "Redacted copy", value: Credential.redactedValue(real.value) })
+        .pipe(Effect.exit)
+      expect(refused._tag).toBe("Failure")
+      // The real credential is untouched and still the only one stored.
+      expect(yield* credentials.list(integrationID)).toEqual([real])
+      yield* credentials.remove(real.id)
+    }),
+  )
 })

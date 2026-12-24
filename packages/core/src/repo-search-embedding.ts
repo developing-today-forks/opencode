@@ -398,6 +398,10 @@ export async function declaredExternalFiles(
       location.includes("\\") ||
       location.startsWith("/") ||
       /^[A-Za-z]:/.test(location) ||
+      // A trailing slash or final "." segment names a directory, not a
+      // companion file: unsupported, not a missing file (#3233).
+      location.endsWith("/") ||
+      location.split("/").at(-1) === "." ||
       location.split("/").includes("..")
     )
       return {

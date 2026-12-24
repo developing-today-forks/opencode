@@ -59,9 +59,13 @@ export function interactiveOrigin(
   // A whitespace-only configured token can never be presented in a header;
   // fail closed as agent origin rather than silently reopening the route.
   if (!presentable(expected)) return "agent"
-  const presented = canonical(
-    Object.entries(headers).find(([name]) => name.toLowerCase() === INTERACTIVE_TOKEN_HEADER)?.[1],
+  const presentedHeaders = Object.entries(headers).filter(
+    ([name]) => name.toLowerCase() === INTERACTIVE_TOKEN_HEADER,
   )
+  // Case-variant duplicates are ambiguous — one could be injected alongside
+  // the UI's own header — so fail closed instead of trusting the first (#3227).
+  if (presentedHeaders.length > 1) return "agent"
+  const presented = canonical(presentedHeaders[0]?.[1])
   if (!presented) return "agent"
   // Hash both sides so the comparison is constant-time and length-independent.
   const a = createHash("sha256").update(presented).digest()
