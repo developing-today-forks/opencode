@@ -357,7 +357,7 @@ describe("SessionMessageUpdater content-update interruption (#3289)", () => {
 
           expect(exit).toEqual(Exit.failCause(Cause.interrupt()))
           expect(entries).toHaveLength(1)
-          for (const defect of defects) expect(entries[0]).toContain(defect)
+          for (const defect of defects) expect(entries[0]).toContain(JSON.stringify(defect).slice(1, -1))
           expect(entries[0]).toContain(String(assistantID))
         },
       ),
