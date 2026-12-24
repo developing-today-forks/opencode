@@ -48,12 +48,18 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info,
 /**
  * What prompt caching saved on this usage: the counterfactual cost of the cache-read tokens at the
  * full input price minus what they actually cost at the cache-read price, using the same catalog
- * tier selection as `calculateCost`. Zero when nothing was read from cache or no price applies.
+ * tier selection as `calculateCost`. Undefined when no price applies: unknown savings are not a
+ * known zero (#3212). A priced model with no cache reads is a known zero.
  */
-export function calculateCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.Info) {
+export function knownCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.Info) {
   const cost = selectCost(costs, usage)
-  if (!cost) return Money.USD.zero
+  if (!cost) return undefined
   return Money.USD.make((usage.cache.read * (finite(cost.input) - finite(cost.cache.read))) / 1_000_000)
+}
+
+/** Legacy numeric cache savings: an unpriced model reads as zero. Prefer knownCacheSavings. */
+export function calculateCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.Info) {
+  return knownCacheSavings(costs, usage) ?? Money.USD.zero
 }
 
 export type Recorded = {

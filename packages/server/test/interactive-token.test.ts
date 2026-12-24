@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { INTERACTIVE_TOKEN_HEADER, interactiveOrigin } from "../src/interactive-token"
+import { ensureInteractiveToken, INTERACTIVE_TOKEN_HEADER, interactiveOrigin } from "../src/interactive-token"
 
 describe("interactiveOrigin (#3227)", () => {
   test("unset token keeps route-decided user origin", () => {
@@ -14,5 +14,28 @@ describe("interactiveOrigin (#3227)", () => {
     expect(interactiveOrigin({}, env)).toBe("agent")
     expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "wrong" }, env)).toBe("agent")
     expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "ui-secret-longer" }, env)).toBe("agent")
+  })
+})
+
+describe("interactive token canonicalization and launcher helper (#3227)", () => {
+  test("header name is case-insensitive and surrounding whitespace is ignored", () => {
+    const env = { OPENCODE_INTERACTIVE_TOKEN: " ui-secret\n" }
+    expect(interactiveOrigin({ "X-OpenCode-Interactive-Token": " ui-secret " }, env)).toBe("user")
+    expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "ui secret" }, env)).toBe("agent")
+  })
+
+  test("whitespace-only configured token fails closed", () => {
+    expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "anything" }, { OPENCODE_INTERACTIVE_TOKEN: "  " })).toBe(
+      "agent",
+    )
+  })
+
+  test("ensureInteractiveToken mints once and preserves a configured token", () => {
+    const env: Record<string, string | undefined> = {}
+    expect(ensureInteractiveToken(env, () => " minted ")).toBe("minted")
+    expect(env.OPENCODE_INTERACTIVE_TOKEN).toBe("minted")
+    expect(ensureInteractiveToken(env, () => "other")).toBe("minted")
+    expect(ensureInteractiveToken({ OPENCODE_INTERACTIVE_TOKEN: " configured " }, () => "other")).toBe("configured")
+    expect(() => ensureInteractiveToken({}, () => " ")).toThrow("empty token")
   })
 })

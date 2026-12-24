@@ -1,6 +1,6 @@
 export * as InteractiveToken from "./interactive-token.js"
 
-import { timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 
 /**
  * Interactive-client token for user-origin launch routes (#3227).
@@ -21,15 +21,42 @@ import { timingSafeEqual } from "node:crypto"
 export const INTERACTIVE_TOKEN_ENV = "OPENCODE_INTERACTIVE_TOKEN"
 export const INTERACTIVE_TOKEN_HEADER = "x-opencode-interactive-token"
 
+const canonical = (value: string | undefined) => value?.trim() ?? ""
+
+/**
+ * Launcher helper: mint a per-launch token into `env` when none is configured
+ * and return the token the interactive client must present. Launchers that
+ * cannot yet deliver the token to their UI must not call this: enabling the
+ * gate without the header would sandbox real user terminals.
+ */
+export function ensureInteractiveToken(
+  env: Record<string, string | undefined> = process.env,
+  generate: () => string = () => randomBytes(32).toString("base64url"),
+) {
+  const existing = canonical(env[INTERACTIVE_TOKEN_ENV])
+  if (existing) return existing
+  const token = canonical(generate())
+  if (!token) throw new Error("interactive token generator returned an empty token")
+  env[INTERACTIVE_TOKEN_ENV] = token
+  return token
+}
+
 export function interactiveOrigin(
   headers: Readonly<Record<string, string | undefined>>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): "user" | "agent" {
-  const expected = env[INTERACTIVE_TOKEN_ENV]
-  if (!expected) return "user"
-  const presented = headers[INTERACTIVE_TOKEN_HEADER]
+  const configured = env[INTERACTIVE_TOKEN_ENV]
+  if (!configured) return "user"
+  const expected = canonical(configured)
+  // A whitespace-only configured token can never be presented in a header;
+  // fail closed as agent origin rather than silently reopening the route.
+  if (!expected) return "agent"
+  const presented = canonical(
+    Object.entries(headers).find(([name]) => name.toLowerCase() === INTERACTIVE_TOKEN_HEADER)?.[1],
+  )
   if (!presented) return "agent"
-  const a = Buffer.from(presented)
-  const b = Buffer.from(expected)
-  return a.length === b.length && timingSafeEqual(a, b) ? "user" : "agent"
+  // Hash both sides so the comparison is constant-time and length-independent.
+  const a = createHash("sha256").update(presented).digest()
+  const b = createHash("sha256").update(expected).digest()
+  return timingSafeEqual(a, b) ? "user" : "agent"
 }
