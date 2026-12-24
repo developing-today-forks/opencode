@@ -22,8 +22,14 @@ export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
   },
 })
 
+// A context size that is negative or non-finite is not a size: it must not
+// zero the recorded tokens or select the smallest tier (#3212).
+const validContext = (contextTokens: number | undefined) =>
+  contextTokens !== undefined && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : undefined
+
 const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) => {
-  const context = contextTokens === undefined ? usage.input + usage.cache.read + usage.cache.write : safe(contextTokens)
+  const valid = validContext(contextTokens)
+  const context = valid === undefined ? usage.input + usage.cache.read + usage.cache.write : valid
   const tier = costs
     // A tier threshold that is negative or non-finite is not a threshold: a
     // negative size would select the tier for every context, however small.
@@ -114,7 +120,7 @@ const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | und
 
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
   const billed = tokens(usage)
-  const contextTokens = usage?.contextTokens === undefined ? undefined : safe(usage.contextTokens)
+  const contextTokens = validContext(usage?.contextTokens)
   // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
   // A reported zero is authoritative. A non-finite or negative reported cost falls back to the catalog.
   const cost = reportedCost(usage) ?? knownCost(costs, billed, contextTokens)
@@ -144,7 +150,7 @@ export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]):
   // is evidence; an omitted bucket is not. Reported USD above needs no tokens.
   if (!hasTokens(usage) || usage.nonCachedInputTokens === undefined) return
   const billed = tokens(usage)
-  const context = usage.contextTokens === undefined ? undefined : safe(usage.contextTokens)
+  const context = validContext(usage.contextTokens)
   const rate = selectCost(costs, billed, context)
   // A priced output bucket needs the inclusive output count. An absent total
   // on a partial response is not evidence that nothing was generated.

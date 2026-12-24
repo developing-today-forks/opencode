@@ -410,6 +410,19 @@ describe("Credential", () => {
         .create({ integrationID, label: "Redacted copy", value: Credential.redactedValue(real.value) })
         .pipe(Effect.exit)
       expect(refused._tag).toBe("Failure")
+      // A header-unsafe cookie (CR/LF injection) is refused on create and
+      // never replaces the stored credential on update (#2490).
+      const unsafe = Credential.SessionCookie.make({
+        type: "session-cookie",
+        cookie: "session=fixture\r\nInjected: yes",
+        workspaceID: "wrk_fixture",
+      })
+      const refusedUnsafe = yield* credentials
+        .create({ integrationID, label: "Unsafe", value: unsafe })
+        .pipe(Effect.exit)
+      expect(refusedUnsafe._tag).toBe("Failure")
+      yield* credentials.update(real.id, { value: unsafe })
+      expect((yield* credentials.get(real.id))?.value).toEqual(real.value)
       // The real credential is untouched and still the only one stored.
       expect(yield* credentials.list(integrationID)).toEqual([real])
       yield* credentials.remove(real.id)
