@@ -22,10 +22,10 @@ export const INTERACTIVE_TOKEN_ENV = "OPENCODE_INTERACTIVE_TOKEN"
 export const INTERACTIVE_TOKEN_HEADER = "x-opencode-interactive-token"
 
 const canonical = (value: string | undefined) => value?.trim() ?? ""
-// A token is presented as an HTTP header value: internal whitespace or
-// control characters can never be presented faithfully (Headers refuses
-// CR/LF outright), so such a token is invalid, not merely unusual (#3227).
-const presentable = (token: string) => token !== "" && !/[\s\u0000-\u001f\u007f]/.test(token)
+// A token is presented as an HTTP header value: only printable ASCII can be
+// presented faithfully (Headers refuses CR/LF outright and cannot carry
+// non-ASCII), so anything else is invalid, not merely unusual (#3227).
+const presentable = (token: string) => /^[!-~]+$/.test(token)
 
 /**
  * Launcher helper: mint a per-launch token into `env` when none is configured
@@ -40,7 +40,7 @@ export function ensureInteractiveToken(
   const existing = canonical(env[INTERACTIVE_TOKEN_ENV])
   if (existing) {
     if (!presentable(existing))
-      throw new Error("configured interactive token contains whitespace or control characters")
+      throw new Error("configured interactive token is not printable ASCII")
     return existing
   }
   const token = canonical(generate())

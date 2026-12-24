@@ -272,7 +272,11 @@ test("interactiveToken is presented on requests and server.connect (#3227)", asy
     "interactiveToken must not be blank",
   )
   expect(() => OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "two words" })).toThrow(
-    "must not contain whitespace",
+    "printable ASCII",
+  )
+  // A non-ASCII token can never be presented as a header value (#3227).
+  expect(() => OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "t\u00f6ken" })).toThrow(
+    "printable ASCII",
   )
   // An explicit header is not overwritten by the convenience option.
   const explicit: Request[] = []

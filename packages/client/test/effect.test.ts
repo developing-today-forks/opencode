@@ -81,7 +81,18 @@ test("interactiveToken is presented on requests and server.connect (#3227)", asy
     Effect.gen(function* () {
       yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "two words" })
     }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise),
-  ).rejects.toThrow("must not contain whitespace")
+  ).rejects.toThrow("printable ASCII")
+})
+
+test("interactiveToken refuses non-ASCII tokens (#3227)", async () => {
+  const httpClient = HttpClient.make((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}))),
+  )
+  await expect(
+    Effect.gen(function* () {
+      yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "t\u00f6ken" })
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise),
+  ).rejects.toThrow("printable ASCII")
 })
 
 test("vcs.base decodes nullable review-base metadata", async () => {

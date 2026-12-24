@@ -42,13 +42,15 @@ export function knownCost(costs: Model.Info["cost"], usage: TokenUsage.Info, con
     !priced(cost.cache.write, usage.cache.write)
   )
     return undefined
-  return Money.USD.make(
+  const total =
     (usage.input * finite(cost.input) +
       (usage.output + usage.reasoning) * finite(cost.output) +
       usage.cache.read * finite(cost.cache.read) +
       usage.cache.write * finite(cost.cache.write)) /
-      1_000_000,
-  )
+    1_000_000
+  // Absurd token counts or rates can overflow to Infinity, which Money.USD
+  // refuses: an unrepresentable total is unknown, never a thrown defect (#3212).
+  return Number.isFinite(total) ? Money.USD.make(total) : undefined
 }
 
 /** Legacy numeric cost: an unpriced model reads as zero. Prefer knownCost where unknown matters. */
@@ -66,7 +68,8 @@ export function knownCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.I
   const cost = selectCost(costs, usage)
   if (!cost) return undefined
   if (!priced(cost.input, usage.cache.read) || !priced(cost.cache.read, usage.cache.read)) return undefined
-  return Money.USD.make((usage.cache.read * (finite(cost.input) - finite(cost.cache.read))) / 1_000_000)
+  const savings = (usage.cache.read * (finite(cost.input) - finite(cost.cache.read))) / 1_000_000
+  return Number.isFinite(savings) ? Money.USD.make(savings) : undefined
 }
 
 /** Legacy numeric cache savings: an unpriced model reads as zero. Prefer knownCacheSavings. */

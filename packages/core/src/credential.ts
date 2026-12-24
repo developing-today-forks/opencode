@@ -332,17 +332,24 @@ const layer = Layer.effect(
         // clobber the stored secret or the importer's metadata (#2490).
         // Renewal presents a real cookie and replaces the value wholesale.
         const existing = decode(credential.value)
-        const value =
-          updates.value?.type === "session-cookie" &&
-          updates.value.cookie.trim() === "" &&
-          Option.isSome(existing) &&
-          existing.value.type === "session-cookie"
-            ? SessionCookie.make({
-                ...updates.value,
-                cookie: existing.value.cookie,
-                ...(existing.value.metadata === undefined ? {} : { metadata: existing.value.metadata }),
-              })
-            : updates.value
+        let value = updates.value
+        if (updates.value?.type === "session-cookie" && updates.value.cookie.trim() === "") {
+          // A blank cookie is the redacted read shape, never a real secret.
+          value =
+            Option.isSome(existing) && existing.value.type === "session-cookie"
+              ? SessionCookie.make({
+                  ...updates.value,
+                  cookie: existing.value.cookie,
+                  ...(existing.value.metadata === undefined ? {} : { metadata: existing.value.metadata }),
+                })
+              : // Writing it onto another kind (or an undecodable row) must
+                // not clobber the stored credential with an empty secret (#2490).
+                undefined
+        }
+        if (value === undefined && (updates.label === undefined || updates.label === credential.label)) {
+          yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "blank_cookie" })
+          return
+        }
         const updated = yield* db
           .update(CredentialTable)
           .set({ label: updates.label, value })

@@ -24,6 +24,13 @@ describe("interactive token canonicalization and launcher helper (#3227)", () =>
     expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "ui secret" }, env)).toBe("agent")
   })
 
+  test("non-ASCII configured token fails closed and is refused at launch (#3227)", () => {
+    expect(
+      interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "t\u00f6ken" }, { OPENCODE_INTERACTIVE_TOKEN: "t\u00f6ken" }),
+    ).toBe("agent")
+    expect(() => ensureInteractiveToken({}, () => "t\u00f6ken")).toThrow("unpresentable")
+  })
+
   test("whitespace-only configured token fails closed", () => {
     expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "anything" }, { OPENCODE_INTERACTIVE_TOKEN: "  " })).toBe(
       "agent",

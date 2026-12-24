@@ -329,6 +329,17 @@ describe("Credential", () => {
       yield* credentials.update(created.id, { value: Credential.redactedValue(renewed) })
       expect((yield* credentials.get(created.id))?.value).toEqual(renewed)
 
+      // A blank-cookie (redacted-shape) write onto a credential of another
+      // kind must not clobber it with an empty secret (#2490).
+      const key = yield* credentials.create({
+        integrationID,
+        label: "Key",
+        value: Credential.Key.make({ type: "key", key: "fixture-key" }),
+      })
+      yield* credentials.update(key.id, { value: Credential.redactedValue(renewed) })
+      expect((yield* credentials.get(key.id))?.value).toEqual(key.value)
+      yield* credentials.remove(key.id)
+
       yield* credentials.remove(created.id)
       expect(yield* credentials.list(integrationID)).toEqual([])
     }),
