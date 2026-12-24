@@ -537,6 +537,22 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
     }),
   )
 
+  it.live("refuses an external-data location naming a directory, not a file (#3233)", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, { "tokenizer.json": SNAPSHOT["tokenizer.json"] })
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(directory, "onnx"), { recursive: true })
+        await fs.writeFile(path.join(directory, "onnx/model_int8.onnx"), graphWithExternal("."))
+      })
+      const { calls, service } = yield* adapter(modelAt(directory))
+      expect(yield* service.resolve).toEqual({
+        unavailable: "local embedding model snapshot has an unsupported external-data location: .",
+      })
+      expect(calls).toEqual([])
+    }),
+  )
+
   it.live("refuses a prepared embedder when an ancestor link is swapped A->B->A (#3233)", () =>
     Effect.gen(function* () {
       if (process.platform === "win32") return

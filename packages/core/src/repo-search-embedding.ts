@@ -394,6 +394,7 @@ export async function declaredExternalFiles(
   for (const location of locations) {
     if (
       !location ||
+      location.includes("\u0000") ||
       location.includes("\\") ||
       location.startsWith("/") ||
       /^[A-Za-z]:/.test(location) ||
@@ -403,7 +404,10 @@ export async function declaredExternalFiles(
         unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
       }
     const name = path.posix.normalize(path.posix.join(path.posix.dirname(graph), location))
-    if (name === ".." || name.startsWith("../"))
+    // A location naming the graph's own directory (".", "./", "sub/.."-free
+    // spellings) is not a companion file: refuse it as unsupported instead
+    // of reporting the directory as a missing file (#3233).
+    if (name === ".." || name.startsWith("../") || name === "." || name === path.posix.dirname(graph))
       return {
         unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
       }

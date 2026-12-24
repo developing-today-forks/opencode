@@ -165,6 +165,22 @@ test("cache savings keep unpriced usage unknown and priced zero reads known (#32
   expect(SessionUsage.knownCacheSavings(costs, { ...usage, cache: { read: 0, write: 0 } })).toBe(Money.USD.zero)
 })
 
+test("overflowing catalog totals are unknown, not a thrown defect (#3212)", () => {
+  const huge = { input: Number.MAX_VALUE, output: 0, reasoning: 0, cache: { read: Number.MAX_VALUE, write: 0 } }
+  const hugeRate = [
+    {
+      input: Money.USDPerMillionTokens.make(Number.MAX_VALUE),
+      output: Money.USDPerMillionTokens.zero,
+      cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+    },
+  ]
+  expect(SessionUsage.knownCost(hugeRate, huge)).toBeUndefined()
+  expect(SessionUsage.knownCacheSavings(hugeRate, huge)).toBeUndefined()
+  const recorded = SessionUsage.record(new Usage({ nonCachedInputTokens: Number.MAX_VALUE }), hugeRate)
+  expect(recorded.cost).toBe(Money.USD.zero)
+  expect(recorded.costKnown).toBe(false)
+})
+
 test("negative catalog prices are unknown, not negative spend or known savings (#3212)", () => {
   const negative = [
     {
