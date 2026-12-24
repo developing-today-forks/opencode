@@ -82,6 +82,17 @@ describe("util.usage-limits", () => {
     expect(level(100)).toBe("reached")
   })
 
+  test("an absent price is unknown, not plenty, and a reached budget stays authoritative", () => {
+    const unpriced = { ...sol, cost: [] }
+    const usage = (spent: number) => modelUsage(info(budget({ id: "all", spent })), unpriced, served)!
+    // Unknown price is not free either: limits still apply to the model.
+    expect(usage(80)).toMatchObject({ left: 20, reached: false })
+    expect(usageLevel(usage(80), unpriced)).toBe("unknown")
+    expect(usageLevel(usage(100), unpriced)).toBe("reached")
+    // A known zero price remains distinct from an absent one.
+    expect(modelUsage(info(budget({ id: "all", spent: 80 })), { ...sol, cost: [{ input: 0 }] }, served)).toBeUndefined()
+  })
+
   test("writes dollars and resets the way limits read", () => {
     expect([6, 1.2, 0.004, 0, 1240].map(formatDollars)).toEqual(["$6", "$1.20", "<$0.01", "$0", "$1,240"])
 

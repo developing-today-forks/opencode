@@ -229,7 +229,8 @@ export function useUsageAlerts(sessionID: () => string) {
     const usage = model && limits.usage(model)
     if (!model || !usage) return
     const level = usageLevel(usage, model)
-    if (level === "plenty") return
+    // An unknown price cannot support a running-low warning; reached is handled above via the budget itself.
+    if (level === "plenty" || level === "unknown") return
     const key = `${model.providerID}/${model.id}:${level === "reached" ? "reached" : "low"}`
     if (warned.has(key)) return
     warned.add(key)

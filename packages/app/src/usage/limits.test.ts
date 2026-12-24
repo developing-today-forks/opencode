@@ -157,6 +157,16 @@ describe("usageLevel", () => {
     expect(usageLevel({ left: 0.5, reached: false, resetsAt: RESET }, opusModel)).toBe("out")
     expect(usageLevel({ left: 0, reached: true, resetsAt: RESET }, opusModel)).toBe("reached")
   })
+
+  test("an absent price is unknown, not plenty, and a reached budget stays authoritative", () => {
+    const unpriced = { ...opusModel, cost: undefined }
+    expect(usageLevel({ left: 3, reached: false, resetsAt: RESET }, unpriced)).toBe("unknown")
+    expect(usageLevel({ left: 0, reached: true, resetsAt: RESET }, unpriced)).toBe("reached")
+    // A known zero price remains distinct from an absent one.
+    expect(usageLevel({ left: 3, reached: false, resetsAt: RESET }, { ...opusModel, cost: { input: 0 } })).toBe(
+      "plenty",
+    )
+  })
 })
 
 describe("modelBadge", () => {

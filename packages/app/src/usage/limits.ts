@@ -196,11 +196,14 @@ export type LimitedModel = {
  * `low` means what's left won't cover three requests that fill the model's context, `out` that it won't cover one. Both
  * depend on the model: a few dollars is plenty for a cheap model and almost nothing for an expensive one.
  */
-export type UsageLevel = "plenty" | "low" | "out" | "reached"
+/** `unknown` means the model carries no price, so what is left cannot be measured in requests; it is not `plenty`. */
+export type UsageLevel = "plenty" | "low" | "out" | "reached" | "unknown"
 
 export function usageLevel(usage: ModelUsage, model: LimitedModel): UsageLevel {
   if (usage.reached || usage.left <= 0) return "reached"
-  const request = (model.limit.context / 1_000_000) * (model.cost?.input ?? 0)
+  // No price is unknown, not a known zero: a reached budget above stays authoritative.
+  if (model.cost === undefined) return "unknown"
+  const request = (model.limit.context / 1_000_000) * model.cost.input
 
   if (usage.left < request) return "out"
 
