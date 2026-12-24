@@ -178,3 +178,4 @@ describe("checkServerHealth", () => {
     expect(result).toEqual({ type: "unreachable" })
   })
 })
+
