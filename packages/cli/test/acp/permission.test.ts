@@ -306,6 +306,44 @@ describe("acp edit previews over the wire", () => {
   })
 })
 
+describe("acp edit preview bounds (#3168)", () => {
+  test("omits oversized previews and caps the file count while the permission request still completes", async () => {
+    await using dir = await tmpdir()
+    const big = "x".repeat(300 * 1024)
+    await fs.writeFile(path.join(dir.path, "big.ts"), big)
+    const names = Array.from({ length: 25 }, (_, i) => `f${i}.ts`)
+    await Promise.all(names.map((name) => fs.writeFile(path.join(dir.path, name), "one\n")))
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          permissionAsked(sessionID, "perm_big", {
+            action: "edit",
+            metadata: { files: [fileDiff("big.ts", big, `${big}y`)] },
+          }),
+          permissionAsked(sessionID, "perm_many", {
+            action: "edit",
+            metadata: { files: names.map((name) => fileDiff(name, "one\n", "two\n")) },
+          }),
+        ),
+      permission: allowOnce,
+    })
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    // The oversized file's preview is omitted, but its permission
+    // request was still delivered and answered.
+    expect(acp.permissions[0]?.toolCall.content).toBeUndefined()
+    // Only the first 20 of the 25 files get previews.
+    expect(acp.permissions[1]?.toolCall.content).toHaveLength(20)
+    expect(acp.permissions[1]?.toolCall.content?.[0]).toMatchObject({ type: "diff", oldText: "one\n", newText: "two\n" })
+    expect(decisions(acp)).toHaveLength(2)
+  })
+})
+
 function question(sessionID: string, id: string) {
   return ephemeralEvent("form.created", {
     form: {
