@@ -1073,7 +1073,7 @@ export const make = Effect.gen(function* () {
                 : undefined,
             hedged: raced !== undefined,
             ...accounting,
-            cache_savings_usd: tokens ? SessionUsage.calculateCacheSavings(input.model.cost, tokens) : undefined,
+            cache_savings_usd: tokens ? SessionUsage.knownCacheSavings(input.model.cost, tokens) : undefined,
           })
         const retry =
           !retryBudgetError && llmFailure && failureError && llmFailure.details.kind !== "context-overflow"

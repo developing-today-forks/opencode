@@ -91,7 +91,7 @@ export const layer = (model: Embeddings.EmbeddingModel | undefined = Embeddings.
           backend: { ...model.backend, snapshotEnv: undefined, snapshotDir: snapshot.directory, onnxFile: graph },
         }
         const unchanged = Effect.tryPromise({
-          try: () => currentGeneration(snapshot.directory, graph),
+          try: () => currentGeneration(snapshot.directory, graph, snapshot.external),
           // A package can disappear or become unreadable between resolution and either inference boundary.
           // Keep this expected filesystem failure typed, so it pauses a drain rather than killing its worker.
           catch: (cause) => ({
@@ -138,17 +138,21 @@ export const node = makeGlobalNode({
   deps: [],
 })
 
-/** Files `loadModel` in embeddings-native.ts reads: the tokenizer files transformers.js loads and the ONNX graph. */
+/**
+ * Files `loadModel` in embeddings-native.ts reads: the tokenizer files transformers.js loads and the ONNX graph.
+ * Declared ONNX external-data companions (#3234) are enumerated from the graph itself in `prepare` and added to
+ * this set; unused sibling variants in the snapshot are never hashed.
+ */
 const files = (graph: string) => ({
   required: ["tokenizer.json", graph],
   optional: ["tokenizer_config.json", `${graph}_data`],
 })
 
 /** Each loaded file's canonical path and object identity, or its absence. */
-async function observe(directory: string, graph: string) {
+async function observe(directory: string, graph: string, external: readonly string[] = []) {
   const names = files(graph)
   return Promise.all(
-    [...names.required, ...names.optional].map(async (name) => {
+    [...new Set([...names.required, ...names.optional, ...external])].map(async (name) => {
       const logical = path.join(directory, name)
       // The loader opens the logical path, so the generation also names the
       // logical object and its parent directory, not only the canonical
@@ -159,6 +163,21 @@ async function observe(directory: string, graph: string) {
       // identity and timestamps is indistinguishable at this layer.
       const logicalIdentity = await identityOf(logical)
       const parentIdentity = await identityOf(path.dirname(logical))
+      // Every intermediate directory object between the snapshot root and the
+      // file, not only the immediate parent: swapping an ancestor link
+      // A->B->A leaves the parent, logical file and canonical target looking
+      // identical, but replaces the ancestor link object (#3233).
+      const parent = path.posix.dirname(name.split(path.sep).join("/"))
+      const prefixes =
+        parent === "."
+          ? []
+          : parent
+              .split("/")
+              .map((_, index, parts) => parts.slice(0, index + 1).join("/"))
+      const ancestorIdentities = await Promise.all([
+        identityOf(directory),
+        ...prefixes.map((prefix) => identityOf(path.join(directory, prefix))),
+      ])
       const real = await fs.realpath(logical).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined
         throw error
@@ -169,13 +188,14 @@ async function observe(directory: string, graph: string) {
             throw error
           })
         : undefined
-      if (!real || !stat?.isFile()) return { name, logicalIdentity, parentIdentity }
+      if (!real || !stat?.isFile()) return { name, logicalIdentity, parentIdentity, ancestorIdentities }
       return {
         name,
         real,
         identity: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
         logicalIdentity,
         parentIdentity,
+        ancestorIdentities,
       }
     }),
   )
@@ -190,6 +210,7 @@ const generationOf = (observed: Awaited<ReturnType<typeof observe>>) =>
       entry.identity ?? null,
       entry.logicalIdentity ?? null,
       entry.parentIdentity ?? null,
+      entry.ancestorIdentities.map((identity) => identity ?? null),
     ]),
   )
 
@@ -204,11 +225,17 @@ async function identityOf(target: string) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${link ?? ""}`
 }
 
-const currentGeneration = (directory: string, graph: string) => observe(directory, graph).then(generationOf)
+const currentGeneration = (directory: string, graph: string, external: readonly string[] = []) =>
+  observe(directory, graph, external).then(generationOf)
 
 type Prepared =
   | { readonly unavailable: string }
-  | { readonly directory: string; readonly generation: string; readonly digest: string }
+  | {
+      readonly directory: string
+      readonly generation: string
+      readonly digest: string
+      readonly external: readonly string[]
+    }
 
 async function prepare(
   configured: string,
@@ -216,11 +243,21 @@ async function prepare(
   digests: Map<string, { readonly identity: string; readonly digest: string }>,
 ): Promise<Prepared> {
   const directory = await fs.realpath(configured).catch(() => path.resolve(configured))
-  const observed = await observe(directory, graph)
-  const missing = observed.filter((entry) => files(graph).required.includes(entry.name) && !entry.real)
+  const initial = await observe(directory, graph)
+  const missing = initial.filter((entry) => files(graph).required.includes(entry.name) && !entry.real)
   if (missing.length > 0)
     return {
       unavailable: `local embedding model snapshot ${configured} is missing ${missing.map((entry) => entry.name).join(", ")}`,
+    }
+  const graphEntry = initial.find((entry) => entry.name === graph)
+  const declared = graphEntry?.real ? await declaredExternalFiles(graphEntry.real, graph) : { names: [] }
+  if ("unsupported" in declared) return { unavailable: declared.unsupported }
+  const external = declared.names
+  const observed = external.length > 0 ? await observe(directory, graph, external) : initial
+  const missingExternal = observed.filter((entry) => external.includes(entry.name) && !entry.real)
+  if (missingExternal.length > 0)
+    return {
+      unavailable: `local embedding model snapshot ${configured} is missing ${missingExternal.map((entry) => entry.name).join(", ")}`,
     }
   const contents = await Promise.all(
     observed.map(async (entry) => {
@@ -234,11 +271,11 @@ async function prepare(
   )
   const generation = generationOf(observed)
   // A file replaced while it was read has no trustworthy digest; the next resolve fingerprints it again.
-  if ((await currentGeneration(directory, graph)) !== generation) {
+  if ((await currentGeneration(directory, graph, external)) !== generation) {
     for (const entry of observed) if (entry.real) digests.delete(entry.real)
     return { unavailable: `${SNAPSHOT_CHANGED} while it was fingerprinted` }
   }
-  return { directory, generation, digest: hash(JSON.stringify(contents)) }
+  return { directory, generation, digest: hash(JSON.stringify(contents)), external }
 }
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex")
@@ -251,3 +288,199 @@ const sha256File = (file: string) =>
       .on("error", reject)
       .on("end", () => resolve(digest.digest("hex")))
   })
+
+class UnsupportedExternalLayout extends Error {}
+
+/**
+ * Snapshot-relative files the graph declares as external tensor data (#3234).
+ * Locations are relative to the graph's directory, as ONNX specifies. Only
+ * declared companions are fingerprinted: unused sibling variants are not
+ * read, and a location escaping the snapshot is refused rather than followed.
+ * A graph that does not parse as protobuf keeps the legacy file set (the
+ * native loader will refuse it on its own); a parseable graph declaring an
+ * unsupported layout is unavailable instead of silently under-fingerprinted.
+ */
+async function declaredExternalFiles(
+  file: string,
+  graph: string,
+): Promise<{ readonly names: readonly string[] } | { readonly unsupported: string }> {
+  const locations = await externalLocations(file).catch((error: unknown) =>
+    error instanceof UnsupportedExternalLayout ? error : undefined,
+  )
+  if (locations instanceof UnsupportedExternalLayout)
+    return { unsupported: `local embedding model snapshot has an unsupported external-data layout: ${locations.message}` }
+  if (!locations) return { names: [] }
+  const known = new Set([...files(graph).required, ...files(graph).optional])
+  const names = new Set<string>()
+  for (const location of locations) {
+    if (
+      !location ||
+      location.includes("\\") ||
+      location.startsWith("/") ||
+      /^[A-Za-z]:/.test(location) ||
+      location.split("/").includes("..")
+    )
+      return {
+        unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
+      }
+    const name = path.posix.normalize(path.posix.join(path.posix.dirname(graph), location))
+    if (name === ".." || name.startsWith("../"))
+      return {
+        unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
+      }
+    if (!known.has(name)) names.add(name)
+  }
+  return { names: [...names].toSorted() }
+}
+
+type ProtoContext = "model" | "function" | "graph" | "node" | "attribute" | "sparse" | "tensor" | "entry"
+
+const protoChild = (context: ProtoContext, field: number): ProtoContext | undefined => {
+  if (context === "model") return field === 7 ? "graph" : field === 25 ? "function" : undefined
+  if (context === "function") return field === 7 ? "node" : field === 11 ? "attribute" : undefined
+  if (context === "graph") return field === 1 ? "node" : field === 5 ? "tensor" : field === 15 ? "sparse" : undefined
+  if (context === "node") return field === 5 ? "attribute" : undefined
+  if (context === "attribute")
+    return field === 5 || field === 10
+      ? "tensor"
+      : field === 6 || field === 11
+        ? "graph"
+        : field === 22 || field === 23
+          ? "sparse"
+          : undefined
+  if (context === "sparse") return field === 1 || field === 2 ? "tensor" : undefined
+  if (context === "tensor") return field === 13 ? "entry" : undefined
+  return undefined
+}
+
+/**
+ * External-data `location` values declared anywhere a TensorProto can live in
+ * the model (initializers, sparse initializers, node/function attributes and
+ * subgraphs). This is a bounded protobuf field walk over positioned reads:
+ * raw tensor bytes are skipped by offset, never buffered or hashed here.
+ */
+async function externalLocations(file: string): Promise<readonly string[]> {
+  const handle = await fs.open(file, "r")
+  const locations: string[] = []
+  const budget = { fields: 0 }
+  try {
+    const { size } = await handle.stat()
+    await collectExternal(handle, 0, size, "model", locations, budget, 0)
+    return locations
+  } finally {
+    await handle.close()
+  }
+}
+
+async function collectExternal(
+  handle: Awaited<ReturnType<typeof fs.open>>,
+  start: number,
+  end: number,
+  context: ProtoContext,
+  locations: string[],
+  budget: { fields: number },
+  depth: number,
+): Promise<void> {
+  if (depth > 32) throw new UnsupportedExternalLayout("graph nesting is too deep to fingerprint")
+  let location: string | undefined
+  let dataLocation: number | undefined
+  let offset = start
+  while (offset < end) {
+    if (++budget.fields > 2_000_000) throw new UnsupportedExternalLayout("graph has too many fields to fingerprint")
+    const tag = await readVarint(handle, offset, end)
+    offset = tag.next
+    const field = Math.floor(tag.value / 8)
+    const wire = tag.value % 8
+    if (field === 0) throw new Error("invalid protobuf field")
+    if (wire === 0) {
+      const value = await readVarint(handle, offset, end)
+      offset = value.next
+      if (context === "tensor" && field === 14) dataLocation = value.value
+      continue
+    }
+    if (wire === 1 || wire === 5) {
+      offset += wire === 1 ? 8 : 4
+      if (offset > end) throw new Error("truncated protobuf field")
+      continue
+    }
+    if (wire !== 2) throw new Error(`unsupported protobuf wire type ${wire}`)
+    const length = await readVarint(handle, offset, end)
+    offset = length.next
+    const fieldEnd = offset + length.value
+    if (fieldEnd > end) throw new Error("truncated protobuf field")
+    const child = protoChild(context, field)
+    if (child === "entry") {
+      const entry = await readEntry(handle, offset, fieldEnd, budget)
+      if (entry.key === "location") location = entry.value
+    } else if (child) {
+      await collectExternal(handle, offset, fieldEnd, child, locations, budget, depth + 1)
+    }
+    offset = fieldEnd
+  }
+  if (offset !== end) throw new Error("truncated protobuf message")
+  if (context === "tensor") {
+    if (location !== undefined) locations.push(location)
+    else if (dataLocation === 1) throw new UnsupportedExternalLayout("external tensor declares no location")
+  }
+}
+
+async function readEntry(
+  handle: Awaited<ReturnType<typeof fs.open>>,
+  start: number,
+  end: number,
+  budget: { fields: number },
+) {
+  let key: string | undefined
+  let value: string | undefined
+  let offset = start
+  while (offset < end) {
+    if (++budget.fields > 2_000_000) throw new UnsupportedExternalLayout("graph has too many fields to fingerprint")
+    const tag = await readVarint(handle, offset, end)
+    offset = tag.next
+    const field = Math.floor(tag.value / 8)
+    const wire = tag.value % 8
+    if (wire === 0) {
+      offset = (await readVarint(handle, offset, end)).next
+      continue
+    }
+    if (wire === 1 || wire === 5) {
+      offset += wire === 1 ? 8 : 4
+      if (offset > end) throw new Error("truncated protobuf field")
+      continue
+    }
+    if (wire !== 2) throw new Error(`unsupported protobuf wire type ${wire}`)
+    const length = await readVarint(handle, offset, end)
+    offset = length.next
+    const fieldEnd = offset + length.value
+    if (fieldEnd > end) throw new Error("truncated protobuf field")
+    if (field === 1 || field === 2) {
+      if (length.value > 4096) throw new UnsupportedExternalLayout("external-data entry is too large")
+      const bytes = Buffer.alloc(length.value)
+      await handle.read(bytes, 0, length.value, offset)
+      if (field === 1) key = bytes.toString("utf8")
+      else value = bytes.toString("utf8")
+    }
+    offset = fieldEnd
+  }
+  if (offset !== end) throw new Error("truncated protobuf message")
+  return { key, value }
+}
+
+async function readVarint(handle: Awaited<ReturnType<typeof fs.open>>, start: number, end: number) {
+  let value = 0n
+  let shift = 0n
+  let offset = start
+  while (offset < end && offset - start < 10) {
+    const byte = Buffer.alloc(1)
+    const { bytesRead } = await handle.read(byte, 0, 1, offset)
+    if (bytesRead !== 1) break
+    offset++
+    value |= BigInt(byte[0] & 0x7f) << shift
+    if ((byte[0] & 0x80) === 0) {
+      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("protobuf value is too large")
+      return { value: Number(value), next: offset }
+    }
+    shift += 7n
+  }
+  throw new Error("truncated protobuf varint")
+}

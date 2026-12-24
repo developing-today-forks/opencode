@@ -466,3 +466,103 @@ describe("RepoSearchEmbedding", () => {
       }),
   )
 })
+
+
+const protoVarint = (value: number) => {
+  const bytes: number[] = []
+  let rest = value
+  do {
+    const byte = rest % 128
+    rest = Math.floor(rest / 128)
+    bytes.push(rest > 0 ? byte + 128 : byte)
+  } while (rest > 0)
+  return Buffer.from(bytes)
+}
+const protoBytes = (field: number, value: Buffer | string) => {
+  const bytes = typeof value === "string" ? Buffer.from(value) : value
+  return Buffer.concat([protoVarint(field * 8 + 2), protoVarint(bytes.length), bytes])
+}
+const graphWithExternal = (location: string) =>
+  protoBytes(
+    7,
+    protoBytes(
+      5,
+      Buffer.concat([
+        protoBytes(13, Buffer.concat([protoBytes(1, "location"), protoBytes(2, location)])),
+        Buffer.concat([protoVarint(14 * 8), protoVarint(1)]),
+      ]),
+    ),
+  )
+
+describe("RepoSearchEmbedding external data and ancestor links", () => {
+  it.live("fingerprints declared non-standard external companions, not unused siblings (#3234)", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, {
+        "tokenizer.json": SNAPSHOT["tokenizer.json"],
+        "onnx/weights.bin": "weights-v1",
+        "onnx/model_fp16.onnx": "unused-variant",
+      })
+      yield* Effect.promise(() => fs.writeFile(path.join(directory, "onnx/model_int8.onnx"), graphWithExternal("weights.bin")))
+      const { service } = yield* adapter(modelAt(directory))
+      const original = (yield* space(service)).space
+
+      yield* replace(path.join(directory, "onnx/model_fp16.onnx"), "unused-variant-v2")
+      expect((yield* space(service)).space).toBe(original)
+
+      yield* replace(path.join(directory, "onnx/weights.bin"), "weights-v2")
+      expect((yield* space(service)).space).not.toBe(original)
+
+      yield* Effect.promise(() => fs.rm(path.join(directory, "onnx/weights.bin")))
+      expect(yield* service.resolve).toEqual({
+        unavailable: `local embedding model snapshot ${directory} is missing onnx/weights.bin`,
+      })
+    }),
+  )
+
+  it.live("refuses an external-data location escaping the snapshot (#3234)", () =>
+    Effect.gen(function* () {
+      const directory = yield* temp
+      yield* write(directory, { "tokenizer.json": SNAPSHOT["tokenizer.json"] })
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(directory, "onnx"), { recursive: true })
+        await fs.writeFile(path.join(directory, "onnx/model_int8.onnx"), graphWithExternal("../weights.bin"))
+      })
+      const { calls, service } = yield* adapter(modelAt(directory))
+      expect(yield* service.resolve).toEqual({
+        unavailable:
+          "local embedding model snapshot has an unsupported external-data location: ../weights.bin",
+      })
+      expect(calls).toEqual([])
+    }),
+  )
+
+  it.live("refuses a prepared embedder when an ancestor link is swapped A->B->A (#3233)", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const directory = yield* temp
+      yield* write(directory, {
+        "real-a/b/model.onnx": SNAPSHOT["onnx/model_int8.onnx"],
+        "real-b/b/model.onnx": "graph-bytes-other",
+        "linked/tokenizer.json": SNAPSHOT["tokenizer.json"],
+      })
+      yield* Effect.promise(() => fs.symlink(path.join(directory, "real-a"), path.join(directory, "linked/a")))
+      const model = modelAt(path.join(directory, "linked"))
+      const { calls, service } = yield* adapter({
+        ...model,
+        backend: { ...model.backend, onnxFile: "a/b/model.onnx" },
+      })
+      const embedder = yield* space(service)
+      yield* Effect.promise(async () => {
+        const ancestor = path.join(directory, "linked/a")
+        await fs.rm(ancestor)
+        await fs.symlink(path.join(directory, "real-b"), ancestor)
+        await fs.rm(ancestor)
+        await fs.symlink(path.join(directory, "real-a"), ancestor)
+      })
+      const refused = yield* embedder.embed(["one document"], "document").pipe(Effect.flip)
+      expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      expect(calls).toEqual([])
+    }),
+  )
+})

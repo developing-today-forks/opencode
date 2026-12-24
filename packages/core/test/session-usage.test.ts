@@ -156,3 +156,11 @@ test("unpriced usage records costKnown=false, distinct from a reported or catalo
   expect(SessionUsage.add(priced, unknown).costKnown).toBe(false)
   expect(SessionUsage.add(priced, priced).costKnown).toBe(true)
 })
+
+test("cache savings keep unpriced usage unknown and priced zero reads known (#3212)", () => {
+  const usage = { input: 0, output: 0, reasoning: 0, cache: { read: 1_000_000, write: 0 } }
+  expect(SessionUsage.knownCacheSavings([], usage)).toBeUndefined()
+  expect(SessionUsage.calculateCacheSavings([], usage)).toBe(Money.USD.zero)
+  expect(SessionUsage.knownCacheSavings(costs, usage)).toBe(Money.USD.make(1))
+  expect(SessionUsage.knownCacheSavings(costs, { ...usage, cache: { read: 0, write: 0 } })).toBe(Money.USD.zero)
+})
