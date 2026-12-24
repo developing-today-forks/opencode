@@ -241,8 +241,13 @@ const layer = Layer.effect(
           )
         // A session exported with a staged revert keeps it (#3156): replay the
         // staged-revert event so the projector restores the row's revert state
-        // exactly as a live staging would.
-        if (input.data.info.revert)
+        // exactly as a live staging would. Only replay it when the boundary
+        // message is among the imported settled messages (#3107): a marker
+        // pointing at a message the destination never stored would dangle,
+        // and the next admission's revert commit dies on the missing boundary
+        // instead of admitting the prompt. Dropping the marker keeps the
+        // imported transcript as-is rather than resurrecting a broken undo.
+        if (input.data.info.revert && settled.some((message) => message.id === input.data.info.revert?.messageID))
           yield* bus.publish(
             SessionEvent.RevertEvent.Staged,
             { sessionID, revert: input.data.info.revert },

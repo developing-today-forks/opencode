@@ -1864,6 +1864,36 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("import drops a staged revert whose boundary message is not imported (#3107)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Exported with dangling revert" })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      // The staged revert points at a message the payload does not carry (for
+      // example one filtered out as unsettled at export). Persisting the marker
+      // would leave a dangling boundary: the next prompt admission's revert
+      // commit dies on the missing message instead of admitting the prompt.
+      const imported = yield* transfer.import({
+        data: {
+          info: {
+            ...template,
+            id: sessionID,
+            revert: { messageID: SessionMessage.ID.create(), files: [] },
+          },
+          messages: [
+            { id: messageID, type: "user", text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+          ],
+        },
+        location,
+      })
+      expect(imported.revert).toBeUndefined()
+      expect((yield* transfer.export({ sessionID })).info.revert).toBeUndefined()
+      expect((yield* transfer.export({ sessionID })).messages.map((message) => message.id)).toEqual([messageID])
+    }),
+  )
+
   it.effect("populates fleet context on import from a live parent and stamps the created event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
