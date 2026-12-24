@@ -106,7 +106,7 @@ export const make = Effect.fn("OpenCode.make")(function* (options?: { readonly b
       ),
     // Transient failures and unexpected stream ends reconnect automatically
     // with bounded backoff (#2321); terminal failures complete subscribers.
-    { reconnect: { shouldRetry: eventErrorRetryable, delay: eventReconnectDelay } },
+    { reconnect: { shouldRetry: eventErrorRetryable, delay: eventReconnectDelay, maxAttempts: 8 } },
   )
   const subscribe = <Type extends EventType = EventType>(input?: {
     readonly types?: ReadonlyArray<Type>

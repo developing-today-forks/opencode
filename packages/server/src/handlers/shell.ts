@@ -1,10 +1,12 @@
 import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
+import { HttpServerRequest } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { ServiceUnavailableError, ShellNotFoundError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { response } from "../location"
+import { interactiveOrigin } from "../interactive-token"
 
 export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers) =>
   Effect.gen(function* () {
@@ -21,9 +23,14 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
         Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
           const location = yield* Location.Service
+          const request = yield* HttpServerRequest.HttpServerRequest
           return yield* response(
             shell
-              .create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory, origin: "user" })
+              .create({
+                ...ctx.payload,
+                cwd: ctx.payload.cwd || location.directory,
+                origin: interactiveOrigin(request.headers),
+              })
               .pipe(
                 Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
               ),

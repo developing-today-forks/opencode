@@ -365,6 +365,13 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const advance = Effect.fnUntraced(function* (turn: Turn) {
     const event = yield* take(turn.subscription)
+    // A second handshake (or a resync) means the stream was lost and
+    // reconnected mid-turn (#3325): events between the loss and the
+    // reconnect may never arrive, so the held prompt reports the server
+    // unavailable instead of waiting on a turn it can no longer follow.
+    // Other subscribers (catalog, selection) keep their reconnect policy.
+    if (event.type === "server.connected" || event.type === "server.resync")
+      return yield* Effect.fail(new ACPError.ServerUnavailableError())
     yield* adopt(turn, ACPTranslate.placedBy(event))
     return yield* apply(turn, (current) =>
       turn.background && !ACPTranslate.inTree(current, event, turn.ctx)
