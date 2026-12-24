@@ -1721,6 +1721,34 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("import preserves the persisted subagent policy (#3109)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Transfer source" })
+      const policy = {
+        models: [],
+        excludedModels: ["test/blocked"],
+        agentOverrides: { build: { models: ["test/allowed"] } },
+      }
+      const sessionID = Session.ID.create()
+      const imported = yield* transfer.import({
+        data: { info: { ...template, id: sessionID, subagentPolicy: policy }, messages: [] },
+        location,
+      })
+      expect(imported.subagentPolicy).toEqual(policy)
+      expect((yield* session.get(sessionID)).subagentPolicy).toEqual(policy)
+
+      const absentID = Session.ID.create()
+      const absent = yield* transfer.import({
+        data: { info: { ...template, id: absentID }, messages: [] },
+        location,
+      })
+      expect(absent.subagentPolicy).toBeUndefined()
+      expect((yield* session.get(absentID)).subagentPolicy).toBeUndefined()
+    }),
+  )
+
   it.effect("imports projected messages and reserves their aggregate sequence", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
