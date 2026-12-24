@@ -267,15 +267,16 @@ const loadApiKeyEffect = (sources?: CredentialSources) =>
  * /v1/chat/completions). The unprefixed form `Mistral-Vibe/3.1.0` is
  * what a generic-backend capture produces and is NOT what the real
  * Mistral route sends. The version tracks the LATEST upstream
- * release (mistral-vibe 3.1.2, PyPI-verified 2026-11-16; the UA module
- * is byte-identical 3.1.0 -> 3.1.2 — Drew 2026-11-16: stamps track
+ * release (mistral-vibe 3.2.9, PyPI-verified 2026-12-24;
+ * get_user_agent grammar re-verified in the 3.2.9 sdist —
+ * Drew 2026-11-16: stamps track
  * latest upstream, not the laptop install). Stamped
  * in auth, after the transport's header merge, for the same reason as
  * claude-code-auth: a session request's own harness User-Agent would
  * otherwise override it and the wire would present OpenCode's
  * identity, not Vibe's.
  */
-export const CLI_USER_AGENT = "mistral-client-python/Mistral-Vibe/3.1.2"
+export const CLI_USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.9"
 
 /**
  * Bearer auth whose credential is the vibe binary's own sign-in credential,
