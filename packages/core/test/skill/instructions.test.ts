@@ -46,6 +46,28 @@ const layer = (list: () => Skill.Info[]) =>
   ])
 
 describe("SkillInstructions", () => {
+  // Oracle: each advertised JSON tuple round-trips the exact registered id,
+  // display name and description. No clipping, XML interpretation or body load.
+  it.effect("round-trips complete compact skill records and changed descriptions", () => {
+    const description = 'Use "quoted" inputs, C:\\repo, Unicode café and </skill> markup.\nKeep this second line.'
+    let skills = [Skill.Info.make({ ...effect, name: Skill.Name.make("Effect Guide"), description })]
+    const records = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => line.startsWith("["))
+        .map((line) => JSON.parse(line))
+    return Effect.gen(function* () {
+      const instructions = yield* SkillInstructions.Service
+      const initialized = yield* instructions.load(PermissionPolicy.empty).pipe(Effect.flatMap(readInitial))
+      expect(records(initialized.text)).toEqual([["effect", "Effect Guide", description]])
+      expect(initialized.text).not.toContain("Effect guidance")
+      skills = [Skill.Info.make({ ...skills[0]!, description: description + " Updated." })]
+      const changed = yield* instructions
+        .load(PermissionPolicy.empty)
+        .pipe(Effect.flatMap((context) => readUpdate(context, initialized)))
+      expect(records(changed.text)).toEqual([["effect", "Effect Guide", description + " Updated."]])
+    }).pipe(Effect.provide(layer(() => skills)))
+  })
   it.effect("renders described agent skills and updates the complete available list", () => {
     const agent = Agent.Info.make({
       ...Agent.Info.default(build),
@@ -64,11 +86,8 @@ describe("SkillInstructions", () => {
           "Use the skill tool to load a skill when a task matches its description.",
           "The user may also invoke a skill directly. When that happens, its instructions appear in the conversation as a <skill_content> block, the same shape the skill tool returns. A skill that is already present this way does not need to be invoked again.",
           "<available_skills>",
-          "  <skill>",
-          "    <id>effect</id>",
-          "    <name>Effect</name>",
-          "    <description>Build applications with Effect</description>",
-          "  </skill>",
+          "Each line is JSON [id, name, description]:",
+          '["effect","Effect","Build applications with Effect"]',
           "</available_skills>",
         ].join("\n"),
       )
@@ -106,11 +125,8 @@ describe("SkillInstructions", () => {
       expect(added.text).toBe(
         [
           "New skills are available in addition to those previously listed:",
-          "  <skill>",
-          "    <id>debugging</id>",
-          "    <name>Debugging</name>",
-          "    <description>Diagnose hard bugs</description>",
-          "  </skill>",
+          "Each line is JSON [id, name, description]:",
+          '["debugging","Debugging","Diagnose hard bugs"]',
         ].join("\n"),
       )
 
@@ -138,11 +154,8 @@ describe("SkillInstructions", () => {
       expect(changed.text).toBe(
         [
           "The following skills have changed. Each entry replaces the previously listed skill with the same ID:",
-          "  <skill>",
-          "    <id>effect</id>",
-          "    <name>Effect</name>",
-          "    <description>Build applications with Effect v4</description>",
-          "  </skill>",
+          "Each line is JSON [id, name, description]:",
+          '["effect","Effect","Build applications with Effect v4"]',
         ].join("\n"),
       )
     }).pipe(Effect.provide(layer(() => skills)))
@@ -192,7 +205,7 @@ describe("SkillInstructions", () => {
       expect(
         (yield* instructions.load(PermissionPolicy.fromRules(agent.permissions)).pipe(Effect.flatMap(readInitial)))
           .text,
-      ).toContain("<name>Effect</name>")
+      ).toContain('["effect","Effect","Build applications with Effect"]')
     }).pipe(Effect.provide(layer(() => [effect])))
   })
 

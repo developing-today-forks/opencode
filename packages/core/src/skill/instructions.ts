@@ -13,14 +13,12 @@ const Summary = Schema.Struct({
 })
 type Summary = typeof Summary.Type
 
-const entries = (skills: ReadonlyArray<Summary>) =>
-  skills.flatMap((skill) => [
-    "  <skill>",
-    `    <id>${skill.id}</id>`,
-    `    <name>${skill.name}</name>`,
-    `    <description>${skill.description}</description>`,
-    "  </skill>",
-  ])
+const entries = (skills: ReadonlyArray<Summary>) => [
+  "Each line is JSON [id, name, description]:",
+  // Retain every field exactly, including embedded newlines and markup, while
+  // avoiding repeated XML tags in each session's initial and updated catalog.
+  ...skills.map((skill) => JSON.stringify([skill.id, skill.name, skill.description])),
+]
 
 const render = (skills: ReadonlyArray<Summary>) =>
   [
