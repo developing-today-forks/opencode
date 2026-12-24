@@ -25,7 +25,12 @@ export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
 const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) => {
   const context = contextTokens === undefined ? usage.input + usage.cache.read + usage.cache.write : safe(contextTokens)
   const tier = costs
-    .filter((cost) => cost.tier?.type === "context" && context > cost.tier.size)
+    // A tier threshold that is negative or non-finite is not a threshold: a
+    // negative size would select the tier for every context, however small.
+    .filter(
+      (cost) =>
+        cost.tier?.type === "context" && Number.isFinite(cost.tier.size) && cost.tier.size >= 0 && context > cost.tier.size,
+    )
     .toSorted((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0]
   return tier ?? costs.find((cost) => cost.tier === undefined)
 }
@@ -149,16 +154,21 @@ export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]):
   return knownCost(costs, billed, context)
 }
 
-export const add = (a: Recorded, b: Recorded): Recorded => ({
-  cost: Money.USD.make(a.cost + b.cost),
-  costKnown: a.costKnown && b.costKnown,
-  tokens: {
-    input: a.tokens.input + b.tokens.input,
-    output: a.tokens.output + b.tokens.output,
-    reasoning: a.tokens.reasoning + b.tokens.reasoning,
-    cache: {
-      read: a.tokens.cache.read + b.tokens.cache.read,
-      write: a.tokens.cache.write + b.tokens.cache.write,
+export const add = (a: Recorded, b: Recorded): Recorded => {
+  const total = a.cost + b.cost
+  // Two representable costs can sum past the finite range Money.USD accepts:
+  // the aggregate is unknown (placeholder zero), never a thrown defect (#3212).
+  return {
+    cost: Number.isFinite(total) ? Money.USD.make(total) : Money.USD.zero,
+    costKnown: a.costKnown && b.costKnown && Number.isFinite(total),
+    tokens: {
+      input: a.tokens.input + b.tokens.input,
+      output: a.tokens.output + b.tokens.output,
+      reasoning: a.tokens.reasoning + b.tokens.reasoning,
+      cache: {
+        read: a.tokens.cache.read + b.tokens.cache.read,
+        write: a.tokens.cache.write + b.tokens.cache.write,
+      },
     },
-  },
-})
+  }
+}

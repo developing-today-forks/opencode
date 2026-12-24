@@ -204,3 +204,28 @@ test("negative catalog prices are unknown, not negative spend or known savings (
     Money.USD.zero,
   )
 })
+
+test("aggregating costs past the finite range is unknown, not a thrown defect (#3212)", () => {
+  const huge = SessionUsage.record(new Usage({ cost: Number.MAX_VALUE }), [])
+  const summed = SessionUsage.add(huge, huge)
+  expect(summed.cost).toBe(Money.USD.zero)
+  expect(summed.costKnown).toBe(false)
+})
+
+test("a malformed context-tier threshold never selects the tier (#3212)", () => {
+  for (const size of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    const tiered = [
+      ...costs,
+      {
+        tier: { type: "context" as const, size },
+        input: Money.USDPerMillionTokens.make(100),
+        output: Money.USDPerMillionTokens.zero,
+        cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+      },
+    ]
+    // Standard tier applies: a million input tokens at $1/Mtok, not the $100 tier.
+    expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, outputTokens: 0 }), tiered).cost).toBe(
+      Money.USD.make(1),
+    )
+  }
+})

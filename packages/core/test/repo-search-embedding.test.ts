@@ -640,6 +640,18 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
       // The declared-companion read is pinned the same way: B's external
       // set must not be fingerprinted under A's observed identity.
       expect(yield* Effect.promise(() => RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", identity))).toEqual({ names: [] })
+      // Directory spellings beyond "." itself are unsupported, not missing
+      // companion files (#3233).
+      for (const location of ["sub/.", "weights.bin/"]) {
+        yield* Effect.promise(() => fs.writeFile(file, graphWithExternal(location)))
+        const stat = yield* Effect.promise(() => fs.stat(file, { bigint: true }))
+        const current = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+        expect(
+          yield* Effect.promise(() => RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", current)),
+        ).toEqual({
+          unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
+        })
+      }
       const swapped = yield* Effect.promise(() =>
         RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", "0:0:0:0:0").then(
           () => undefined,

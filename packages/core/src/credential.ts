@@ -239,6 +239,11 @@ const layer = Layer.effect(
         return row ? yield* stored(row) : undefined
       }),
       create: Effect.fn("Credential.create")(function* (input) {
+        // A blank cookie is the redacted generic-read shape, never a real
+        // secret (#2490): creating from it would store and activate an empty
+        // credential, displacing the real one. Refuse before any write.
+        if (input.value.type === "session-cookie" && input.value.cookie.trim() === "")
+          return yield* Effect.die(new Error("cannot create a session-cookie credential with a blank cookie"))
         const credential = new Info({
           id: input.id ?? ID.create(),
           integrationID: input.integrationID,
