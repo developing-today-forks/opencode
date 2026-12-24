@@ -56,6 +56,10 @@ import { WebSearch } from "@opencode/schema/websearch"
 import { Workspace } from "@opencode/schema/workspace"
 import { Effect, Schema } from "effect"
 import { fileURLToPath } from "url"
+import { resolve } from "node:path"
+
+// Package-root output override for the read-only API drift check; inputs stay in this checkout.
+const outputRoot = process.env.OPENCODE_GENERATE_OUTPUT || fileURLToPath(new URL("..", import.meta.url))
 
 const promiseContract = compile(ClientApi, {
   groupNames,
@@ -130,7 +134,7 @@ await Effect.runPromise(
         emitPromise(promiseContract, {
           mutableOutputs: true,
         }),
-        fileURLToPath(new URL("../src/promise/generated", import.meta.url)),
+        resolve(outputRoot, "src/promise/generated"),
       ),
       write(
         emitEffectImported(effectContract, {
@@ -138,7 +142,7 @@ await Effect.runPromise(
           api: "ClientApi",
           shapeModule: "../api/api.js",
         }),
-        fileURLToPath(new URL("../src/effect/generated", import.meta.url)),
+        resolve(outputRoot, "src/effect/generated"),
       ),
       write(
         emitEffectShape(effectContract, {
@@ -150,7 +154,7 @@ await Effect.runPromise(
             },
           },
         }),
-        fileURLToPath(new URL("../src/effect/api", import.meta.url)),
+        resolve(outputRoot, "src/effect/api"),
       ),
     ],
     { concurrency: 3, discard: true },

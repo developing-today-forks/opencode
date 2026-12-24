@@ -47,7 +47,7 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
         identifier: "completions.embeddings",
         summary: "Create embeddings (OpenAI-compatible)",
         description:
-          "Embed text with a registered embedding model. The model is a catalog ref (local-embed/snowflake-arctic-embed-m-v2.0, the first registered backend — a local Snowflake Arctic Embed model run in-process by the native ONNX backend) or a bare embedding model id, resolved in-process against the embedding catalog; each registered model carries its own dimension and supported dimensions values, and an unsupported dimensions request is rejected. Input arrays pass through faithfully (varied lengths, no truncation at this layer). Answers in the OpenAI embeddings wire format; every call records a route_attempt row with session_id NULL like the other doors.",
+          "Embed text with a registered embedding model. The model is a catalog ref (local-embed/snowflake-arctic-embed-m-v2.0, the first registered backend — a local Snowflake Arctic Embed model run by a supervised native ONNX worker that stops after ten idle minutes, configurable with LOCAL_EMBED_IDLE_MS) or a bare embedding model id, resolved in-process against the embedding catalog; each registered model carries its own dimension and supported dimensions values, and an unsupported dimensions request is rejected. Input arrays pass through faithfully (varied lengths, no truncation at this layer). Answers in the OpenAI embeddings wire format; every call records a route_attempt row with session_id NULL like the other doors.",
       }),
     ),
   )
@@ -104,7 +104,8 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
                   properties: {
                     model: {
                       type: "string",
-                      description: "A configured opencode-route/decision* ref, a registered native System One ref, or a Clef ref matching @cf/cloudflare/clef*.",
+                      description:
+                        "A configured opencode-route/decision* ref, a registered native System One ref, or a Clef ref matching @cf/cloudflare/clef*.",
                     },
                     state: {},
                     questions: { type: "object", additionalProperties: { type: "object" } },
@@ -120,17 +121,20 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
                       additionalProperties: {
                         oneOf: [
                           {
-                            type: "object", required: ["type", "noul"],
+                            type: "object",
+                            required: ["type", "noul"],
                             properties: { type: { const: "noul" }, noul: { type: "integer", enum: [0, 1] } },
                             additionalProperties: false,
                           },
                           {
-                            type: "object", required: ["type", "choice"],
+                            type: "object",
+                            required: ["type", "choice"],
                             properties: { type: { const: "choice" }, choice: { type: "string", minLength: 1 } },
                             additionalProperties: false,
                           },
                           {
-                            type: "object", required: ["type", "score"],
+                            type: "object",
+                            required: ["type", "score"],
                             properties: { type: { const: "score" }, score: { type: "integer", minimum: 0 } },
                             additionalProperties: false,
                           },
@@ -149,14 +153,24 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
             "200": {
               description: "Success",
               headers: {
-                "x-opencode-decision-id": { description: "Generated decision identity, present for configured decision routes.", schema: { type: "string" } },
-                "x-opencode-decision-leg": { description: "Final provider leg selected for a configured decision route.", schema: { type: "string" } },
-                "x-opencode-decision-pool": { description: "Decision pool used for a configured decision route.", schema: { type: "string" } },
+                "x-opencode-decision-id": {
+                  description: "Generated decision identity, present for configured decision routes.",
+                  schema: { type: "string" },
+                },
+                "x-opencode-decision-leg": {
+                  description: "Final provider leg selected for a configured decision route.",
+                  schema: { type: "string" },
+                },
+                "x-opencode-decision-pool": {
+                  description: "Decision pool used for a configured decision route.",
+                  schema: { type: "string" },
+                },
               },
               content: {
                 "application/json": {
                   schema: {
-                    type: "object", required: ["model", "answers"],
+                    type: "object",
+                    required: ["model", "answers"],
                     properties: {
                       model: { type: "string" },
                       answers: { type: "object", additionalProperties: true },
@@ -169,10 +183,16 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
             },
             "400": {
               description: "InvalidRequestError",
-              content: { "application/json": { schema: {
-                type: "object", required: ["error"],
-                properties: { error: { type: "string" } }, additionalProperties: true,
-              } } },
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["error"],
+                    properties: { error: { type: "string" } },
+                    additionalProperties: true,
+                  },
+                },
+              },
             },
           },
         }),
@@ -187,7 +207,8 @@ export const CompletionsGroup = HttpApiGroup.make("server.completions")
       OpenApi.annotations({
         identifier: "completions.models",
         summary: "List completion models (OpenAI-compatible)",
-        description: "The models the completions door serves, in the OpenAI models-list wire format: one entry per configured model route (derived from the Location's model_routes, #1413), the systemone family's Clef floor, and the registered embedding models.",
+        description:
+          "The models the completions door serves, in the OpenAI models-list wire format: one entry per configured model route (derived from the Location's model_routes, #1413), the systemone family's Clef floor, and the registered embedding models.",
       }),
     ),
   )

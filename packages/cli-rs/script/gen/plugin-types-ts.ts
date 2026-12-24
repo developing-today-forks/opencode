@@ -33,6 +33,11 @@ type Operation = {
 }
 
 const root = new URL("../..", import.meta.url).pathname
+// The drift check supplies freshly generated API operations and receives declarations here.
+// ABI/OpenAPI inputs still come from the checkout, whose OpenAPI drift check runs first.
+const outputRoot = process.env.OPENCODE_GENERATE_OUTPUT
+  ? `${process.env.OPENCODE_GENERATE_OUTPUT.replace(/\/$/, "")}/`
+  : root
 const schema = (await Bun.file(`${root}crates/plugin-abi/schema/v2.json`).json()) as {
   $defs: Record<string, Schema>
   "x-abi": { major: number; minor: number }
@@ -42,7 +47,10 @@ const openapi = (await Bun.file(`${root}../protocol/openapi.json`).json()) as {
   paths: Record<string, Record<string, Route>>
 }
 const components = openapi.components.schemas
-const operations = (await Bun.file(`${root}crates/plugin/src/operations.json`).json()) as Record<string, Operation>
+const operations = (await Bun.file(`${outputRoot}crates/plugin/src/operations.json`).json()) as Record<
+  string,
+  Operation
+>
 
 const usedDefs = new Set<string>()
 const reached = new Map<string, string>()
@@ -660,7 +668,7 @@ declare module "opencode:plugin" {
 `
 
 await Bun.write(
-  `${root}crates/plugin/src/script/opencode-plugin.d.ts`,
+  `${outputRoot}crates/plugin/src/script/opencode-plugin.d.ts`,
   `${header}\n${generated.join("\n")}\n  // The HTTP API's types (packages/protocol/openapi.json) ${"-".repeat(55)}\n\n${served.join("\n")}\n${api}}\n`,
 )
 console.log(`plugin-types-ts: ${writtenDefs.size} definitions, ${written.size} of the API's schemas`)

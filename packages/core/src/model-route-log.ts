@@ -4,7 +4,9 @@ import { createHash } from "node:crypto"
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { Effect, Layer, Queue } from "effect"
-import { AIError, type HttpContext } from "@opencode/ai/effect"
+import { AIError, type HttpContext, type Usage } from "@opencode/ai/effect"
+import type { Model } from "@opencode/schema/model"
+import { SessionUsage } from "./session/usage.js"
 import { RequestExecutor, type StreamOptions } from "@opencode/ai/internal"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ModelRouteLimits } from "./model-route-limits.js"
@@ -13,7 +15,13 @@ import { DEFAULT_MAX_AGE_MS } from "./quota-snapshot.js"
 import { QuotaCurrent } from "./quota-current.js"
 import { Global } from "@opencode/util/global"
 import { Database } from "./database/database.js"
-import { RouteAttemptTable, RouteDecisionTable, RouteHealthTable, RouteNoteTable } from "./model-route-log/sql.js"
+import {
+  RouteAttemptTable,
+  RouteDecisionTable,
+  RouteHealthTable,
+  RouteNoteTable,
+  type AttemptUsage,
+} from "./model-route-log/sql.js"
 
 export type Decision = typeof RouteDecisionTable.$inferInsert
 export type Attempt = typeof RouteAttemptTable.$inferInsert
@@ -88,6 +96,8 @@ export interface RequestObservation {
   readonly assistantMessageID?: string
   readonly startedAt: number
   readonly inputTokens?: number
+  /** Catalog snapshot for this request, not a later lookup that may have changed. */
+  readonly costs?: Model.Info["cost"]
   /** True for both legs of a hedged attempt. */
   readonly hedged?: boolean
   /** Keeps the provider's error body for this request, overriding the `captureErrorBodies` setting. */
@@ -102,22 +112,105 @@ export type RateLimitSnapshot = {
   readonly retryAfterMs?: number
 }
 
+const measured = (value: number | undefined) =>
+  value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined
+
+export const accounting = (
+  finishes: readonly (Usage | undefined)[],
+  catalog?: Model.Info["cost"],
+  estimatedInput?: number,
+) => {
+  const usage = finishes.map((value): AttemptUsage | null =>
+    value
+      ? {
+          contextTokens: measured(value.contextTokens),
+          inputTokens: measured(value.inputTokens),
+          outputTokens: measured(value.outputTokens),
+          nonCachedInputTokens: measured(value.nonCachedInputTokens),
+          cacheReadInputTokens: measured(value.cacheReadInputTokens),
+          cacheWriteInputTokens: measured(value.cacheWriteInputTokens),
+          reasoningTokens: measured(value.reasoningTokens),
+          totalTokens: measured(value.totalTokens),
+          cost: SessionUsage.reportedCost(value),
+        }
+      : null,
+  )
+  const sum = (bucket: (value: AttemptUsage) => number | undefined) => {
+    const counts = usage.map((value) => (value ? bucket(value) : undefined))
+    if (counts.length && counts.every((count) => count !== undefined)) return counts.reduce((a, b) => a + b, 0)
+  }
+  const costs = usage.map((value) => SessionUsage.ledgerCost(value ?? undefined, catalog ?? []))
+  // A known subtotal isn't the price of the whole request when any finish lacks evidence.
+  const cost =
+    costs.length && costs.every((value) => value !== undefined) ? costs.reduce((a, b) => a + b, 0) : undefined
+  const source =
+    cost === undefined
+      ? undefined
+      : usage.every((value) => value?.cost !== undefined)
+        ? "provider"
+        : usage.some((value) => value?.cost !== undefined)
+          ? "mixed"
+          : "catalog"
+  const input = sum((value) => value.nonCachedInputTokens)
+  const hasInput = usage.some((value) => value?.inputTokens !== undefined || value?.nonCachedInputTokens !== undefined)
+  const estimate = hasInput ? undefined : estimatedInput
+  // Keep omitted cache counts unknown unless the measured prompt reconciles without them.
+  const cache = (value: AttemptUsage, bucket: "cacheReadInputTokens" | "cacheWriteInputTokens") =>
+    value[bucket] ??
+    (value.nonCachedInputTokens !== undefined &&
+    value.inputTokens ===
+      value.nonCachedInputTokens + (value.cacheReadInputTokens ?? 0) + (value.cacheWriteInputTokens ?? 0)
+      ? 0
+      : undefined)
+  return {
+    tokens_input: input ?? estimate,
+    tokens_output: sum((value) =>
+      value.outputTokens === undefined ? undefined : Math.max(0, value.outputTokens - (value.reasoningTokens ?? 0)),
+    ),
+    tokens_reasoning: sum((value) => value.reasoningTokens),
+    tokens_cache_read: sum((value) => cache(value, "cacheReadInputTokens")),
+    tokens_cache_write: sum((value) => cache(value, "cacheWriteInputTokens")),
+    tokens_estimated: estimate !== undefined,
+    cost_usd: cost,
+    pricing_evidence: { usage, catalog, source },
+  } satisfies Partial<Attempt>
+}
+
+/** Non-cache tokens counted against a routing target, under both live and restored accounting. */
+export const attemptTokens = (row: Pick<Attempt, "tokens_input" | "tokens_output" | "tokens_reasoning">) =>
+  (row.tokens_input ?? 0) + (row.tokens_output ?? 0) + (row.tokens_reasoning ?? 0)
+
 export const observer = (
   request: RequestObservation,
   onRateLimit: (snapshot: RateLimitSnapshot) => void = () => {},
 ) => {
   const seen = observeRateLimits(onRateLimit)
+  let finishUsage: Usage | undefined
+  const options = (base: StreamOptions): StreamOptions => ({
+    ...base,
+    onResponse: (http: HttpContext) => {
+      base.onResponse?.(http)
+      seen.options({}).onResponse?.(http)
+    },
+  })
   return {
     get snapshot() {
       return seen.snapshot
     },
-    options: (base: StreamOptions): StreamOptions => ({
-      ...base,
-      onResponse: (http: HttpContext) => {
-        base.onResponse?.(http)
-        seen.options({}).onResponse?.(http)
-      },
-    }),
+    options,
+    get finishUsage() {
+      return finishUsage
+    },
+    bufferedOptions: (base: StreamOptions): StreamOptions => {
+      finishUsage = undefined
+      return {
+        ...options(base),
+        onFinishUsage: (usage) => {
+          finishUsage = usage
+          base.onFinishUsage?.(usage)
+        },
+      }
+    },
     /** Records the attempt. `failure` is the reason the request failed, if it did. */
     done: (
       outcome: "success" | "failure" | "timeout" | "interrupted" | "hedged-out",
@@ -132,6 +225,8 @@ export const observer = (
           readonly cache: { readonly read: number; readonly write: number }
         }
         readonly tokensEstimated?: boolean
+        /** Raw finish usage preserves missing evidence and provider-reported zero. */
+        readonly usage?: readonly (Usage | undefined)[]
       },
     ) => {
       const at = Date.now()
@@ -139,39 +234,44 @@ export const observer = (
         ? failureFields(reasonOf(result.failure), { captureBody: request.captureBody })
         : {}
       const tokens = result.tokens
-      record({
-        kind: "attempt",
-        row: {
-          time_started: request.startedAt,
-          time_ended: at,
-          session_id: request.sessionID,
-          assistant_message_id: request.assistantMessageID,
-          route_id: request.routeID,
-          provider_id: request.providerID,
-          model_id: request.modelID,
-          variant: request.variant,
-          credential_id: request.credentialID,
-          outcome,
-          ...fields,
-          // A failed request's own details win; a successful one keeps what its response said.
-          quota: fields.quota ?? (seen.snapshot && { ...seen.snapshot }),
-          retryable: result.failure ? observerRetryable(result.failure) : undefined,
-          output_started: result.outputStarted,
-          hedged: request.hedged,
-          first_token_ms: result.firstOutputAt === undefined ? undefined : result.firstOutputAt - request.startedAt,
-          response_ms: at - request.startedAt,
-          tokens_per_second:
-            tokens && result.firstOutputAt !== undefined
-              ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, at - result.firstOutputAt)
-              : undefined,
-          tokens_input: tokens ? tokens.input : request.inputTokens,
-          tokens_estimated: result.tokensEstimated ?? (tokens === undefined && request.inputTokens !== undefined),
-          tokens_output: tokens?.output,
-          tokens_reasoning: tokens?.reasoning,
-          tokens_cache_read: tokens?.cache.read,
-          tokens_cache_write: tokens?.cache.write,
-        },
-      })
+      const ledger = accounting(result.usage ?? [], request.costs, request.inputTokens)
+      const row: Attempt = {
+        time_started: request.startedAt,
+        time_ended: at,
+        session_id: request.sessionID,
+        assistant_message_id: request.assistantMessageID,
+        route_id: request.routeID,
+        provider_id: request.providerID,
+        model_id: request.modelID,
+        variant: request.variant,
+        credential_id: request.credentialID,
+        outcome,
+        ...fields,
+        // A failed request's own details win; a successful one keeps what its response said.
+        quota: fields.quota ?? (seen.snapshot && { ...seen.snapshot }),
+        retryable: result.failure ? observerRetryable(result.failure) : undefined,
+        output_started: result.outputStarted,
+        hedged: request.hedged,
+        first_token_ms: result.firstOutputAt === undefined ? undefined : result.firstOutputAt - request.startedAt,
+        response_ms: at - request.startedAt,
+        tokens_per_second:
+          tokens && result.firstOutputAt !== undefined
+            ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, at - result.firstOutputAt)
+            : undefined,
+        ...ledger,
+        ...(result.usage === undefined && tokens
+          ? {
+              tokens_input: tokens.input,
+              tokens_output: tokens.output,
+              tokens_reasoning: tokens.reasoning,
+              tokens_cache_read: tokens.cache.read,
+              tokens_cache_write: tokens.cache.write,
+              tokens_estimated: result.tokensEstimated ?? false,
+            }
+          : {}),
+      }
+      record({ kind: "attempt", row })
+      return attemptTokens(row)
     },
   }
 }
@@ -506,9 +606,9 @@ export const restoreUsageFrom = (db: Database.Interface["db"]) =>
         time: RouteAttemptTable.time_ended,
         providerID: RouteAttemptTable.provider_id,
         modelID: RouteAttemptTable.model_id,
-        input: RouteAttemptTable.tokens_input,
-        output: RouteAttemptTable.tokens_output,
-        reasoning: RouteAttemptTable.tokens_reasoning,
+        tokens_input: RouteAttemptTable.tokens_input,
+        tokens_output: RouteAttemptTable.tokens_output,
+        tokens_reasoning: RouteAttemptTable.tokens_reasoning,
       })
       .from(RouteAttemptTable)
       // A request that never went out is not counted live, so it is not restored either.
@@ -525,7 +625,7 @@ export const restoreUsageFrom = (db: Database.Interface["db"]) =>
         time: row.time,
         providerID: row.providerID,
         modelID: row.modelID,
-        tokens: (row.input ?? 0) + (row.output ?? 0) + (row.reasoning ?? 0),
+        tokens: attemptTokens(row),
       })),
     )
   })
@@ -1016,7 +1116,9 @@ export interface TargetTotal {
   readonly tokensReasoning: number
   readonly tokensCacheRead: number
   readonly tokensCacheWrite: number
+  /** Known subtotal only; inspect unknownCostRequests before calling this a total. */
   readonly costUsd: number
+  readonly unknownCostRequests: number
   readonly cacheSavingsUsd: number
   readonly sessions: number
   readonly first: number | null
@@ -1047,6 +1149,7 @@ export const targetTotals = (db: Database.Interface["db"], since: number, until?
       tokensCacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       tokensCacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavingsUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
       sessions: sql<number>`count(distinct ${RouteAttemptTable.session_id})`,
       first: sql<number | null>`min(${RouteAttemptTable.time_started})`,
@@ -1403,6 +1506,7 @@ const usageColumns = {
   cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
   cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
   costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+  unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
   cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
 }
 
@@ -1443,6 +1547,7 @@ export const authoritativeSessionUsage = (db: Database.Interface["db"], sessionI
       cacheRead: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_read}), 0)`,
       cacheWrite: sql<number>`coalesce(sum(${RouteAttemptTable.tokens_cache_write}), 0)`,
       costUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cost_usd}), 0)`,
+      unknownCostRequests: sql<number>`count(*) - count(${RouteAttemptTable.cost_usd})`,
       cacheSavedUsd: sql<number>`coalesce(sum(${RouteAttemptTable.cache_savings_usd}), 0)`,
     })
     .from(RouteAttemptTable)

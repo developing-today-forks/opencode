@@ -552,6 +552,7 @@ describe("Session-owned handles", () => {
                 cwd: source.directory,
                 timeout: 0,
                 metadata: { sessionID, background: true },
+                origin: "user",
               })
               return started
             }),

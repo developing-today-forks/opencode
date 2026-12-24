@@ -4,8 +4,9 @@ export * as ConfigFlag from "./flag.js"
 export const wildcard = "all"
 
 /**
- * Flags default to on in local and dev builds and off in releases, except for `optInOnly` flags, which must be
- * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`. Read a flag with Core's `Flag.enabled("<key>")`.
+ * Flags default to on in local and dev builds and off in releases, except `defaultOn` flags and `optInOnly`
+ * flags. The latter must be named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`.
+ * Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
@@ -31,6 +32,8 @@ export const registry = {
     "List a session's subagents, with their session IDs, and its running background jobs in its compaction checkpoints, so the agent can still continue or account for them after compacting.",
   sqlite_fts:
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
+  repo_search:
+    "Enable local repository-content search using 75% BM25 and 25% Snowflake Arctic. Index eligible docs/code only in roots an agent searches, outside the session database. Tool discovery is unchanged. Defaults to on in every build; set false to disable the tool and indexing.",
   google_ai_plan:
     "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
   browser_stream_tunnel:
@@ -42,6 +45,10 @@ export type Key = keyof typeof registry
 export const ui: readonly Key[] = ["full_codemode"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
+
+/** Drewry explicitly approved release-default-on for repo content on 2026-12-14; other experiments stay gated.
+ * These flags inherit explicit per-key config, so unrelated project settings cannot undo a global opt-out. */
+export const defaultOn: ReadonlySet<Key> = new Set(["repo_search"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api", "google_ai_plan"])

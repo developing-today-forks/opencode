@@ -46,6 +46,7 @@ import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { Location } from "../../location.js"
+import { ModelRetry } from "../../model-retry.js"
 import { ModelRoute } from "../../model-route.js"
 import { ModelRouteAutonomy } from "../../model-route-autonomy.js"
 import { ModelRouteLimits } from "../../model-route-limits.js"
@@ -112,6 +113,8 @@ interface Input {
   /** Prompt-size estimate for budget accounting when a hedge is cancelled before provider usage arrives. */
   readonly estimatedInputTokens?: number
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
+  /** Shared by all requests in a routed step, including hedges and retries after a model switch. */
+  readonly routeBudget?: SessionRunnerRetry.RouteBudget
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
   readonly retry: (
@@ -431,16 +434,102 @@ export const make = Effect.gen(function* () {
     if (!routing) return Effect.succeed(false)
     return routing.fallback().pipe(
       Effect.map((next) => {
-        const claim = next?.routing?.probeClaim
-        if (next?.routing && claim) {
-          ModelRoute.releaseBenchProbe(next.routing.target, undefined, claim.claimedAt, claim.token)
-          if (claim.credentialID)
-            ModelRoute.releaseBenchProbe(next.routing.target, claim.credentialID, claim.claimedAt, claim.token)
-        }
+        SessionRunnerModel.releaseProbe(next)
         return next !== undefined
       }),
       Effect.orElseSucceed(() => false),
     )
+  }
+
+  const request = (input: Input, rateLimit: ReturnType<typeof captureRateLimit>, onStart?: () => void) => {
+    const state: {
+      startedAt?: number
+      expired: boolean
+      finish?: Extract<StreamEvent, { type: "finish" }>
+    } = {
+      expired: false,
+    }
+    // Route selection can read live usage before the row has a failover destination.
+    let counted = false
+    let recorded = false
+    const count = (tokens: number) => {
+      if (counted || state.startedAt === undefined) return
+      counted = true
+      ModelRoute.recordUsage(input.model.ref, tokens)
+    }
+    const record = (
+      row: Omit<
+        ModelRouteLog.Attempt,
+        | "time_started"
+        | "time_ended"
+        | "session_id"
+        | "assistant_message_id"
+        | "route_id"
+        | "provider_id"
+        | "model_id"
+        | "variant"
+        | "credential_id"
+        | "continuation_index"
+      >,
+      routeID = input.model.routing?.routeID ?? "",
+    ) => {
+      if (recorded || state.startedAt === undefined) return
+      recorded = true
+      count(ModelRouteLog.attemptTokens(row))
+      ModelRouteLog.record({
+        kind: "attempt",
+        row: {
+          time_started: state.startedAt,
+          time_ended: Date.now(),
+          session_id: input.sessionID,
+          assistant_message_id: input.assistantMessageID,
+          route_id: routeID,
+          provider_id: input.model.ref.providerID,
+          model_id: input.model.ref.id,
+          variant: input.model.ref.variant,
+          credential_id: input.model.servingCredentialID ?? input.model.routing?.credentialID,
+          continuation_index: input.continuation?.index,
+          ...row,
+        },
+        continuationOfMessageID: input.continuation?.of,
+      })
+    }
+    const interrupt = (hedged: boolean, outputStarted = false, routeID?: string) => {
+      if (recorded) return
+      SessionRunnerModel.releaseProbe(input.model)
+      if (state.startedAt === undefined) return
+      record(
+        {
+          outcome: "interrupted",
+          hedged,
+          output_started: outputStarted,
+          response_ms: Date.now() - state.startedAt,
+          ...ModelRouteLog.accounting(state.finish ? [state.finish.usage] : [], input.model.cost),
+        },
+        routeID,
+      )
+    }
+    const stream = Stream.suspend(() => {
+      // The budget can decline a leg before pulling this stream; preparation alone isn't a request.
+      state.startedAt = Date.now()
+      onStart?.()
+      return llm.stream(input.prepared.request, rateLimit.options(input.prepared.options)).pipe(
+        Stream.tap((event) =>
+          event.type === "finish"
+            ? Effect.sync(() => {
+                state.finish = event
+              })
+            : Effect.void,
+        ),
+        Stream.tapError((error) =>
+          Effect.sync(() => {
+            // Only positive evidence of non-delivery can undo the start marker.
+            if (!state.finish && ModelRetry.isNotSent(error)) state.startedAt = undefined
+          }),
+        ),
+      )
+    })
+    return { state, rateLimit, count, record, interrupt, stream: input.routeBudget?.stream(stream, state) ?? stream }
   }
 
   const run = Effect.fn("SessionStep.run")(function* (
@@ -448,18 +537,18 @@ export const make = Effect.gen(function* () {
     /** Events already being produced for this attempt, from a hedge race. */
     raced?: {
       readonly stream: Stream.Stream<StreamEvent, AIError>
+      readonly request: ReturnType<typeof request>
       readonly startedAt: number
       readonly outputAt?: number
-      readonly rateLimit?: ReturnType<typeof captureRateLimit>
     },
   ) {
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
     // so it is captured while the provider request is in flight instead of delaying it.
     const pendingStartSnapshot = yield* snapshots.capture().pipe(Effect.forkScoped)
     const started = yield* Clock.currentTimeMillis
-    const rateLimit = raced?.rateLimit ?? captureRateLimit(input.model.ref, input.model.routing?.credentialID)
+    const provider = raced?.request ?? request(input, captureRateLimit(input.model.ref, input.model.routing?.credentialID))
+    const rateLimit = provider.rateLimit
     const requestStarted = raced?.startedAt ?? performance.now()
-    const wallStarted = Date.now() - (performance.now() - requestStarted)
     const firstOutput = yield* Deferred.make<void>()
     const modelAttributes = {
       "gen_ai.provider.name": input.model.ref.providerID,
@@ -559,9 +648,7 @@ export const make = Effect.gen(function* () {
     if (firstOutputAt !== undefined) yield* Deferred.succeed(firstOutput, undefined)
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
-    const providerStream = (
-      raced?.stream ?? llm.stream(input.prepared.request, rateLimit.options(input.prepared.options))
-    ).pipe(
+    const providerStream = (raced?.stream ?? provider.stream).pipe(
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
@@ -632,7 +719,10 @@ export const make = Effect.gen(function* () {
           // until the route's last-target limit instead.
           const lastTarget = ModelRoute.lastTargetTimeout(input.model.routing!.policy)
           if (timedOut && (lastTarget === false || lastTarget > firstTokenTimeout)) {
-            const moveOn = yield* restore(canMoveOn(input))
+            const check = canMoveOn(input)
+            const moveOn = yield* restore(
+              input.routeBudget?.within(check).pipe(Effect.orElseSucceed(() => false)) ?? check,
+            )
             // Output, or the end of the stream, may have arrived while that was decided: the attempt stands.
             if ((yield* Deferred.isDone(firstOutput)) || streamFiber.pollUnsafe() !== undefined) timedOut = false
             else if (!moveOn) {
@@ -671,7 +761,8 @@ export const make = Effect.gen(function* () {
         const streamDefect =
           Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
-        // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
+        // Cancelled before the start snapshot existed: leave Session history untouched. The request
+        // recorder still retains any usage already received while the snapshot was pending.
         if (
           Exit.isFailure(stream) &&
           streamInterrupted &&
@@ -715,38 +806,41 @@ export const make = Effect.gen(function* () {
         )
           return yield* Effect.interrupt
 
+        let retryBudgetError: SessionError.Error | undefined
+        // Retry work may wait on resolution, plugins, or summary streams. Tools and durable
+        // step settlement stay outside the deadline so they can finish recording the outcome.
+        const withinBudget = <T>(effect: Effect.Effect<T>) => {
+          if (!input.routeBudget) return restore(effect)
+          return restore(input.routeBudget.within(effect)).pipe(
+            Effect.catchTag("Session.StepFailedError", (failure) =>
+              Effect.sync(() => {
+                retryBudgetError = failure.error
+                return undefined
+              }),
+            ),
+          )
+        }
+        const finish = provider.state.finish
+        const accounting = ModelRouteLog.accounting(finish ? [finish.usage] : [], input.model.cost)
         if (
           !publisher.record().outputStarted &&
           streamFailure instanceof AIError &&
           streamFailure.details.kind === "context-overflow" &&
-          (yield* restore(input.recoverOverflow))
+          (yield* withinBudget(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
             sessionID: input.sessionID,
             model: input.model.ref,
             message: streamFailure?.message,
           })
-          ModelRouteLog.record({
-            kind: "attempt",
-            row: {
-              time_started: wallStarted,
-              time_ended: Date.now(),
-              session_id: input.sessionID,
-              assistant_message_id: input.assistantMessageID,
-              route_id: input.model.routing?.routeID ?? "",
-              provider_id: input.model.ref.providerID,
-              model_id: input.model.ref.id,
-              variant: input.model.ref.variant,
-              credential_id: input.model.servingCredentialID ?? input.model.routing?.credentialID,
-              outcome: "failure",
-              error_tag: "ContextOverflow",
-              error_message: streamFailure?.message,
-              retryable: false,
-              output_started: false,
-              response_ms: streamedAt - requestStarted,
-              continuation_index: input.continuation?.index,
-            },
-            continuationOfMessageID: input.continuation?.of,
+          provider.record({
+            outcome: "failure",
+            error_tag: "ContextOverflow",
+            error_message: streamFailure?.message,
+            retryable: false,
+            output_started: false,
+            response_ms: streamedAt - requestStarted,
+            ...accounting,
           })
           return Outcome.Compacted()
         }
@@ -764,27 +858,14 @@ export const make = Effect.gen(function* () {
             model: input.model.ref.id,
           })
           // Every attempt lands in the route ledger, as the compaction recovery above does.
-          ModelRouteLog.record({
-            kind: "attempt",
-            row: {
-              time_started: wallStarted,
-              time_ended: Date.now(),
-              session_id: input.sessionID,
-              assistant_message_id: input.assistantMessageID,
-              route_id: input.model.routing?.routeID ?? "",
-              provider_id: input.model.ref.providerID,
-              model_id: input.model.ref.id,
-              variant: input.model.ref.variant,
-              credential_id: input.model.servingCredentialID ?? input.model.routing?.credentialID,
-              outcome: "failure",
-              error_tag: "InvalidReasoning",
-              error_message: streamFailure.message,
-              retryable: true,
-              output_started: false,
-              response_ms: streamedAt - requestStarted,
-              continuation_index: input.continuation?.index,
-            },
-            continuationOfMessageID: input.continuation?.of,
+          provider.record({
+            outcome: "failure",
+            error_tag: "InvalidReasoning",
+            error_message: streamFailure.message,
+            retryable: true,
+            output_started: false,
+            response_ms: streamedAt - requestStarted,
+            ...accounting,
           })
           return Outcome.RequireSignature()
         }
@@ -811,7 +892,7 @@ export const make = Effect.gen(function* () {
           (llmFailure
             ? toSessionError(llmFailure, { credentialMethodID: input.model.servingMethodID, model: input.model.ref })
             : undefined)
-        const llmError =
+        const providerError =
           contentFiltered ??
           (failureError && !recorded.providerFailed ? failureError : undefined) ??
           // The publisher dies on an invariant violation in provider data, such as a repeated tool call id.
@@ -825,7 +906,7 @@ export const make = Effect.gen(function* () {
         const failed = llmFailure !== undefined
         const timedOut = failed && llmFailure.reason._tag === "Transport" && llmFailure.reason.code === "Timeout"
         const tokens = recorded.finish ? SessionUsage.tokens(recorded.finish.usage) : undefined
-        ModelRoute.recordRequest(input.model.ref, tokens)
+        provider.count(ModelRouteLog.attemptTokens(accounting))
         const failureLog = failed ? ModelRouteLog.failureFields(llmFailure.reason) : undefined
         if (failed)
           ModelRoute.observeRateLimit(
@@ -940,6 +1021,23 @@ export const make = Effect.gen(function* () {
               model: String(input.model.ref.id),
             }
           : undefined
+        const stoppedByBudget =
+          llmFailure?.reason._tag === "Transport" && llmFailure.reason.code === "RetryBudgetExceeded"
+        retryBudgetError ??=
+          input.routeBudget &&
+          !streamInterrupted &&
+          !tools.interrupted &&
+          tools.declines.length === 0 &&
+          (routeFailure ||
+            cascadeFailure ||
+            policyFailure ||
+            policyFinish ||
+            emptyTripped ||
+            stoppedByBudget)
+            ? yield* input.routeBudget.exhausted()
+            : undefined
+        const resolveNext = (effect: ReturnType<NonNullable<SessionRunnerModel.Resolved["routing"]>["fallback"]>) =>
+          withinBudget(effect.pipe(Effect.orElseSucceed(() => undefined)))
         // The failover decision: where this attempt moves to, if anywhere. It is computed
         // after the retry hook below, and the attempt row names its destination.
         let failover: { readonly model: SessionRunnerModel.Resolved; readonly overTo: string } | undefined
@@ -950,61 +1048,36 @@ export const make = Effect.gen(function* () {
         // interrupted while the hook runs would otherwise exit before that write and the
         // completed attempt would vanish from route history: the hook's interruption path
         // writes the row instead, with no destination known yet.
-        let attemptRecorded = false
-        const recordAttempt = () => {
-          if (attemptRecorded) return
-          attemptRecorded = true
-          ModelRouteLog.record({
-            kind: "attempt",
-            row: {
-              time_started: wallStarted,
-              time_ended: Date.now(),
-              session_id: input.sessionID,
-              assistant_message_id: input.assistantMessageID,
-              route_id: input.model.routing?.routeID ?? "",
-              provider_id: input.model.ref.providerID,
-              model_id: input.model.ref.id,
-              variant: input.model.ref.variant,
-              credential_id: input.model.servingCredentialID ?? input.model.routing?.credentialID,
-              outcome: streamInterrupted
-                ? "interrupted"
-                : timedOut
-                  ? "timeout"
-                  : failed || policyFinish || emptyTripped
-                    ? "failure"
-                    : "success",
-              ...failureLog,
-              error_tag:
-                failureLog?.error_tag ??
-                (policyFinish ? "ContentPolicy" : emptyTripped ? "EmptyCompletion" : undefined),
-              // A failed request's own details win; a successful one keeps what its response said.
-              quota: failureLog?.quota ?? (rateLimit.capture.snapshot && { ...rateLimit.capture.snapshot }),
-              retryable: failed ? llmFailure.isRetryable : undefined,
-              output_started: recorded.outputStarted,
-              failed_over_to: failover?.overTo ?? continueOn?.overTo,
-              first_token_ms: firstOutputAt === undefined ? undefined : firstOutputAt - requestStarted,
-              response_ms: streamedAt - requestStarted,
-              tokens_per_second:
-                tokens && firstOutputAt !== undefined
-                  ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, streamedAt - firstOutputAt)
-                  : undefined,
-              tokens_input: tokens?.input,
-              tokens_estimated: false,
-              hedged: raced !== undefined,
-              tokens_output: tokens?.output,
-              tokens_reasoning: tokens?.reasoning,
-              tokens_cache_read: tokens?.cache.read,
-              tokens_cache_write: tokens?.cache.write,
-              cost_usd: tokens ? SessionUsage.calculateCost(input.model.cost, tokens) : undefined,
-              cache_savings_usd: tokens ? SessionUsage.calculateCacheSavings(input.model.cost, tokens) : undefined,
-              continuation_index: input.continuation?.index,
-            },
-            continuationOfMessageID: input.continuation?.of,
+        const recordAttempt = () =>
+          provider.record({
+            outcome: streamInterrupted || stoppedByBudget
+              ? "interrupted"
+              : timedOut
+                ? "timeout"
+                : failed || policyFinish || emptyTripped
+                  ? "failure"
+                  : "success",
+            ...failureLog,
+            error_tag:
+              failureLog?.error_tag ?? (policyFinish ? "ContentPolicy" : emptyTripped ? "EmptyCompletion" : undefined),
+            // A failed request's own details win; a successful one keeps what its response said.
+            quota: failureLog?.quota ?? (rateLimit.capture.snapshot && { ...rateLimit.capture.snapshot }),
+            retryable: failed ? !stoppedByBudget && llmFailure.isRetryable : undefined,
+            output_started: recorded.outputStarted,
+            failed_over_to: failover?.overTo ?? continueOn?.overTo,
+            first_token_ms: firstOutputAt === undefined ? undefined : firstOutputAt - requestStarted,
+            response_ms: streamedAt - requestStarted,
+            tokens_per_second:
+              tokens && firstOutputAt !== undefined
+                ? ((tokens.output + tokens.reasoning) * 1_000) / Math.max(1, streamedAt - firstOutputAt)
+                : undefined,
+            hedged: raced !== undefined,
+            ...accounting,
+            cache_savings_usd: tokens ? SessionUsage.calculateCacheSavings(input.model.cost, tokens) : undefined,
           })
-        }
         const retry =
-          llmFailure && failureError && llmFailure.details.kind !== "context-overflow"
-            ? yield* restore(
+          !retryBudgetError && llmFailure && failureError && llmFailure.details.kind !== "context-overflow"
+            ? yield* withinBudget(
                 input.retry(
                   llmFailure,
                   failureError,
@@ -1045,12 +1118,8 @@ export const make = Effect.gen(function* () {
         // (probeDue stays false) until the bench expires (#1084). The same holds for the
         // refusal delivered as a content-filter finish, which settles nothing either:
         // completed() is gated on !providerFailed and failed() needs an llmFailure (#1620).
-        if ((policyFailure || policyFinish) && input.model.routing?.probeClaim) {
-          const claim = input.model.routing.probeClaim
-          ModelRoute.releaseBenchProbe(input.model.routing.target, undefined, claim.claimedAt, claim.token)
-          if (claim.credentialID)
-            ModelRoute.releaseBenchProbe(input.model.routing.target, claim.credentialID, claim.claimedAt, claim.token)
-        }
+        // A local retry deadline also says nothing about the health of this particular target.
+        if (policyFailure || policyFinish || stoppedByBudget) SessionRunnerModel.releaseProbe(input.model)
         // Health accounting is broader than current-request failover: a terminal non-retryable
         // error still makes the target unhealthy for later selections. Keep the routeFailure gate
         // below so this does not broaden which failures may move the current request elsewhere.
@@ -1059,6 +1128,7 @@ export const make = Effect.gen(function* () {
           llmFailure &&
           failureError &&
           !policyFailure &&
+          !stoppedByBudget &&
           llmFailure.details.kind !== "context-overflow" &&
           !sameTargetRetry &&
           (routeFailure || !retry?.retry || recorded.outputStarted)
@@ -1088,6 +1158,7 @@ export const make = Effect.gen(function* () {
         // run (#2681). Only when the chain serves no member does a granted retry fall back to
         // the Retry outcome's re-selection.
         if (
+          !retryBudgetError &&
           input.model.routing &&
           llmFailure &&
           failureError &&
@@ -1104,10 +1175,10 @@ export const make = Effect.gen(function* () {
             // each at most once, and stop when none remain --
             // only then does the route fallback below run.
             if (isQuotaFailure(llmFailure) && input.model.routing.credentialFallback) {
-              const switched = yield* Effect.result(input.model.routing.credentialFallback())
-              if (Result.isSuccess(switched) && switched.success) {
-                const credentialID = switched.success.routing?.credentialID
-                failover = { model: switched.success, overTo: `credential:${credentialID ?? "unknown"}` }
+              const switched = yield* resolveNext(input.model.routing.credentialFallback())
+              if (switched) {
+                const credentialID = switched.routing?.credentialID
+                failover = { model: switched, overTo: `credential:${credentialID ?? "unknown"}` }
                 yield* Effect.logInfo("credential failover", {
                   routeID: input.model.routing.routeID,
                   target: `${input.model.routing.target.providerID}/${input.model.routing.target.id}`,
@@ -1116,17 +1187,17 @@ export const make = Effect.gen(function* () {
                 })
               }
             }
-            if (!failover) {
-              const fallback = yield* Effect.result(input.model.routing.fallback())
-              if (Result.isSuccess(fallback) && fallback.success) {
+            if (!failover && !retryBudgetError) {
+              const fallback = yield* resolveNext(input.model.routing.fallback())
+              if (fallback) {
                 failover = {
-                  model: fallback.success,
-                  overTo: `${fallback.success.ref.providerID}/${fallback.success.ref.id}`,
+                  model: fallback,
+                  overTo: `${fallback.ref.providerID}/${fallback.ref.id}`,
                 }
                 yield* Effect.logInfo("model route failover", {
                   routeID: input.model.routing.routeID,
                   from: `${input.model.routing.target.providerID}/${input.model.routing.target.id}`,
-                  to: `${fallback.success.ref.providerID}/${fallback.success.ref.id}`,
+                  to: `${fallback.ref.providerID}/${fallback.ref.id}`,
                   reason: failureError?.message,
                 })
               }
@@ -1144,11 +1215,11 @@ export const make = Effect.gen(function* () {
             // (#2681). The next member comes from this attempt's own fallback chain, which
             // skips every member already tried, so no member is asked twice and the walk
             // ends after the last one.
-            const fallback = yield* Effect.result(input.model.routing.fallback())
-            if (Result.isSuccess(fallback) && fallback.success) {
+            const fallback = yield* resolveNext(input.model.routing.fallback())
+            if (fallback) {
               continueOn = {
-                model: fallback.success,
-                overTo: `${fallback.success.ref.providerID}/${fallback.success.ref.id}`,
+                model: fallback,
+                overTo: `${fallback.ref.providerID}/${fallback.ref.id}`,
               }
               yield* Effect.logInfo("model route continues on the next member after output", {
                 routeID: input.model.routing.routeID,
@@ -1176,11 +1247,11 @@ export const make = Effect.gen(function* () {
             input.model.routing.probeClaim,
             input.model.ref.variant,
           )
-          const fallback = yield* Effect.result(input.model.routing.fallback())
-          if (Result.isSuccess(fallback) && fallback.success) {
+          const fallback = retryBudgetError ? undefined : yield* resolveNext(input.model.routing.fallback())
+          if (fallback) {
             failover = {
-              model: fallback.success,
-              overTo: `${fallback.success.ref.providerID}/${fallback.success.ref.id}`,
+              model: fallback,
+              overTo: `${fallback.ref.providerID}/${fallback.ref.id}`,
             }
             if (input.sessionID)
               ModelRoute.moved(input.model.routing.routeID, input.sessionID, input.model.routing.target)
@@ -1192,12 +1263,12 @@ export const make = Effect.gen(function* () {
         // as for every policy rejection (#1084). Once output started the gate stays closed:
         // another model's output must not be appended to the published partial reply.
         const policyFinishError = policyFinish ? recorded.failure : undefined
-        if (policyFinishError && input.model.routing && !failover && !recorded.outputStarted) {
-          const fallback = yield* Effect.result(input.model.routing.fallback())
-          if (Result.isSuccess(fallback) && fallback.success) {
+        if (!retryBudgetError && policyFinishError && input.model.routing && !failover && !recorded.outputStarted) {
+          const fallback = yield* resolveNext(input.model.routing.fallback())
+          if (fallback) {
             failover = {
-              model: fallback.success,
-              overTo: `${fallback.success.ref.providerID}/${fallback.success.ref.id}`,
+              model: fallback,
+              overTo: `${fallback.ref.providerID}/${fallback.ref.id}`,
             }
             yield* Effect.logInfo("model route failover after a content-filter finish", {
               routeID: input.model.routing.routeID,
@@ -1224,6 +1295,7 @@ export const make = Effect.gen(function* () {
           ...(llmFailure === undefined ? {} : { "error.type": llmFailure.reason._tag }),
         })
         if (
+          !retryBudgetError &&
           input.recoverContinuation &&
           llmFailure?.reason._tag === "Transport" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
@@ -1233,7 +1305,10 @@ export const make = Effect.gen(function* () {
         if (failover && failureError) return Outcome.Failover({ model: failover.model, error: failureError })
         if (failover && emptyError) return Outcome.Failover({ model: failover.model, error: emptyError })
         if (failover && policyFinishError) return Outcome.Failover({ model: failover.model, error: policyFinishError })
-        if (llmFailure && llmError && retry?.retry && !recorded.outputStarted) {
+        // The stream publisher already recorded an explicit content-filter finish.
+        const terminalBudgetError = contentFiltered || policyFinish ? undefined : retryBudgetError
+        const llmError = terminalBudgetError ?? providerError
+        if (!retryBudgetError && llmFailure && llmError && retry?.retry && !recorded.outputStarted) {
           const decision = SessionRunnerRetry.withRecheckFloor(retry, input.model.routing?.recheckAt)
           // Wall ending (#12228): a wall-class failure (RateLimit /
           // QuotaExceeded) on a routed step whose granted wait is the wall's
@@ -1356,13 +1431,21 @@ export const make = Effect.gen(function* () {
               ...(notices ? { planNotices: notices } : {}),
             })
         }
+        if (terminalBudgetError) return yield* new StepFailedError({ error: terminalBudgetError })
 
         // Output already started: a continuation the fallback chain dealt above wins over
         // the retry outcome — the granted retry was spent dealing it. Only a granted retry
         // the chain could not serve continues by re-selection, on a fresh assistant message.
         if (continueOn && llmError && record.outputStarted && tools.declines.length === 0 && !tools.interrupted)
           return Outcome.ContinueOn({ model: continueOn.model, error: llmError })
-        if (llmError && retry?.retry && record.outputStarted && tools.declines.length === 0 && !tools.interrupted)
+        if (
+          !retryBudgetError &&
+          llmError &&
+          retry?.retry &&
+          record.outputStarted &&
+          tools.declines.length === 0 &&
+          !tools.interrupted
+        )
           return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
 
         // Quota wall (#2384 slice 3): every serving path above — same-target
@@ -1419,6 +1502,9 @@ export const make = Effect.gen(function* () {
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),
+    ).pipe(
+      Effect.scoped,
+      Effect.onInterrupt(() => Effect.sync(() => provider.interrupt(raced !== undefined, publisher.record().outputStarted))),
     )
   }, Effect.scoped)
 
@@ -1473,105 +1559,96 @@ export const make = Effect.gen(function* () {
     const releaseHedgeSlots = () => {
       for (const slot of hedgeSlots.splice(0)) SessionMembershipGate.release(slot.membership, slot.result)
     }
+    const primary = request(input, primaryLimit)
+    let backup: ReturnType<typeof request> | undefined
     return yield* Effect.gen(function* () {
+      const start = Effect.gen(function* () {
+        if (input.routeBudget && (yield* input.routeBudget.exhausted())) return Option.none()
+        const next = yield* (routing.origin ? routing.origin() : routing.fallback())
+        if (!next) return Option.none()
+        return yield* prepareFor(next).pipe(
+          Effect.tap(() => holdHedgeSlot(next)),
+          Effect.map((prepared) => {
+            const rateLimit = captureRateLimit(next.ref, next.routing?.credentialID)
+            const hedge = request({ ...input, model: next, prepared }, rateLimit, () => {
+              ModelRouteLog.record({
+                kind: "decision",
+                row: {
+                  time: Date.now(),
+                  session_id: input.sessionID,
+                  route_id: routing.routeID,
+                  selection: "hedge-race",
+                  candidates: [
+                    `${input.model.ref.providerID}/${input.model.ref.id}`,
+                    `${next.ref.providerID}/${next.ref.id}`,
+                  ],
+                  reason: "hedge-started",
+                },
+              })
+            })
+            backup = hedge
+            return Option.some({
+              value: { model: next, prepared, request: hedge },
+              stream: hedge.stream,
+            })
+          }),
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit) ? Effect.void : Effect.sync(() => SessionRunnerModel.releaseProbe(next)),
+          ),
+        )
+      })
       const raced = yield* SessionHedge.race({
-        primary: llm.stream(input.prepared.request, primaryLimit.options(input.prepared.options)),
+        primary: primary.stream,
         afterMs: escalate ? 0 : (routing.hedgeAfterMs ?? 0),
         deadlineMs:
           typeof routing.policy.firstTokenTimeoutMs === "number" ? routing.policy.firstTokenTimeoutMs : 60_000,
         // No next target, or one that cannot be prepared, simply means there is nothing to hedge with.
         // A session that just moved races its origin, where its cache is, rather than the next fallback.
-        start: Effect.suspend(() => (routing.origin ? routing.origin() : routing.fallback())).pipe(
-          Effect.flatMap((next) =>
-            next === undefined
-              ? Effect.succeed(Option.none())
-              : prepareFor(next).pipe(
-                  // A preparation that fails or is interrupted never starts the hedge, so
-                  // the claim the fallback resolution spent is handed back here instead of
-                  // stranding until the bench expires (#1486, review follow-up). A hedge
-                  // that does start keeps its claim: the race settles it (the winner via
-                  // run(), the loser via ModelRoute.slow).
-                  Effect.onExit((exit) =>
-                    exit._tag === "Success" || !next.routing?.probeClaim
-                      ? Effect.void
-                      : Effect.sync(() => {
-                          const claim = next.routing!.probeClaim!
-                          ModelRoute.releaseBenchProbe(next.routing!.target, undefined, claim.claimedAt, claim.token)
-                          if (claim.credentialID)
-                            ModelRoute.releaseBenchProbe(
-                              next.routing!.target,
-                              claim.credentialID,
-                              claim.claimedAt,
-                              claim.token,
-                            )
-                        }),
-                  ),
-                  Effect.tap(() => holdHedgeSlot(next)),
-                  Effect.map((prepared) => {
-                    const rateLimit = captureRateLimit(next.ref, next.routing?.credentialID)
-                    // A hedge has begun: both targets are named before either answers, so the race
-                    // itself is visible even if the loser never produces an event.
-                    ModelRouteLog.record({
-                      kind: "decision",
-                      row: {
-                        time: Date.now(),
-                        session_id: input.sessionID,
-                        route_id: routing.routeID,
-                        selection: "hedge-race",
-                        candidates: [
-                          `${input.model.ref.providerID}/${input.model.ref.id}`,
-                          `${next.ref.providerID}/${next.ref.id}`,
-                        ],
-                        reason: "hedge-started" as const,
-                      },
-                    })
-                    return Option.some({
-                      value: { model: next, prepared, rateLimit },
-                      stream: llm.stream(prepared.request, rateLimit.options(prepared.options)),
-                    })
-                  }),
-                ),
-          ),
-          Effect.orElseSucceed(() => Option.none()),
-        ),
+        start: (input.routeBudget?.within(start) ?? start).pipe(Effect.orElseSucceed(() => Option.none())),
       })
-      if (raced.hedgeStarted) {
+      const hedge = raced.hedgeValue
+      if (hedge) {
         // The target that lost: the primary when the hedge answered first, otherwise the hedge.
-        const loser = raced.winner === "hedge" ? input.model : raced.hedgeValue?.model
-        if (loser) {
-          ModelRoute.slow(loser.ref, routing.policy, Date.now(), loser.ref.variant)
-          ModelRoute.recordUsage(loser.ref, input.estimatedInputTokens ?? 0)
+        const loser = raced.winner === "hedge" ? input.model : hedge.model
+        const lost = raced.winner === "hedge" ? primary : hedge.request
+        SessionRunnerModel.releaseProbe(loser)
+        if (lost.state.startedAt !== undefined) {
+          if (!lost.state.expired) ModelRoute.slow(loser.ref, routing.policy, Date.now(), loser.ref.variant)
+          lost.record(
+            {
+              outcome: lost.state.expired ? "interrupted" : "hedged-out",
+              hedged: true,
+              output_started: false,
+              response_ms: raced.loserElapsedMs,
+              ...ModelRouteLog.accounting(
+                lost.state.finish ? [lost.state.finish.usage] : [],
+                loser.cost,
+                input.estimatedInputTokens,
+              ),
+            },
+            routing.routeID,
+          )
         }
-        ModelRouteLog.record({
-          kind: "attempt",
-          row: {
-            time_started: Date.now() - raced.loserElapsedMs,
-            time_ended: Date.now(),
-            session_id: input.sessionID,
-            assistant_message_id: input.assistantMessageID,
-            route_id: routing.routeID,
-            provider_id: loser?.ref.providerID ?? input.model.ref.providerID,
-            model_id: loser?.ref.id ?? input.model.ref.id,
-            credential_id: loser?.servingCredentialID ?? loser?.routing?.credentialID,
-            outcome: "hedged-out",
-            hedged: true,
-            output_started: false,
-            response_ms: raced.loserElapsedMs,
-            tokens_input: input.estimatedInputTokens,
-            tokens_estimated: true,
-            continuation_index: input.continuation?.index,
-          },
-          continuationOfMessageID: input.continuation?.of,
-        })
       }
       const winner = raced.winner === "hedge" ? raced.value : undefined
       return yield* run(winner ? { ...input, model: winner.model, prepared: winner.prepared } : input, {
-        rateLimit: winner ? winner.rateLimit : primaryLimit,
         stream: raced.stream,
+        request: winner?.request ?? primary,
         startedAt: raced.startedAt,
         ...(raced.outputAt !== undefined ? { outputAt: raced.outputAt } : {}),
       })
-    }).pipe(Effect.ensuring(Effect.sync(releaseHedgeSlots)))
+    }).pipe(
+      Effect.scoped,
+      // A leg can be interrupted before selection or during the handoff to run. Once its
+      // normal recorder has settled it, this cleanup does nothing. Close the race fibers first.
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          primary.interrupt(true, false, routing.routeID)
+          backup?.interrupt(true, false, routing.routeID)
+        }),
+      ),
+      Effect.ensuring(Effect.sync(releaseHedgeSlots)),
+    )
   })
 
   /** One request, or two when the route hedges: see SessionHedge.race. */
@@ -1586,19 +1663,28 @@ export const make = Effect.gen(function* () {
     // last resort and proceeds unmetered rather than failing the session.
     const membership = input.model.membership
     if (membership) {
-      const gated = yield* SessionMembershipGate.gate({
+      const gate = SessionMembershipGate.gate({
         membership,
         routeID: routing?.routeID ?? "",
         sessionID: input.sessionID,
         location: locationDirectory,
         lastResort: routing === undefined,
       })
+      const admission = yield* Effect.result(input.routeBudget?.within(gate) ?? gate)
+      if (Result.isFailure(admission)) return yield* run(input)
+      const gated = admission.success
       if (gated === undefined) {
-        const fallback = yield* Effect.result(routing!.fallback())
+        const resolve = routing!.fallback()
+        const fallback = yield* Effect.result(input.routeBudget?.within(resolve) ?? resolve)
         const next = Result.isSuccess(fallback) ? fallback.success : undefined
         if (next) {
           if (input.sessionID) ModelRoute.moved(routing!.routeID, input.sessionID, routing!.target)
-          return yield* attempt({ ...input, model: next, ...(prepareFor ? { prepared: yield* prepareFor(next) } : {}) })
+          const prepareNext = prepareFor?.(next)
+          if (!prepareNext) return yield* attempt({ ...input, model: next })
+          const prepared = yield* Effect.result(input.routeBudget?.within(prepareNext) ?? prepareNext)
+          if (Result.isSuccess(prepared)) return yield* attempt({ ...input, model: next, prepared: prepared.success })
+          SessionRunnerModel.releaseProbe(next)
+          return yield* run(input)
         }
         return yield* run(input)
       }

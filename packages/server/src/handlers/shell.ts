@@ -23,7 +23,7 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
           const location = yield* Location.Service
           return yield* response(
             shell
-              .create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory })
+              .create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory, origin: "user" })
               .pipe(
                 Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
               ),

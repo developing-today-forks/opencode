@@ -5286,7 +5286,9 @@
                 "type": "object",
                 "properties": {
                   "idle": {
-                    "type": "number"
+                    "type": "number",
+                    "minimum": -8640000000000000,
+                    "maximum": 8640000000000000
                   }
                 },
                 "required": ["idle"],
@@ -6472,7 +6474,7 @@
             }
           }
         },
-        "description": "Embed text with a registered embedding model. The model is a catalog ref (local-embed/snowflake-arctic-embed-m-v2.0, the first registered backend — a local Snowflake Arctic Embed model run in-process by the native ONNX backend) or a bare embedding model id, resolved in-process against the embedding catalog; each registered model carries its own dimension and supported dimensions values, and an unsupported dimensions request is rejected. Input arrays pass through faithfully (varied lengths, no truncation at this layer). Answers in the OpenAI embeddings wire format; every call records a route_attempt row with session_id NULL like the other doors.",
+        "description": "Embed text with a registered embedding model. The model is a catalog ref (local-embed/snowflake-arctic-embed-m-v2.0, the first registered backend — a local Snowflake Arctic Embed model run by a supervised native ONNX worker that stops after ten idle minutes, configurable with LOCAL_EMBED_IDLE_MS) or a bare embedding model id, resolved in-process against the embedding catalog; each registered model carries its own dimension and supported dimensions values, and an unsupported dimensions request is rejected. Input arrays pass through faithfully (varied lengths, no truncation at this layer). Answers in the OpenAI embeddings wire format; every call records a route_attempt row with session_id NULL like the other doors.",
         "summary": "Create embeddings (OpenAI-compatible)",
         "requestBody": {
           "content": {
@@ -12108,6 +12110,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FileTooLargeErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
                 }
               }
             }
@@ -22600,13 +22612,17 @@
             "$ref": "#/components/schemas/Automation.Action"
           },
           "expires": {
-            "type": "number"
+            "type": "number",
+            "minimum": -8640000000000000,
+            "maximum": 8640000000000000
           },
           "status": {
             "$ref": "#/components/schemas/Automation.Status"
           },
           "nextDueAt": {
-            "type": "number"
+            "type": "number",
+            "minimum": -8640000000000000,
+            "maximum": 8640000000000000
           },
           "runCount": {
             "type": "integer",
@@ -22614,7 +22630,9 @@
             "maximum": 9007199254740991
           },
           "lastRunAt": {
-            "type": "number"
+            "type": "number",
+            "minimum": -8640000000000000,
+            "maximum": 8640000000000000
           },
           "lastOutcome": {
             "$ref": "#/components/schemas/Automation.Outcome"
@@ -22627,10 +22645,14 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "updated": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created", "updated"],
@@ -24215,6 +24237,9 @@
                 "type": "boolean"
               },
               "sqlite_fts": {
+                "type": "boolean"
+              },
+              "repo_search": {
                 "type": "boolean"
               },
               "google_ai_plan": {
@@ -32794,10 +32819,14 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "updated": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created", "updated"],
@@ -35222,6 +35251,31 @@
               {
                 "type": "string",
                 "enum": ["Infinity", "-Infinity", "NaN"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "knownCostUsd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "unknownCostRequests": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
               }
             ]
           },
@@ -35320,6 +35374,8 @@
           "tokensCacheRead",
           "tokensCacheWrite",
           "costUsd",
+          "knownCostUsd",
+          "unknownCostRequests",
           "cacheSavingsUsd",
           "sessions",
           "first",
@@ -35717,7 +35773,22 @@
         "type": "object",
         "properties": {
           "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money.USD"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "knownCost": {
             "$ref": "#/components/schemas/Money.USD"
+          },
+          "unknownCostRequests": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           },
           "cacheSavings": {
             "$ref": "#/components/schemas/Money.USD"
@@ -35726,7 +35797,7 @@
             "$ref": "#/components/schemas/TokenUsage.Info"
           }
         },
-        "required": ["cost", "cacheSavings", "tokens"],
+        "required": ["cost", "knownCost", "unknownCostRequests", "cacheSavings", "tokens"],
         "additionalProperties": false
       },
       "Session.Event.Durable": {
@@ -35932,7 +36003,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -35996,7 +36069,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36167,7 +36242,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36232,7 +36309,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36275,7 +36354,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36324,7 +36405,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36426,22 +36509,34 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "updated": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "busy": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "idle": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "viewed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "archived": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created", "updated"],
@@ -36489,7 +36584,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36522,16 +36619,24 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "firstToken": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "streamed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "completed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36624,10 +36729,14 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "completed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36646,7 +36755,9 @@
             "exclusiveMinimum": 0
           },
           "at": {
-            "type": "number"
+            "type": "number",
+            "minimum": -8640000000000000,
+            "maximum": 8640000000000000
           },
           "error": {
             "$ref": "#/components/schemas/Session.StructuredError"
@@ -36711,13 +36822,19 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "ran": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "completed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36770,7 +36887,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36820,7 +36939,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36864,7 +36985,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36902,7 +37025,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -36973,7 +37098,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37032,7 +37159,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37068,10 +37197,14 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "completed": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37142,7 +37275,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37178,7 +37313,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37215,7 +37352,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37341,7 +37480,9 @@
             "type": "object",
             "properties": {
               "created": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["created"],
@@ -37783,10 +37924,14 @@
             "type": "object",
             "properties": {
               "from": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               },
               "to": {
-                "type": "number"
+                "type": "number",
+                "minimum": -8640000000000000,
+                "maximum": 8640000000000000
               }
             },
             "required": ["from", "to"],
@@ -44318,20 +44463,7 @@
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
               "costAuthoritative": {
-                "type": "object",
-                "properties": {
-                  "cost": {
-                    "$ref": "#/components/schemas/Money.USD"
-                  },
-                  "cacheSavings": {
-                    "$ref": "#/components/schemas/Money.USD"
-                  },
-                  "tokens": {
-                    "$ref": "#/components/schemas/TokenUsage.Info"
-                  }
-                },
-                "required": ["cost", "cacheSavings", "tokens"],
-                "additionalProperties": false
+                "$ref": "#/components/schemas/Session.AuthoritativeCost"
               }
             },
             "required": ["sessionID", "cost", "tokens"],

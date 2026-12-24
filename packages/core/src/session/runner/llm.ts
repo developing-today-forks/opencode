@@ -35,9 +35,11 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { SessionRunnerModel } from "./model.js"
 import { SessionStep } from "./step.js"
+import { SessionRunnerRenderCard } from "./render-card.js"
 import { SessionRunnerRenderWiring } from "./render-wiring.js"
-import { Model } from "@opencode/schema/model"
+import { Model } from "../../model.js"
 import { Provider } from "@opencode/schema/provider"
 import { ModelPlan } from "../../model-plan.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
@@ -91,6 +93,7 @@ const layer = Layer.effect(
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
     const context = yield* SessionContext.Service
+    const models = yield* Model.Service
     const modelTransport = yield* SessionModelTransport.Service
     const db = (yield* Database.Service).db
     const inbox = yield* SessionInbox.Service
@@ -311,7 +314,23 @@ const layer = Layer.effect(
       // continues a previous step's truncated response starts from that link.
       let continuationOf: SessionMessage.ID | undefined = continuation?.of
       let continuationIndex = continuation?.index ?? 0
-      // The step's retry bound is the route's own per-target attempt budget when
+      // A routed step keeps one budget even when it reloads the route or starts a new assistant
+      // message after partial output. Bare models retain their separate offline retry policy.
+      let routeBudget: SessionRunnerRetry.RouteBudget | undefined
+      let retryAssistant: SessionMessage.ID | undefined
+      const withinBudget = <A, E, R>(effect: Effect.Effect<A, E, R>, model?: SessionRunnerModel.Resolved) =>
+        routeBudget?.within(effect).pipe(
+          Effect.tapError((failure) =>
+            failure instanceof StepFailedError
+              ? Effect.gen(function* () {
+                  SessionRunnerModel.releaseProbe(model)
+                  if (retryAssistant === assistantMessageID)
+                    yield* bus.publish(SessionEvent.Step.Failed, { sessionID, assistantMessageID, error: failure.error })
+                })
+              : Effect.void,
+          ),
+        ) ?? effect
+      // The per-leg retry bound is the route's own per-target attempt budget when
       // the model resolved through a route (code#9549): the route's `attempts`
       // counts the first attempt, the retry policy counts retries after it, and
       // the policy's own constants cap whatever a route states.
@@ -333,18 +352,28 @@ const layer = Layer.effect(
       // directive goes in as a synthetic message and the context reloads
       // below, so this step's own request already carries it. The wiring
       // latches per session and stays inert without the render tool, a
-      // bare route, or tiered models in the plan store; a store that
+      // bare route, or executable tiered models in the plan store; a store that
       // cannot be read must not break the step either.
+      const toolNames = first.tools.definitions.map((tool) => tool.name)
+      const unattended = Permission.Policy.isActionDenied(
+        Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
+        "question",
+      )
+      const catalog =
+        !unattended &&
+        first.model.routing === undefined &&
+        SessionRunnerRenderCard.hasRenderTool(toolNames) &&
+        !SessionRunnerRenderWiring.chooserAsked(sessionID)
+          ? yield* models.catalog()
+          : []
       const chooserDirective = (() => {
         try {
           return SessionRunnerRenderWiring.chooserDirective({
             sessionID,
-            toolNames: first.tools.definitions.map((tool) => tool.name),
+            toolNames,
             routeBare: first.model.routing === undefined,
-            unattended: Permission.Policy.isActionDenied(
-              Permission.Policy.fromRules(Permission.effectiveRules(first.agent.info.permissions, first.session)),
-              "question",
-            ),
+            catalog,
+            unattended,
           })
         } catch {
           return undefined
@@ -415,10 +444,16 @@ const layer = Layer.effect(
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded =
           initial ??
-          (yield* prepareContext(sessionID).pipe(Effect.flatMap((selection) => context.load(selection, continueOn))))
+          (yield* withinBudget(
+            prepareContext(sessionID).pipe(Effect.flatMap((selection) => context.load(selection, continueOn))),
+            continueOn,
+          ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
-        const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+        const compacted = yield* withinBudget(
+          compaction.compact({ reason: "auto", context: loaded, estimate }),
+          loaded.model,
+        )
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
           assistantMessageID = SessionMessage.ID.create()
@@ -468,14 +503,16 @@ const layer = Layer.effect(
               })),
             )
         }
-        const prepared = yield* prepareFor(loaded.model)
+        const prepared = yield* withinBudget(prepareFor(loaded.model), loaded.model)
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
+        if (loaded.model.routing) routeBudget ??= SessionRunnerRetry.routeBudget()
         const outcome = yield* Effect.scoped(
           steps.attempt({
+            routeBudget,
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
@@ -528,20 +565,27 @@ const layer = Layer.effect(
             return result
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
+            retryAssistant = outcome.freshAssistant ? undefined : assistantMessageID
+            const exhausted = routeBudget && (yield* routeBudget.exhausted(outcome.decision.delay))
+            if (exhausted) {
+              if (!outcome.freshAssistant)
+                yield* bus.publish(SessionEvent.Step.Failed, { sessionID, assistantMessageID, error: exhausted })
+              return yield* new StepFailedError({ error: exhausted })
+            }
             retryAttempt = outcome.decision.attempt
-            yield* retry
-              .wait({
+            yield* withinBudget(
+              retry.wait({
                 decision: outcome.decision,
                 error: outcome.error,
                 assistantMessageID,
-              })
-              .pipe(
-                Effect.onInterrupt(() =>
-                  outcome.freshAssistant || interruption?.() === "shutdown"
-                    ? Effect.void
-                    : settleAssistant(sessionID, assistantMessageID),
-                ),
-              )
+              }),
+            ).pipe(
+              Effect.onInterrupt(() =>
+                outcome.freshAssistant || interruption?.() === "shutdown"
+                  ? Effect.void
+                  : settleAssistant(sessionID, assistantMessageID),
+              ),
+            )
             if (outcome.freshAssistant) {
               assistantMessageID = SessionMessage.ID.create()
               continuationOf = undefined
@@ -729,6 +773,7 @@ export const node = makeLocationNode({
     Environments.node,
     aiClient,
     SessionContext.node,
+    Model.node,
     SessionModelTransport.node,
     SessionStore.node,
     SessionInbox.node,

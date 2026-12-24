@@ -121,6 +121,86 @@ it.live("waits on its own connection until the process exits", () =>
   }),
 )
 
+it.effect("reconciles a timed-out create_pipe by request id instead of spawning a duplicate", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const firstReply = deferred<object>()
+    const created = {
+      type: "created",
+      process: {
+        id: 7,
+        mode: "pipe",
+        pid: 1007,
+        command: ["sleep", "60"],
+        cwd: "/tmp",
+        group_id: "ses_test",
+        lifecycle: { status: "running" },
+        output_head: 0,
+        output_tail: 0,
+        started_at: 1,
+        exited_at: null,
+        pipe: { output_path: "/tmp/pty-retry-test.out", output_lines: 0, metadata: {} },
+      },
+    }
+    let spawns = 0
+    const seenRequestIDs: Array<unknown> = []
+    const firstReceived = deferred<void>()
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op === "create_pipe") {
+        seenRequestIDs.push((request as { request_id?: unknown }).request_id)
+        if (seenRequestIDs.length === 1) {
+          firstReceived.resolve(undefined)
+          // The daemon completes the spawn but its reply lands after the client deadline.
+          spawns++
+          return firstReply.promise
+        }
+        // Daemon-side dedupe (#3169): a retry with the original request id
+        // returns the original process and does not spawn again.
+        return created
+      }
+      return { type: "ok" }
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    const starting = yield* daemon
+      .request(
+        {
+          op: "create_pipe",
+          program: "sleep",
+          args: ["60"],
+          cwd: "/tmp",
+          env: {},
+          group_id: "ses_test",
+          output_path: "/tmp/pty-retry-test.out",
+          metadata: {},
+        },
+        true,
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    // Wait until the first request is actually in flight (its one-shot deadline
+    // is registered with the TestClock), then cross the 15-second deadline
+    // while the first reply is still pending.
+    yield* Effect.promise(() => firstReceived.promise)
+    yield* TestClock.adjust(Duration.seconds(16))
+    // The retry must arrive before the late original reply is released, so the
+    // result can only have come from the deduped retry.
+    yield* Effect.promise(async () => {
+      for (let attempt = 0; attempt < 200 && seenRequestIDs.length < 2; attempt++)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    expect(seenRequestIDs.length).toBe(2)
+    firstReply.resolve(created)
+    expect(yield* Fiber.join(starting)).toMatchObject({ type: "created", process: { id: 7 } })
+    expect(spawns).toBe(1)
+    expect(seenRequestIDs.length).toBe(2)
+    expect(typeof seenRequestIDs[0]).toBe("string")
+    expect(seenRequestIDs[1]).toBe(seenRequestIDs[0])
+  }),
+)
+
 it.effect("keeps command-start, metadata, and pipe-list requests alive through six seconds of daemon work", () =>
   Effect.gen(function* () {
     const { root, directory } = yield* temporaryRuntime()
@@ -231,6 +311,57 @@ it.effect("bounds a genuinely stalled one-shot daemon response", () =>
     yield* TestClock.adjust(Duration.seconds(2))
     const error = yield* Fiber.join(listing).pipe(Effect.flip)
     expect(error).toMatchObject({ kind: "response", message: "opencode-pty list request timed out" })
+  }),
+)
+
+it.effect("bounds a subscribe handshake whose daemon never sends the attached frame", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const subscribeReceived = deferred<void>()
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") return pong
+      if (request.op === "subscribe") subscribeReceived.resolve(undefined)
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+    const attaching = yield* daemon
+      .subscribe(1, { cursor: 0, attachmentID: "attachment", role: "observer", onEvent: () => {}, onEnd: () => {} })
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => subscribeReceived.promise)
+
+    const beforeDeadline = yield* Effect.raceFirst(
+      Fiber.await(attaching).pipe(Effect.as("finished")),
+      TestClock.adjust(Duration.seconds(14)).pipe(Effect.as("still-waiting")),
+    )
+    expect(beforeDeadline).toBe("still-waiting")
+    yield* TestClock.adjust(Duration.seconds(2))
+    const error = yield* Fiber.join(attaching).pipe(Effect.flip)
+    expect(error).toMatchObject({ kind: "response", message: "opencode-pty subscribe request timed out" })
+  }),
+)
+
+it.live("closes the subscribe connection when the attach is interrupted", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const subscribing: net.Socket[] = []
+    yield* listen(socketPath, (socket, request) => {
+      if (request.op === "ping") return pong
+      subscribing.push(socket)
+      return undefined
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    const fiber = yield* daemon
+      .subscribe(1, { cursor: 0, attachmentID: "attachment", role: "observer", onEvent: () => {}, onEnd: () => {} })
+      .pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* poll(() => subscribing.length === 1)
+    const closed = new Promise<void>((resolve) => subscribing[0].once("close", () => resolve()))
+    yield* Fiber.interrupt(fiber)
+    yield* Effect.promise(() => closed)
   }),
 )
 

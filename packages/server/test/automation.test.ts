@@ -2,7 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { Effect, Layer } from "effect"
+import { Effect, Exit, Layer } from "effect"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -102,6 +102,68 @@ it.live("authorizes native shell automations from a cold location's configured p
         }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
       expect(await api.experimental.automation.list({ sessionID: freshWorker.id })).toEqual([])
+    })
+  }).pipe(Effect.scoped),
+)
+
+// Oracle (#3189): with the plugin supervisor replaced by an empty layer the registry
+// stays cold; a Code creation over stateless HTTP must still settle — an explicit
+// configured allow creates, a configured `execute` deny returns 403 — instead of
+// hanging on `Plugin.awaitActivation` inside the request.
+it.live("authorizes code automations from a cold location's configured policy over HTTP", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-code-policy-")).path
+    const global = path.join(dir, "global")
+    const allowed = path.join(dir, "allowed")
+    const denied = path.join(dir, "denied")
+    yield* Effect.promise(async () => {
+      await Promise.all([global, allowed, denied].map((item) => fs.mkdir(item, { recursive: true })))
+      await fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ automations: true }))
+      await fs.writeFile(
+        path.join(allowed, "opencode.json"),
+        JSON.stringify({ permissions: [{ action: "execute", resource: "*", effect: "allow" }] }),
+      )
+      await fs.writeFile(
+        path.join(denied, "opencode.json"),
+        JSON.stringify({ permissions: [{ action: "execute", resource: "*", effect: "deny" }] }),
+      )
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: true, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      {
+        // Keep the real plugin/agent registry cold deterministically, as in the
+        // shell policy test above. Permission decisions are not mocked.
+        overrides: [PluginSupervisor.node.replace(Layer.empty)],
+      },
+    )
+    const api = client(handler)
+    yield* Effect.promise(async () => {
+      const session = await api.session.create({ location: { directory: allowed }, agent: "build" })
+      const created = await api.experimental.automation.create({
+        sessionID: session.id,
+        name: "cold code probe",
+        trigger: hourly,
+        action: { type: "code", code: "return" },
+      })
+      expect(created.action).toMatchObject({ type: "code", code: "return" })
+      await api.experimental.automation.delete({ automationID: created.id })
+
+      const blocked = await api.session.create({ location: { directory: denied }, agent: "build" })
+      await expect(
+        api.experimental.automation.create({
+          sessionID: blocked.id,
+          name: "denied code probe",
+          trigger: hourly,
+          action: { type: "code", code: "return" },
+        }),
+      ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      expect(await api.experimental.automation.list({ sessionID: blocked.id })).toEqual([])
     })
   }).pipe(Effect.scoped),
 )
@@ -330,7 +392,7 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
   }).pipe(Effect.scoped),
 )
 
-it.live("starts one child for a due automation when two servers share a database", () =>
+it.live("refuses a second database runtime while the first starts one due automation child", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-automation-leader-")).path
     const dbPath = path.join(dir, "shared.db")
@@ -380,7 +442,9 @@ it.live("starts one child for a due automation when two servers share a database
         fs: { filewatcher: false },
         models: { fetch: false },
       })
-    const [first] = yield* Effect.all([boot(), boot()], { concurrency: 2 })
+    const first = yield* boot()
+    const refused = yield* Effect.scoped(boot()).pipe(Effect.exit)
+    expect(Exit.isFailure(refused)).toBe(true)
     const base = `http://127.0.0.1:${"port" in first.address ? first.address.port : 0}`
     const api = OpenCode.make({
       baseUrl: base,

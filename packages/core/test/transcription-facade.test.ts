@@ -113,6 +113,12 @@ describe("TranscriptionFacade parse (§2.2/§2.4/§5)", () => {
       expect(parsed.value.diarize).toBe(true)
       expect(parsed.value.timestamps).toBe("word")
     }
+    const combined = parse({ model: "deepgram/nova-3", timestamp_granularities: ["word", "segment"] })
+    expect(combined.ok).toBe(true)
+    if (combined.ok) expect(combined.value.timestamps).toBe("segment+word")
+    const segmentOnly = parse({ model: "deepgram/nova-3", timestamp_granularities: ["segment"] })
+    expect(segmentOnly.ok).toBe(true)
+    if (segmentOnly.ok) expect(segmentOnly.value.timestamps).toBe("segment")
     const aiff = { bytes: new Uint8Array([0x46, 0x4f, 0x52, 0x4d]), mediaType: "audio/aiff", filename: "note.aiff" }
     const rejected = parse({ model: "deepgram/nova-3" }, aiff)
     expect(rejected.ok).toBe(false)
@@ -121,7 +127,7 @@ describe("TranscriptionFacade parse (§2.2/§2.4/§5)", () => {
     expect(accepted.ok).toBe(true)
   })
 
-  test("happy path maps fields, with word granularity winning over segment", () => {
+  test("happy path maps fields, with combined granularities preserved as segment+word (#3104)", () => {
     const parsed = parse({
       model: "openai/whisper-1",
       language: "en",
@@ -130,7 +136,7 @@ describe("TranscriptionFacade parse (§2.2/§2.4/§5)", () => {
     })
     expect(parsed.ok).toBe(true)
     if (parsed.ok) {
-      expect(parsed.value.timestamps).toBe("word")
+      expect(parsed.value.timestamps).toBe("segment+word")
       expect(parsed.value.language).toBe("en")
       expect(parsed.value.responseFormat).toBe("json")
       expect(parsed.value.registration.ref).toBe("openai/whisper-1")

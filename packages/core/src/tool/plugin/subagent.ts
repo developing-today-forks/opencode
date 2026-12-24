@@ -337,7 +337,7 @@ export const Plugin = {
   }),
 }
 
-/** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
+/** An explicit model ref, checked against enabled chat models including picker-hidden ones. */
 export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* (
   models: Model.Interface,
   input: string,
@@ -349,7 +349,7 @@ export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* 
         message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
       }),
   })
-  const model = (yield* models.available()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
+  const model = (yield* models.catalog()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
   if (model === undefined) {
     const other = (yield* models.available(["image", "video", "decision"])).find(
       (model) => model.providerID === ref.providerID && model.id === ref.id,

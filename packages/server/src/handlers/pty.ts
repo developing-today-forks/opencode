@@ -41,10 +41,13 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
           const location = yield* Location.Service
           return yield* response(
             pty
-              .create({
-                ...ctx.payload,
-                cwd: ctx.payload.cwd || location.directory,
-              })
+              .create(
+                {
+                  ...ctx.payload,
+                  cwd: ctx.payload.cwd || location.directory,
+                },
+                { origin: "user" },
+              )
               .pipe(
                 Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "pty" })),
               ),

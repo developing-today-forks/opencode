@@ -1,6 +1,7 @@
 export * as GovernanceConfig from "./governance-config.js"
 
-import { Context, Effect, Option, type Scope } from "effect"
+import { stat } from "node:fs/promises"
+import { Cause, Context, Effect, Option, type Scope } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Config } from "../config.js"
 import { ConfigAgentDocuments } from "../config/agent-documents.js"
@@ -19,8 +20,11 @@ export type Result = {
 /**
  * The governance inputs for a location: its config entries plus the provider
  * catalog governance judges route targets against (#530). Read only from an
- * already-initialized location context — session operations never initialize
- * a location just to read them. An uninitialized location has no definition
+ * already-initialized location context by default — switch and selection
+ * paths never initialize a location just to read them. Child session creation
+ * passes `initialize`, because it stores the checked model on the child: with
+ * no entries the agent's configured default is invisible and the parent's
+ * model would be stored in its place. An uninitialized location has no definition
  * layer and supplies no catalog, so route targets are judged literally; a
  * location with no provider service likewise supplies no catalog. Any failure
  * falls back to the empty result.
@@ -36,15 +40,50 @@ export const load = (
         readonly contextEffectOption: (
           ref: Location.Ref,
         ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, Instance.Error, Scope.Scope>
+        readonly contextEffect?: (
+          ref: Location.Ref,
+        ) => Effect.Effect<Context.Context<Instance.Services>, Instance.Error, Scope.Scope>
       }
     | undefined,
   location: Location.Ref,
+  options: { readonly initialize?: boolean } = {},
 ): Effect.Effect<Result> =>
   Effect.scoped(
     Effect.gen(function* () {
       if (locations === undefined)
         return { entries: [] as Entry[], catalog: undefined as ModelGovernance.Catalog | undefined }
-      const context = yield* locations.contextEffectOption(location)
+      // Directory pre-check before initializing (#3238 item 2, mirroring the
+      // stat `session/move.ts` performs before `contextEffect` on its
+      // destination): creation initializes the location, but a missing,
+      // non-directory, or slow/remote directory must not delay or break
+      // creation — skip initialization and take the passive read instead.
+      // The stat itself is bounded, so an unresponsive filesystem cannot
+      // hang the pre-check either.
+      const directoryReady =
+        options.initialize && locations.contextEffect !== undefined
+          ? yield* Effect.tryPromise(() => stat(location.directory)).pipe(
+              Effect.timeoutOption(2_000),
+              Effect.map((info) => Option.isSome(info) && info.value.isDirectory()),
+              Effect.orElseSucceed(() => false),
+            )
+          : true
+      if (!directoryReady && options.initialize)
+        yield* Effect.logWarning("governance location directory unavailable; skipping initialization", {
+          location,
+        })
+      const context =
+        directoryReady && options.initialize && locations.contextEffect !== undefined
+          ? yield* locations.contextEffect(location).pipe(
+              Effect.map(Option.some),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
+                  : Effect.logWarning("governance location initialization failed", { location, cause }).pipe(
+                      Effect.andThen(locations.contextEffectOption(location)),
+                    ),
+              ),
+            )
+          : yield* locations.contextEffectOption(location)
       if (Option.isNone(context))
         return { entries: [] as Entry[], catalog: undefined as ModelGovernance.Catalog | undefined }
       const config = Context.getOption(context.value, Config.Service)

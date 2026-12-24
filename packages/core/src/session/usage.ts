@@ -89,6 +89,33 @@ export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Rec
   }
 }
 
+/** Whether any token bucket was reported, including an explicit measured zero. */
+export const hasTokens = (usage: Usage | undefined): usage is Usage =>
+  usage !== undefined &&
+  [
+    usage.nonCachedInputTokens,
+    usage.cacheReadInputTokens,
+    usage.cacheWriteInputTokens,
+    usage.outputTokens,
+    usage.reasoningTokens,
+  ].some((value) => value !== undefined)
+
+/** Cost for an attempt ledger. Missing usage/pricing is unknown, not free. */
+export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]): Money.USD | undefined => {
+  const reported = reportedCost(usage)
+  if (reported !== undefined) return reported
+  // Output-only usage cannot establish the fresh-input charge. A measured zero
+  // is evidence; an omitted bucket is not. Reported USD above needs no tokens.
+  if (!hasTokens(usage) || usage.nonCachedInputTokens === undefined) return
+  const billed = tokens(usage)
+  const context = usage.contextTokens === undefined ? undefined : safe(usage.contextTokens)
+  const rate = selectCost(costs, billed, context)
+  // A priced output bucket needs the inclusive output count. An absent total
+  // on a partial response is not evidence that nothing was generated.
+  if (!rate || (rate.output > 0 && usage.outputTokens === undefined)) return
+  return calculateCost(costs, billed, context)
+}
+
 export const add = (a: Recorded, b: Recorded): Recorded => ({
   cost: Money.USD.make(a.cost + b.cost),
   tokens: {

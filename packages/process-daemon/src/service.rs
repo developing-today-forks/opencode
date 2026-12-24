@@ -282,10 +282,18 @@ pub struct CreatePipe {
     /// Absolute. Truncated on open; receives every output byte.
     pub output_path: PathBuf,
     pub metadata: PipeMetadata,
+    /// Idempotency key for timed-out retries (#3169); see `TerminalService::create_pipe`.
+    pub request_id: Option<String>,
 }
 
 pub struct TerminalService {
     terminals: Mutex<HashMap<TerminalId, Arc<TerminalHandle>>>,
+    /// Completed `create_pipe` results by client request id, for deduped retries (#3169).
+    pipe_requests: Mutex<HashMap<String, ProcessInfo>>,
+    /// Serializes request-id-bearing pipe creation, so a retry that arrives while
+    /// the original request is still spawning cannot slip a second spawn past the
+    /// not-yet-recorded dedupe entry.
+    pipe_create_guard: Mutex<()>,
     /// Failed-command escalation outlives record deletion. Shutdown waits for it.
     #[cfg(unix)]
     escalations: WaitGroup,
@@ -303,6 +311,8 @@ impl TerminalService {
     pub fn new(replay_capacity: usize) -> Self {
         Self {
             terminals: Mutex::new(HashMap::new()),
+            pipe_requests: Mutex::new(HashMap::new()),
+            pipe_create_guard: Mutex::new(()),
             #[cfg(unix)]
             escalations: WaitGroup::new(),
             created: AtomicU64::new(0),
@@ -329,7 +339,35 @@ impl TerminalService {
             bail!("output_path must be absolute");
         }
         validate_metadata(&request.metadata)?;
-        self.insert(|id, order| {
+        // A timed-out client retries with the same request id (#3169): return the
+        // original process instead of spawning a duplicate. The guard is held
+        // across the spawn so an in-flight original cannot race its own retry.
+        let Some(request_id) = request.request_id.clone() else {
+            return self.insert(|id, order| {
+                TerminalHandle::spawn_pipe(
+                    id,
+                    order,
+                    request,
+                    #[cfg(unix)]
+                    self.escalations.clone(),
+                )
+            });
+        };
+        let _guard = self
+            .pipe_create_guard
+            .lock()
+            .map_err(|_| anyhow!("pipe creation lock poisoned"))?;
+        if let Some(original) = self
+            .pipe_requests
+            .lock()
+            .map_err(|_| anyhow!("pipe request registry lock poisoned"))?
+            .get(&request_id)
+            .cloned()
+        {
+            // Refresh from the live registry when the process is still tracked.
+            return Ok(self.get(original.id).unwrap_or(original));
+        }
+        let info = self.insert(|id, order| {
             TerminalHandle::spawn_pipe(
                 id,
                 order,
@@ -337,7 +375,12 @@ impl TerminalService {
                 #[cfg(unix)]
                 self.escalations.clone(),
             )
-        })
+        })?;
+        self.pipe_requests
+            .lock()
+            .map_err(|_| anyhow!("pipe request registry lock poisoned"))?
+            .insert(request_id, info.clone());
+        Ok(info)
     }
 
     fn insert(

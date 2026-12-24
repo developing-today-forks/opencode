@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net"
 import os from "node:os"
 import path from "path"
 import { McpxTool } from "@opencode/core/tool/plugin/mcpx"
+import { testChildSandboxWrapper } from "./lib/effect"
 
 // Regression coverage for #2642: ensureDaemon latches once at plugin init,
 // but a daemon opencode spawns exits after an idle hour by design (#14), so
@@ -167,20 +168,34 @@ describe("mcpx daemon mid-session recovery", () => {
     delete process.env.OPENCODE_TEST_HOME
     await writeFakeMcpx({ autostart: true, serve: true })
 
-    await McpxTool.ensureDaemon()
+    await McpxTool.ensureDaemon(testChildSandboxWrapper())
     expect(stub!.hits.health).toBe(1)
 
     // The daemon exits (idle exit / crash / supervisor restart).
     await stub!.close()
     stub = undefined
 
-    const res = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", { server: "s", tool: "t", arguments: {} })
+    const res = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      { server: "s", tool: "t", arguments: {} },
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    )
     expect(res).toEqual({ result: "recovered" })
     expect(await spawnCount()).toBe(1)
 
     // The latch re-armed behind the new daemon: the next call goes straight
     // through, with no second spawn.
-    const again = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", { server: "s", tool: "t", arguments: {} })
+    const again = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      { server: "s", tool: "t", arguments: {} },
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    )
     expect(again).toEqual({ result: "recovered" })
     expect(await spawnCount()).toBe(1)
   })
@@ -191,14 +206,28 @@ describe("mcpx daemon mid-session recovery", () => {
     delete process.env.OPENCODE_TEST_HOME
     await writeFakeMcpx({ autostart: true, serve: false })
 
-    const first = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}).catch((caught) => caught)
+    const first = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      {},
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    ).catch((caught) => caught)
     expect(first).toBeInstanceOf(McpxTool.McpxSecrets.DaemonUnreachableError)
     expect(await spawnCount()).toBe(1)
 
     // The throttle keeps the immediate retry from re-running the whole
     // ensure (whose spawn poll alone takes ~1.5s) on every failing call.
     const started = Date.now()
-    const second = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}).catch((caught) => caught)
+    const second = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      {},
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    ).catch((caught) => caught)
     expect(second).toBeInstanceOf(McpxTool.McpxSecrets.DaemonUnreachableError)
     expect(Date.now() - started).toBeLessThan(1000)
     expect(await spawnCount()).toBe(1)
@@ -210,9 +239,14 @@ describe("mcpx daemon mid-session recovery", () => {
     delete process.env.OPENCODE_TEST_HOME
     await writeFakeMcpx({ autostart: true, serve: true })
 
-    const error = await McpxTool.callDaemonWithRecovery("/hang", "GET", undefined, undefined, 200).catch(
-      (caught) => caught,
-    )
+    const error = await McpxTool.callDaemonWithRecovery(
+      "/hang",
+      "GET",
+      undefined,
+      undefined,
+      200,
+      testChildSandboxWrapper(),
+    ).catch((caught) => caught)
     // The request may already be executing: no re-ensure, no retry, no spawn.
     expect(error).toBeInstanceOf(McpxTool.McpxSecrets.DaemonTimeoutError)
     expect(stub!.hits.hang).toBe(1)
@@ -225,7 +259,14 @@ describe("mcpx daemon mid-session recovery", () => {
     process.env.OPENCODE_TEST_HOME = dir
     await writeFakeMcpx({ autostart: true, serve: true })
 
-    const error = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}).catch((caught) => caught)
+    const error = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      {},
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    ).catch((caught) => caught)
     expect(error).toBeInstanceOf(McpxTool.McpxSecrets.DaemonUnreachableError)
     expect(await spawnCount()).toBe(0)
   })
@@ -236,7 +277,14 @@ describe("mcpx daemon mid-session recovery", () => {
     delete process.env.OPENCODE_TEST_HOME
     await writeFakeMcpx({ autostart: false, serve: true })
 
-    const error = await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}).catch((caught) => caught)
+    const error = await McpxTool.callDaemonWithRecovery(
+      "/v1/call",
+      "POST",
+      {},
+      undefined,
+      undefined,
+      testChildSandboxWrapper(),
+    ).catch((caught) => caught)
     expect(error).toBeInstanceOf(McpxTool.McpxSecrets.DaemonUnreachableError)
     expect(await spawnCount()).toBe(0)
   })
@@ -245,11 +293,15 @@ describe("mcpx daemon mid-session recovery", () => {
     const { port } = await startStub("stub")
     process.env.MCPX_DAEMON_ENDPOINT = `http://127.0.0.1:${port}`
 
-    await McpxTool.ensureDaemon()
+    await McpxTool.ensureDaemon(testChildSandboxWrapper())
     expect(stub!.hits.health).toBe(1)
 
-    expect(await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {})).toEqual({ result: "stub" })
-    expect(await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {})).toEqual({ result: "stub" })
+    expect(
+      await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}, undefined, undefined, testChildSandboxWrapper()),
+    ).toEqual({ result: "stub" })
+    expect(
+      await McpxTool.callDaemonWithRecovery("/v1/call", "POST", {}, undefined, undefined, testChildSandboxWrapper()),
+    ).toEqual({ result: "stub" })
     expect(stub!.hits.health).toBe(1)
     expect(stub!.hits.call).toBe(2)
   })

@@ -4,6 +4,7 @@ import type { LanguageModelV3FunctionTool } from "@ai-sdk/provider"
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import os from "node:os"
 import path from "node:path"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { ToolHooks } from "../tools/hooks.js"
 import type { PendingTools } from "../tools/pending.js"
 import { ToolServer } from "../tools/server.js"
@@ -90,7 +91,7 @@ export function base(input: {
   return {
     pathToClaudeCodeExecutable: input.executable,
     spawnClaudeCodeProcess: input.io.spawn,
-    env: { ...input.io.env(), ...input.connection, ...ISOLATION_ENV },
+    env: ProtectedPaths.stripChildEnv({ ...input.io.env(), ...input.connection, ...ISOLATION_ENV }),
     settingSources: [],
     settings: { disableAllHooks: true },
     // Without summaries, OpenCode has no reasoning text to display

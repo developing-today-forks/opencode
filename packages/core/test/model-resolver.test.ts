@@ -3,7 +3,7 @@ import { ai, LanguageModel, Message } from "@opencode/ai/effect"
 import { Api, Auth } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Layer } from "effect"
+import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect"
 import { Headers } from "effect/http"
 import { AISDKNative } from "@opencode/core/aisdk-native"
 import { Credential } from "@opencode/core/credential"
@@ -3122,6 +3122,46 @@ describe("ModelResolver routes", () => {
         expect(again.routing?.probeClaim).toBeDefined()
       }),
     )
+  })
+
+  it.effect("releases both probe scopes when route resolution is interrupted during load", () => {
+    ModelRoute.resetHealth()
+    const a = leaf("pa")
+    const route = routed([a], single)
+    const target = ModelRoute.ref({ providerID: "pa", model: a.id })
+    const conn = { type: "credential" as const, id: Credential.ID.make("cred-interrupted"), method: "key" as const }
+    return Effect.gen(function* () {
+      const loading = yield* Deferred.make<void>()
+      const integration = {
+        revision: () => 0,
+        get: (id: Integration.ID) => Effect.succeed({ id, connections: [conn] }),
+        connection: {
+          active: () => Effect.succeed(conn),
+          resolve: () => Deferred.succeed(loading, undefined).pipe(Effect.andThen(Effect.never)),
+        },
+      }
+      yield* withResolver(
+        [a],
+        (resolver) =>
+          Effect.gen(function* () {
+            const policy = ModelRoute.policy({ quotaCooldownMs: 250 })
+            const failedAt = Date.now() - 1_000
+            ModelRoute.failed(target, policy, failedAt, { auth: true })
+            ModelRoute.failed(target, policy, failedAt, { auth: true }, conn.id)
+            expect(ModelRoute.probeDue(target, undefined)).toBe(true)
+            expect(ModelRoute.probeDue(target, conn.id)).toBe(true)
+            const resolving = yield* resolver.resolveModel(route).pipe(Effect.forkChild({ startImmediately: true }))
+            yield* Deferred.await(loading)
+            expect(ModelRoute.probeInFlight(target, undefined)).toBe(true)
+            expect(ModelRoute.probeInFlight(target, conn.id)).toBe(true)
+
+            // Both scopes must be available to another session immediately, before the claim ages out.
+            yield* Fiber.interrupt(resolving)
+            expect([ModelRoute.probeDue(target, undefined), ModelRoute.probeDue(target, conn.id)]).toEqual([true, true])
+          }),
+        integration,
+      )
+    })
   })
 
   it.live("a load failure settles both probe scopes of the pick (#1486)", () => {

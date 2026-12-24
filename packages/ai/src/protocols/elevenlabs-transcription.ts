@@ -68,7 +68,10 @@ const Transcript = Schema.Struct({
 
 /** Speaker turns are the only segments ElevenLabs can produce, and `num_speakers` only applies to diarization. */
 const diarizes = (request: Request) =>
-  request.diarize === true || request.timestamps === "segment" || request.speakers !== undefined
+  request.diarize === true ||
+  request.timestamps === "segment" ||
+  request.timestamps === "segment+word" ||
+  request.speakers !== undefined
 
 const RESERVED_FORM_FIELDS = new Set([
   "file",
@@ -92,7 +95,10 @@ const validate = (request: Request, overlay: Record<string, unknown>) => {
         `${route.name} returns a single transcript; set multichannel_output_style: "combined" to merge channels`,
       ),
     )
-  if (overlay.timestamps_granularity === "none" && (request.timestamps === "word" || diarizes(request)))
+  if (
+    overlay.timestamps_granularity === "none" &&
+    (request.timestamps === "word" || request.timestamps === "segment+word" || diarizes(request))
+  )
     return Effect.fail(
       route.unsupported(
         "media.timestamps",

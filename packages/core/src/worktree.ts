@@ -23,6 +23,8 @@ import { ProjectTable } from "./project/sql.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
 import { EnvironmentHost } from "./environment/host.js"
+import { ChildSandbox } from "./child-sandbox.js"
+import { Global } from "@opencode/util/global"
 import { WorktreeStrategies } from "./worktree/strategies.js"
 
 export type { Strategy, Editor } from "./worktree/strategies.js"
@@ -268,15 +270,23 @@ const layer = Layer.effect(
       const command = row.commands?.start?.trim()
       if (command) {
         const windows = process.platform === "win32"
+        const rawEnv = {
+          ...process.env,
+          OPENCODE_WORKTREE_BASE: sourceDirectory,
+          OPENCODE_WORKTREE_PATH: result.directory,
+        }
+        const launched = yield* ChildSandbox.wrap(
+          windows ? command : "bash",
+          windows ? [] : ["-lc", command],
+          Global.Path,
+          rawEnv,
+        ).pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command, cause })))
         yield* processService
           .run(
-            ChildProcess.make(windows ? command : "bash", windows ? [] : ["-lc", command], {
+            ChildProcess.make(launched.command, launched.args, {
               cwd: result.directory,
-              env: {
-                OPENCODE_WORKTREE_BASE: sourceDirectory,
-                OPENCODE_WORKTREE_PATH: result.directory,
-              },
-              extendEnv: true,
+              env: ChildSandbox.stripEnv(rawEnv, Global.Path),
+              extendEnv: false,
               stdin: "ignore",
               shell: windows,
             }),

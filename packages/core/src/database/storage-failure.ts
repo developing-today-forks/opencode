@@ -4,6 +4,7 @@ import { resultCode } from "#sqlite"
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
 import { Cause } from "effect"
 import { isSqlError, type SqlError } from "effect/sql/SqlError"
+import { DamagedError } from "./damage.js"
 
 // SQLite primary result codes that mean storage itself can't be used, as opposed to a bad statement or a constraint,
 // each with a message that doesn't name the database engine, since callers only know about "storage". BUSY and LOCKED
@@ -28,6 +29,9 @@ export function message(cause: Cause.Cause<unknown>) {
 
 /** The readable message for a SqlError the driver reported as a storage failure. */
 export function fromSqlError(error: SqlError) {
+  // Rejected by the fail-stop guard after an earlier statement found the database damaged; see damage.ts.
+  if (error.reason.cause instanceof DamagedError)
+    return "Storage is damaged; this server stopped using it and must be restarted after it is repaired"
   const code = resultCode(error.reason.cause)
   // An extended result code (SQLITE_IOERR_WRITE) keeps its primary code in the low byte.
   return code === undefined ? undefined : messages.get(code & 0xff)

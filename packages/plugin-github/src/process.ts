@@ -23,6 +23,29 @@ export type Run = (
   },
 ) => Effect.Effect<Result>
 
+const STRIPPED_ENV_KEYS = new Set([
+  "OPENCODE_DB",
+  "OPENCODE_DATA_DIR",
+  "OPENCODE_CONFIG_DIR",
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_CONTENT",
+  "OPENCODE_STATE_DIR",
+  "OPENCODE_CACHE_DIR",
+  "OPENCHAMBER_DATA_DIR",
+  "OPENCHAMBER_INJECTED_ENV",
+  "OPENCHAMBER_MANAGED_PROCESS_REGISTRY",
+])
+
+function safeEnv(overrides?: Readonly<Record<string, string>>): Record<string, string> {
+  const merged: Record<string, string> = {}
+  for (const [key, value] of Object.entries({ ...process.env, ...overrides })) {
+    if (value === undefined) continue
+    if (STRIPPED_ENV_KEYS.has(key.toUpperCase())) continue
+    merged[key] = value
+  }
+  return merged
+}
+
 export const run: Run = (command, args, options = {}) =>
   Effect.callback<Result>((resume, signal) => {
     const child = execFile(
@@ -34,7 +57,7 @@ export const run: Run = (command, args, options = {}) =>
         signal,
         maxBuffer: 64 * 1024 * 1024,
         encoding: "utf8",
-        ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+        env: safeEnv(options.env),
       },
       (error, stdout, stderr) =>
         resume(

@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Formatter, Logger, Option, Schedule, Stream, type LogLevel } from "effect"
+import { Effect, FileSystem, Formatter, Logger, Option, Schedule, Schema, Stream, type LogLevel } from "effect"
 import path from "path"
 import { Global } from "../global.js"
 import { runID } from "./shared.js"
@@ -161,6 +161,14 @@ const stderrLogger = Logger.make((options) => {
   process.stderr.write(formatter().log(options) + "\n")
 })
 
+const filePermissionFallback = Logger.make((options) => {
+  // The regular stderr logger already owns this output when explicitly enabled.
+  if (process.env.OPENCODE_PRINT_LOGS === "1") return
+  process.stderr.write(formatter().log(options) + "\n")
+})
+
+const readOnlyFileSystem = Schema.is(Schema.Struct({ code: Schema.Literal("EROFS") }))
+
 export function minimumLogLevel() {
   const value = process.env.OPENCODE_LOG_LEVEL?.toUpperCase()
   const levels = {
@@ -173,7 +181,20 @@ export function minimumLogLevel() {
 }
 
 export function loggers(local = true, channel = "local") {
-  return [fileLogger(file(local, channel)), stderrLogger]
+  // Diagnostic file access must not gate CLI startup inside a deny-write sandbox.
+  // Recover only permission/read-only acquisition failures, not data operations,
+  // unrelated I/O failures, defects or interruption. The filesystem is unchanged.
+  return [
+    fileLogger(file(local, channel)).pipe(
+      Effect.catchIf(
+        (error) =>
+          error.reason._tag === "PermissionDenied" ||
+          (error.reason._tag === "Unknown" && readOnlyFileSystem(error.reason.cause)),
+        () => Effect.succeed(filePermissionFallback),
+      ),
+    ),
+    stderrLogger,
+  ]
 }
 
 export * as Logging from "./logging.js"

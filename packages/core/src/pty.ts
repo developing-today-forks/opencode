@@ -1,10 +1,12 @@
 export * as Pty from "./pty.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
 import { Bus } from "./bus.js"
+import { ChildSandbox } from "./child-sandbox.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
@@ -88,7 +90,10 @@ export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Pt
 export interface Interface {
   readonly list: () => Effect.Effect<Info[]>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  readonly create: (input: CreateInput) => Effect.Effect<Info, UnavailableError>
+  readonly create: (
+    input: CreateInput,
+    options?: { readonly origin?: ChildSandbox.LaunchOrigin },
+  ) => Effect.Effect<Info, UnavailableError>
   readonly update: (id: ID, input: UpdateInput) => Effect.Effect<Info, NotFoundError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError>
   readonly write: (id: ID, data: string) => Effect.Effect<void, NotFoundError>
@@ -104,6 +109,7 @@ const layer = Layer.effect(
     const environment = yield* Environment.Service
     const host = yield* EnvironmentHost.Service
     const location = yield* Location.Service
+    const global = yield* Global.Service
     const shell = yield* ShellSelect.Service
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
@@ -172,7 +178,10 @@ const layer = Layer.effect(
       return (yield* requireSession(id)).info
     })
 
-    const create = Effect.fn("Pty.create")(function* (input: CreateInput) {
+    const create = Effect.fn("Pty.create")(function* (
+      input: CreateInput,
+      options?: { readonly origin?: ChildSandbox.LaunchOrigin },
+    ) {
       if (!host.available)
         return yield* new UnavailableError({ message: "PTY sessions are not available in this runtime" })
       if (!environment.local)
@@ -181,20 +190,28 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
-      const env = {
+      const rawEnv = {
         ...process.env,
         ...input.env,
         TERM: "xterm-256color",
         OPENCODE_TERMINAL: "1",
-      } as Record<string, string>
+      } as Record<string, string | undefined>
       if (process.platform === "win32") {
-        env.LC_ALL = "C.UTF-8"
-        env.LC_CTYPE = "C.UTF-8"
-        env.LANG = "C.UTF-8"
+        rawEnv.LC_ALL = "C.UTF-8"
+        rawEnv.LC_CTYPE = "C.UTF-8"
+        rawEnv.LANG = "C.UTF-8"
       }
+      const env = ChildSandbox.stripEnv(rawEnv, global)
+      // Native #pty (node-pty) does not go through Node's child_process, so do not assume
+      // libuv's POSIX_SPAWN_CLOEXEC_DEFAULT when FFI FD_CLOEXEC marking is unavailable.
+      const wrapped = yield* ChildSandbox.wrapForOrigin(options?.origin, command, args, global, rawEnv, {
+        spawnerClosesNonStdioFds: false,
+      }).pipe(
+        Effect.mapError((error) => new UnavailableError({ message: error.message })),
+      )
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
       const { spawn } = yield* Effect.promise(() => pty())
-      const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
+      const proc = yield* Effect.sync(() => spawn(wrapped.command, wrapped.args, { name: "xterm-256color", cwd, env }))
       const info: Info = {
         id,
         title: input.title || `Terminal ${id.slice(-4)}`,
@@ -341,5 +358,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Environment.node, EnvironmentHost.node, Location.node, ShellSelect.node],
+  deps: [Bus.node, Environment.node, EnvironmentHost.node, Global.node, Location.node, ShellSelect.node],
 })

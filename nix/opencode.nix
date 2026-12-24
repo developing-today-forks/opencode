@@ -106,6 +106,20 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       install -Dm644 "$ortLib" $out/lib/onnxruntime/libonnxruntime.so.1
     ''}
 
+    ${lib.optionalString stdenvNoCC.hostPlatform.isDarwin ''
+      # Bun extracts the embedded Node addon into TMPDIR. Its @rpath dependency
+      # cannot resolve beside the addon there: ship the locked runtime and let
+      # dyld find it through the wrapper, as the Linux branch above already does.
+      ortLib=$(echo ${finalAttrs.node_modules}/node_modules/.bun/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/darwin/${
+        if stdenvNoCC.hostPlatform.isAarch64 then "arm64" else "x64"
+      }/libonnxruntime.1.dylib)
+      if [ ! -f "$ortLib" ]; then
+        echo "libonnxruntime.1.dylib not found in locked node_modules" >&2
+        exit 1
+      fi
+      install -Dm644 "$ortLib" $out/lib/onnxruntime/libonnxruntime.1.dylib
+    ''}
+
     # OpenTUI dlopens Wayland for clipboard images.
     wrapProgram $out/bin/opencode \
       --prefix PATH : ${
@@ -127,6 +141,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
             zlib
           ]
         } --prefix LD_LIBRARY_PATH : $out/lib/onnxruntime
+      ''} ${lib.optionalString stdenvNoCC.hostPlatform.isDarwin ''
+        --prefix DYLD_LIBRARY_PATH : $out/lib/onnxruntime
       ''}
 
     ${lib.optionalString (mcpx != null) ''
@@ -170,7 +186,21 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     writableTmpDirAsHomeHook
   ];
   doInstallCheck = true;
-  versionCheckKeepEnvironment = [ "HOME" "OPENCODE_DISABLE_MODELS_FETCH" ];
+  postInstallCheck = lib.optionalString stdenvNoCC.hostPlatform.isDarwin ''
+    # Reproduce Bun's addon extraction: no sibling dylib in the scratch directory.
+    # Testing the addon in node_modules would pass even without our wrapper.
+    mkdir -p native-probe
+    ortBinding=$(echo ${finalAttrs.node_modules}/node_modules/.bun/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v6/darwin/${
+      if stdenvNoCC.hostPlatform.isAarch64 then "arm64" else "x64"
+    }/onnxruntime_binding.node)
+    cp "$ortBinding" native-probe/ort.node
+    OPENCODE_NATIVE_PROBE="$PWD/native-probe/ort.node" BUN_BE_BUN=1 \
+      $out/bin/opencode --eval 'const x = require(process.env.OPENCODE_NATIVE_PROBE); if (typeof x.InferenceSession !== "function") throw new Error("native InferenceSession missing");'
+  '';
+  versionCheckKeepEnvironment = [
+    "HOME"
+    "OPENCODE_DISABLE_MODELS_FETCH"
+  ];
   versionCheckProgramArg = "--version";
 
   passthru = {

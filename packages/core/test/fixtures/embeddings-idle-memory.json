@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-14",
+  "model": "Snowflake/snowflake-arctic-embed-m-v2.0",
+  "chosen": "supervised local process",
+  "command": "NODE_PATH=<existing cached Nix core/root node_modules> /run/current-system/sw/bin/bun test/embeddings-idle-memory.ts <snapshot> [--in-process]",
+  "measurement": "Independent /bin/ps -o rss= -p PID, KiB converted to bytes; parent plus live model child. Injected clock expires idle immediately. Source-only, no fresh binary build.",
+  "inProcessRelease": {
+    "loadedRssBytes": 1098465280,
+    "idleRssBytes": 1100742656,
+    "cachedModelsAfterIdle": 0,
+    "conclusion": "Logical ONNX release completed but did not return resident memory near baseline."
+  },
+  "inProcessArenaDisabled": {
+    "options": { "enableCpuMemArena": false, "enableMemPattern": false },
+    "loadedRssBytes": 1023688704,
+    "idleRssBytes": 1026916352,
+    "cachedModelsAfterIdle": 0,
+    "conclusion": "Disabling caches alone did not reclaim resident memory."
+  },
+  "process": {
+    "snapshot": "/Users/drewry.pope/.local/share/opencode/worktree/search-codedb-20261214/result-arctic-snapshot",
+    "rows": [
+      {
+        "phase": "before_model_load",
+        "parentRssBytes": 20152320,
+        "childRssBytes": 0,
+        "totalRssBytes": 20152320,
+        "workers": 0
+      },
+      {
+        "phase": "after_model_load",
+        "parentRssBytes": 18841600,
+        "childRssBytes": 1106591744,
+        "totalRssBytes": 1125433344,
+        "workers": 1
+      },
+      {
+        "phase": "after_idle_release",
+        "parentRssBytes": 21889024,
+        "childRssBytes": 0,
+        "totalRssBytes": 21889024,
+        "workers": 0
+      },
+      {
+        "phase": "after_concurrent_reload",
+        "parentRssBytes": 22380544,
+        "childRssBytes": 1114128384,
+        "totalRssBytes": 1136508928,
+        "workers": 1
+      },
+      {
+        "phase": "after_second_idle_release",
+        "parentRssBytes": 22446080,
+        "childRssBytes": 0,
+        "totalRssBytes": 22446080,
+        "workers": 0
+      }
+    ],
+    "conclusion": "Process termination returns total resident memory near the parent baseline; concurrent reload uses one model worker."
+  },
+  "snapshotRoot": {
+    "command": "nix build .#arctic-snapshot --out-link result-arctic-snapshot; Python file-size sum and nix-store -q --roots <resolved snapshot>",
+    "bytes": 328001380,
+    "files": 4,
+    "gcRootVerified": true,
+    "note": "The first unrooted snapshot was reclaimed by Determinate Nix automatic GC; this repeat uses an owned persistent out-link. Only fixed downloads and copy assembly, no compile."
+  },
+  "tests": {
+    "command": "/run/current-system/sw/bin/bun test test/embeddings-idle.test.ts test/embeddings-process.test.ts",
+    "pass": 10,
+    "fail": 0,
+    "mutation": { "applied": true, "disabledExpiry": true, "pass": 4, "fail": 6, "exit": 1 }
+  }
+}

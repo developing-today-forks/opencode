@@ -55,6 +55,8 @@ export const Created = Event.durable({
     /** Fleet correlation id captured from the host environment; never contains credentials. */
     fleetCtxID: Schema.String.pipe(optional),
     subagentPolicy: SessionSubagentPolicy.pipe(optional),
+    /** Fork ancestry restored by a session transfer import; live forks are created by `session.forked` instead. */
+    fork: Schema.Struct({ sessionID: SessionID, boundary: SessionFork.Boundary }).pipe(optional),
     permissions: Permission.Ruleset.pipe(optional),
     /** Detached (non-interactive) mode, resolved at creation including inheritance from a parent. */
     detached: Schema.Literal(true).pipe(optional),
@@ -189,6 +191,19 @@ export const UsageRecorded = Event.durable({
 })
 export type UsageRecorded = typeof UsageRecorded.Type
 
+/** Success-only ledger accounting. Unknown prices are not free: cost is null
+ * when any request is unpriced, while knownCost retains the known subtotal.
+ * Defined here and re-exported by Session so events and reads share one schema
+ * without a Session <-> SessionEvent initialization cycle. No raw pricing evidence is persisted. */
+export interface AuthoritativeCost extends Schema.Schema.Type<typeof AuthoritativeCost> {}
+export const AuthoritativeCost = Schema.Struct({
+  cost: Schema.NullOr(Money.USD),
+  knownCost: Money.USD,
+  unknownCostRequests: NonNegativeInt,
+  cacheSavings: Money.USD,
+  tokens: TokenUsage.Info,
+}).annotate({ identifier: "Session.AuthoritativeCost" })
+
 export const UsageUpdated = Event.ephemeral({
   type: "session.usage.updated",
   schema: {
@@ -196,11 +211,7 @@ export const UsageUpdated = Event.ephemeral({
     cost: Money.USD,
     tokens: TokenUsage.Info,
     /** Success-only route_attempt totals (#7), refreshed with every usage publish. */
-    costAuthoritative: Schema.Struct({
-      cost: Money.USD,
-      cacheSavings: Money.USD,
-      tokens: TokenUsage.Info,
-    }).pipe(optional),
+    costAuthoritative: AuthoritativeCost.pipe(optional),
   },
 })
 export type UsageUpdated = typeof UsageUpdated.Type

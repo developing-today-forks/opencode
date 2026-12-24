@@ -265,6 +265,43 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("keeps OpenAI JSON requests verbose for combined segment+word timestamps", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const response = yield* Transcription.generate({
+        model: openaiTranscription("whisper-1"),
+        audio,
+        timestamps: "segment+word",
+        native: { response_format: "json" },
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            observe(calls, input).pipe(
+              Effect.as(
+                json(input, {
+                  text: "Hello there.",
+                  segments: [{ text: "Hello there.", start: 0, end: 1 }],
+                  words: [{ word: "Hello", start: 0, end: 0.4 }],
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      const form = yield* formFields(calls[0])
+      expect(form).toMatchObject({
+        model: ["whisper-1"],
+        response_format: ["verbose_json"],
+        "timestamp_granularities[]": ["segment", "word"],
+      })
+      expect(response).toMatchObject({
+        segments: [{ text: "Hello there.", startSeconds: 0, endSeconds: 1 }],
+        words: [{ text: "Hello", startSeconds: 0, endSeconds: 0.4 }],
+      })
+    }),
+  )
+
   it.effect("fails an OpenAI stream that ends without transcript.text.done as incomplete", () =>
     Effect.gen(function* () {
       const events: Array<TranscriptionEvent> = []
@@ -361,6 +398,40 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("requests Deepgram utterances for combined segment+word timestamps and returns both (#3104)", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const words = [
+        { word: "Hello", start: 0, end: 0.4, confidence: 0.9, punctuated_word: "Hello" },
+        { word: "there.", start: 0.4, end: 1, confidence: 0.8, punctuated_word: "there." },
+      ]
+      const response = yield* Transcription.generate({ model: deepgram, audio, timestamps: "segment+word" }).pipe(
+        Effect.provide(
+          layer((request) =>
+            observe(calls, request).pipe(
+              Effect.as(
+                json(request, {
+                  metadata: { request_id: "dg_2", duration: 1 },
+                  results: {
+                    channels: [{ alternatives: [{ transcript: "Hello there.", words }] }],
+                    utterances: [{ start: 0, end: 1, transcript: "Hello there.", words }],
+                  },
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+      expect(calls).toHaveLength(1)
+      expect(new URL(calls[0].url).searchParams.get("utterances")).toBe("true")
+      expect(response.segments).toEqual([{ text: "Hello there.", startSeconds: 0, endSeconds: 1 }])
+      expect(response.words).toEqual([
+        { text: "Hello", startSeconds: 0, endSeconds: 0.4, confidence: 0.9 },
+        { text: "there.", startSeconds: 0.4, endSeconds: 1, confidence: 0.8 },
+      ])
+    }),
+  )
+
   it.effect("does not double Deepgram's versioned baseURL", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
@@ -415,6 +486,27 @@ describe("Transcription", () => {
         language_detection: true,
       })
       expect(response).toMatchObject({ text: "Hello there.", usage: { audio: { input: { seconds: 2 } } } })
+    }),
+  )
+
+  it.effect("requests AssemblyAI speaker labels for combined segment+word timestamps", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      yield* Transcription.start({
+        model: assemblyai,
+        audio: Media.url("https://a.test/call.mp3", { mediaType: "audio/mpeg" }),
+        timestamps: "segment+word",
+      }).pipe(
+        Effect.provide(
+          layer((input) => observe(calls, input).pipe(Effect.as(json(input, { id: "tr_1", status: "queued" })))),
+        ),
+      )
+
+      expect(JSON.parse(calls[0].body)).toMatchObject({
+        audio_url: "https://a.test/call.mp3",
+        speech_models: ["universal-3-5-pro"],
+        speaker_labels: true,
+      })
     }),
   )
 
@@ -669,6 +761,32 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("requests ElevenLabs diarization for combined segment+word timestamps", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      yield* Transcription.generate({
+        model: elevenlabs,
+        audio: Media.url("https://a.test/call.mp3", { mediaType: "audio/mpeg" }),
+        timestamps: "segment+word",
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            observe(calls, input).pipe(
+              Effect.as(json(input, { text: "Hello", words: [{ text: "Hello", type: "word", start: 0, end: 1 }] })),
+            ),
+          ),
+        ),
+      )
+
+      const form = yield* formFields(calls[0])
+      expect(form).toMatchObject({
+        model_id: ["scribe_v2"],
+        source_url: ["https://a.test/call.mp3"],
+        diarize: ["true"],
+      })
+    }),
+  )
+
   it.effect("does not double ElevenLabs' versioned baseURL", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
@@ -746,6 +864,38 @@ describe("Transcription", () => {
       expect(partial.text).toBe("Hello")
       expect(partial.providerMetadata?.google).toMatchObject({ finishReason: "MAX_TOKENS" })
       expect(policy.reason).toMatchObject({ _tag: "ContentPolicy", body: withheld })
+    }),
+  )
+
+  it.effect("requests Google word offsets for combined segment+word timestamps", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      yield* Transcription.generate({
+        model: google,
+        audio,
+        timestamps: "segment+word",
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            observe(calls, input).pipe(
+              Effect.as(
+                json(input, {
+                  candidates: [
+                    {
+                      content: { parts: [{ audioTranscription: { text: "Hello" } }] },
+                      finishReason: "STOP",
+                    },
+                  ],
+                }),
+              ),
+            ),
+          ),
+        ),
+      )
+
+      expect(JSON.parse(calls[0].body).generationConfig.audioTranscriptionConfig).toMatchObject({
+        wordTimestamp: true,
+      })
     }),
   )
 })

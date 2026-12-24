@@ -889,17 +889,20 @@ export const layer = Layer.effect(
       background?: Background,
     ) => {
       let usage: SessionUsage.Recorded | undefined
-      return stream(context, request, observed.options(options), background, (recorded) => {
+      const rawUsage: (Usage | undefined)[] = []
+      return stream(context, request, observed.options(options), background, (recorded, raw) => {
+        rawUsage.push(raw)
         usage = usage ? SessionUsage.add(usage, recorded) : recorded
       }).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
+            const tokens = observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
               failure: Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined,
               outputStarted: textOf(exit).length > 0,
               tokens: usage?.tokens,
+              usage: rawUsage,
             })
-            ModelRoute.recordRequest(context.model.ref, usage?.tokens)
+            ModelRoute.recordUsage(context.model.ref, tokens)
           }),
         ),
       )
@@ -917,6 +920,7 @@ export const layer = Layer.effect(
           credentialID: context.model.servingCredentialID ?? context.model.routing?.credentialID,
           sessionID: context.session.id,
           assistantMessageID: `compaction-${label}`,
+          costs: context.model.cost,
           startedAt: Date.now(),
         },
         (snapshot: RateLimitSnapshot) =>
@@ -928,7 +932,7 @@ export const layer = Layer.effect(
       request: LLMRequest,
       options: StreamOptions,
       background?: Background,
-      onUsage?: (usage: SessionUsage.Recorded) => void,
+      onUsage?: (usage: SessionUsage.Recorded, raw: Usage | undefined) => void,
     ) => {
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
@@ -945,7 +949,7 @@ export const layer = Layer.effect(
 
             if (event.type !== "finish") return Effect.succeed(streamed)
             const recorded = SessionUsage.record(event.usage, context.model.cost)
-            onUsage?.(recorded)
+            onUsage?.(recorded, event.usage)
             return spend(sessionID, recorded, background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {

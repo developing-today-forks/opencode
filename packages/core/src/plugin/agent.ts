@@ -84,6 +84,7 @@ export function initialize(editor: Agent.Editor) {
       { action: "shell", resource: "*", effect: "allow" },
       { action: "grep", resource: "*", effect: "allow" },
       { action: "glob", resource: "*", effect: "allow" },
+      { action: "repo_search", resource: "*", effect: "allow" },
       { action: "webfetch", resource: "*", effect: "allow" },
       { action: "websearch", resource: "*", effect: "allow" },
       { action: "read", resource: "*", effect: "allow" },

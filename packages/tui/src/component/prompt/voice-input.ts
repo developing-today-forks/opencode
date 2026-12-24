@@ -138,6 +138,34 @@ export async function loadVoiceFile(
   return { bytes }
 }
 
+/** The stopped-recording path (§6.1): stat the recorder's WAV and run
+ * the §5.2 cap check against its on-disk size BEFORE reading it, so an
+ * oversized recording (a full-length arecord capture is ~101 MiB, over
+ * four times the 25 MiB cap) is rejected without ever being buffered in
+ * full. A file that is missing or still header-sized (≤44 bytes) is
+ * `pending`: the recorder finalizes the WAV on stop, so the caller
+ * polls this and only a settled in-cap file is ever read. */
+export async function readVoiceRecording(
+  registration: TranscriptionModelRegistration,
+  file: string,
+  io: {
+    stat: (path: string) => Promise<{ size: number }>
+    read: (path: string) => Promise<Uint8Array>
+  },
+): Promise<{ bytes: Uint8Array } | { problem: string } | { pending: true }> {
+  const info = await io.stat(file).catch(() => undefined)
+  if (!info || info.size <= 44) return { pending: true }
+  const problem = validateVoiceAudio(registration, {
+    name: "microphone recording (wav)",
+    mediaType: "audio/wav",
+    size: info.size,
+  })
+  if (problem) return { problem }
+  const bytes = await io.read(file).catch(() => undefined)
+  if (!bytes || bytes.length <= 44) return { pending: true }
+  return { bytes }
+}
+
 /** The §5.3 pre-submit surfacing: whether the audio leaves this machine
  * for the resolved registration, and whose retention policy then
  * applies. Shown in the review state before any submission happens. */

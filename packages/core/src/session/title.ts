@@ -1,10 +1,10 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart, type Usage } from "@opencode/ai/effect"
 import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
-import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
+import { Cause, Context, Data, DateTime, Effect, Exit, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -102,6 +102,7 @@ export const layer = Layer.effect(
       let failed = false
       let firstTextAt: number | undefined
       let usage: SessionUsage.Recorded | undefined
+      const rawUsage: (Usage | undefined)[] = []
       // Rough prompt size for the attempt record: a title request is small, and the provider's own
       // count replaces this when the response reports usage.
       const promptText = [input.agent.system ?? "", input.text].join("\n")
@@ -154,6 +155,7 @@ export const layer = Layer.effect(
           sessionID: input.session.id,
           startedAt,
           inputTokens: estimate,
+          costs: input.model.cost,
         },
         (snapshot) =>
           ModelRoute.observeRateLimit(input.model.ref, snapshot, Date.now(), input.model.routing?.credentialID),
@@ -171,6 +173,7 @@ export const layer = Layer.effect(
             chunks.push({ id: event.id, text: event.text })
           }
           if (event.type === "finish") {
+            rawUsage.push(event.usage)
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }
@@ -190,13 +193,18 @@ export const layer = Layer.effect(
             releaseProbeClaim(input.model)
           }).pipe(Effect.andThen(recordUsage), Effect.asVoid),
         ),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            const tokens = observed.done(interrupted ? "interrupted" : failed || Exit.isFailure(exit) ? "failure" : "success", {
+              failure: error ?? (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined),
+              outputStarted: chunks.length > 0,
+              tokens: usage?.tokens,
+              usage: rawUsage,
+            })
+            ModelRoute.recordUsage(input.model.ref, tokens)
+          }),
+        ),
       )
-      observed.done(interrupted ? "interrupted" : failed ? "failure" : "success", {
-        failure: error,
-        outputStarted: chunks.length > 0,
-        tokens: usage?.tokens,
-      })
-      ModelRoute.recordRequest(input.model.ref, usage?.tokens, estimate)
       yield* recordUsage
       // Settle this attempt's bench probe claim with the outcome the request actually
       // reported (#1478), mirroring the session runner (runner/step.ts): a success ends

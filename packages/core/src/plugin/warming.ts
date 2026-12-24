@@ -3,7 +3,8 @@ export * as WarmingPlugin from "./warming.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import type { Provider } from "@opencode/schema/provider"
-import type { Session } from "@opencode/schema/session"
+import { Session } from "@opencode/schema/session"
+import { Goal } from "@opencode/schema/goal"
 import { ConfigWarming } from "@opencode/schema/config/warming"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
@@ -37,10 +38,67 @@ const Decision = Data.taggedEnum<Decision>()
 const fallbackInterval = Duration.minutes(4)
 const fallbackTTL = Duration.minutes(5)
 
+const SessionMetadata = Schema.Struct({
+  cacheWarming: Schema.optionalKey(Schema.Struct({ enabled: Schema.Boolean, sessionID: Schema.String })),
+  openchamber: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.optionalKey(Schema.String),
+      work: Schema.optionalKey(Schema.Struct({ state: Schema.optionalKey(Schema.String) })),
+    }),
+  ),
+})
+const readSessionMetadata = Schema.decodeUnknownOption(SessionMetadata)
+
+/** A session opt-in permits resumable workers, but never overrides model/config
+ * policy or accepted Done/archive/delete stops. Ordinary primary turn success is not
+ * accepted session completion: OpenChamber records that as work.state=done. */
+export const sessionScope = (session: Session.Info, newRequest = false) => {
+  const metadata = Option.getOrElse(readSessionMetadata(session.metadata ?? {}), () => ({
+    cacheWarming: { enabled: false, sessionID: session.id },
+    openchamber: undefined,
+  }))
+  // Creation/fork copies metadata. Bind an override to the exact session so a
+  // parent's opt-in never silently enables warming in its one-off descendants.
+  const override = metadata.cacheWarming?.sessionID === session.id ? metadata.cacheWarming.enabled : undefined
+  const optedIn = override === true
+  const kind = metadata.openchamber?.kind
+  const oneShot =
+    session.parentID !== undefined ||
+    session.fork !== undefined ||
+    kind === "operator-child" ||
+    kind === "workflow-agent" ||
+    kind === "scheduled" ||
+    kind === "review" ||
+    kind === "btw"
+  const completed = metadata.openchamber?.work?.state === "done"
+  // outcome describes the LAST execution. A fresh request may reopen a primary
+  // after cancellation; its new loop waits for that request to finish and then
+  // rechecks current outcome before sending a ping.
+  const cancelled = !newRequest && session.outcome === "interrupted"
+  return {
+    optedIn,
+    allowed:
+      session.time.archived === undefined && !completed && (optedIn || (override !== false && !oneShot && !cancelled)),
+  }
+}
+
 export const Plugin = define({
   id: "opencode.warming",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Config.Service
+    const goals = ctx.rpc(Goal.Definition)
+    const goalAllows = Effect.fn("WarmingPlugin.goalAllows")(function* (sessionID: Session.ID) {
+      // Best-effort warming gets a 250ms lookup budget, never an unbounded RPC.
+      // This also bounds cancellation while a loop is checking native completion.
+      return yield* goals.get({ sessionID }).pipe(
+        Effect.timeoutOption("250 millis"),
+        Effect.map((result) => Option.isSome(result) && result.value?.status !== "complete"),
+        Effect.tapError((error) =>
+          Effect.logWarning("stopped warming: native Goal state could not be read", { sessionID, error }),
+        ),
+        Effect.orElseSucceed(() => false),
+      )
+    })
     // A model's or provider's `cache.warming` overrides the top-level `warming`.
     const decide = Effect.fn("WarmingPlugin.decide")(function* (event: SessionHooks["context"]) {
       // Warming must never fail the request it hooks, so an unreadable catalog falls back to the top-level setting.
@@ -101,6 +159,17 @@ export const Plugin = define({
         if (request) yield* Deferred.succeed(request, undefined)
       })
 
+    // Goal emits this typed RPC event after persisting every change. Completion
+    // interrupts the loop before a pending request can release an overdue ping,
+    // including for an explicitly opted-in session. Active/paused/clear do not rearm.
+    yield* goals.events.subscribe("changed").pipe(
+      Stream.runForEach((event) =>
+        event.data.goal?.status === "complete" ? stopWarming(Session.ID.make(event.data.sessionID)) : Effect.void,
+      ),
+      Effect.catch((error) => Effect.logWarning("native Goal warming subscription ended", { error })),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
     const warm = Effect.fnUntraced(function* (
       event: Pick<SessionHooks["context"], "sessionID" | "agent" | "model">,
@@ -132,13 +201,14 @@ export const Plugin = define({
           ),
           Effect.option,
         )
-        if (Option.isNone(current) || current.value.time.archived !== undefined) return
+        if (Option.isNone(current) || !sessionScope(current.value).allowed) return
         // Config may change while an idle loop sleeps, without another context
         // hook to stop it. Recheck before spending a request, including after a
         // running request ended. Explicit model/provider opt-ins still win.
         // A fresh lightweight context avoids retaining a whole transcript and
         // bypasses resolveModel's per-context snapshot cache for this recheck.
         if ((yield* decide({ ...event, system: [], messages: [], tools: {}, options: {} }))._tag !== "Warm") return
+        if (!(yield* goalAllows(sessionID))) return
         sent = yield* Clock.currentTimeMillis
         yield* Effect.logInfo("warming session", { sessionID })
         const result = yield* ctx.session
@@ -164,8 +234,7 @@ export const Plugin = define({
     const hook = (tracked: boolean) => (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
-        if (session.parentID) return
-        if (session.time.archived !== undefined) return yield* stopWarming(event.sessionID)
+        if (!sessionScope(session, tracked).allowed) return yield* stopWarming(event.sessionID)
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
         yield* Decision.$match(yield* decide(event), {
@@ -174,22 +243,30 @@ export const Plugin = define({
               // Our own ping runs these hooks too. Once generate exposes request metadata, tag it instead.
               if (text(event) === settings.prompt) return
               outlived.delete(event.sessionID)
-              if (!(yield* FiberMap.has(loops, event.sessionID)))
-                yield* Effect.logInfo("scheduled session warming", {
-                  sessionID: event.sessionID,
-                  interval: settings.interval,
-                })
-              // Replacing the loop restarts the interval and the window, and cancels a ping in flight.
+              const target = { sessionID: event.sessionID, agent: event.agent, model: event.model }
+              const alreadyWarming = yield* FiberMap.has(loops, target.sessionID)
+              const sent = yield* Clock.currentTimeMillis
+              // Track the eligibility read in the SAME scoped fiber as its timer.
+              // Completion can then cancel a pending stale read, and a real
+              // request never waits for this best-effort warming lookup.
               yield* FiberMap.run(
                 loops,
-                event.sessionID,
+                target.sessionID,
                 withoutParentSpan(
-                  warm(
-                    { sessionID: event.sessionID, agent: event.agent, model: event.model },
-                    settings,
-                    yield* Clock.currentTimeMillis,
+                  goalAllows(target.sessionID).pipe(
+                    Effect.flatMap((allowed) => {
+                      if (!allowed) return Effect.void
+                      const announce = alreadyWarming
+                        ? Effect.void
+                        : Effect.logInfo("scheduled session warming", {
+                            sessionID: target.sessionID,
+                            interval: settings.interval,
+                          })
+                      return announce.pipe(Effect.andThen(warm(target, settings, sent)))
+                    }),
                   ),
                 ),
+                { startImmediately: true },
               )
             }),
           Off: () => stop,
@@ -229,6 +306,7 @@ export const Plugin = define({
           "session.execution.interrupted",
           "session.deleted",
           "session.archived",
+          "session.metadata.updated",
         ],
       })
       .pipe(
@@ -237,6 +315,14 @@ export const Plugin = define({
             const sessionID = event.data.sessionID
             if (event.type === "session.deleted" || event.type === "session.archived")
               return yield* stopWarming(sessionID)
+            if (event.type === "session.metadata.updated" || event.type === "session.execution.interrupted") {
+              const session = yield* ctx.session.get({ sessionID }).pipe(Effect.option)
+              if (Option.isNone(session)) return yield* stopWarming(sessionID)
+              const scope = sessionScope(session.value)
+              if (!scope.allowed || (event.type === "session.execution.interrupted" && !scope.optedIn))
+                return yield* stopWarming(sessionID)
+              if (event.type === "session.metadata.updated") return
+            }
             const request = running.get(sessionID)
             running.delete(sessionID)
             if (request) yield* Deferred.succeed(request, undefined)

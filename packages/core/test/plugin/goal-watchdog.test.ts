@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { DateTime, Duration, Effect, Option, Queue, Schema, Stream } from "effect"
+import { DateTime, Duration, Effect, Exit, Option, Queue, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { Plugin } from "@opencode/plugin/effect"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
@@ -100,6 +100,7 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
       Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
     changed,
     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
+    storeRaw: (value: Schema.Json) => Effect.sync(() => void stored.set(`session:${sessionID}`, value)),
     command: (text: string) =>
       Effect.forEach(commands, (definition) =>
         definition.execute({ sessionID, prompt: { text }, delivery: "steer" }).pipe(Effect.orDie),
@@ -109,6 +110,28 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
     step: (stepSessionID: Session.ID) =>
       Queue.offer(events, step(stepSessionID)).pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.yieldNow)),
   }
+})
+
+describe("goal RPC storage validity", () => {
+  it.effect("distinguishes an unreadable completed Goal from an absent Goal", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      expect(yield* plugin.get()).toBeNull()
+      // Oracle: maxRounds is required by Goal.State. This is a stored completed
+      // Goal whose state cannot be read, not evidence that no Goal exists.
+      const malformed = {
+        id: "goal_bad",
+        objective: "already complete",
+        status: "complete",
+        rounds: 0,
+        boot: "fixture",
+        updatedAt: 0,
+      }
+      expect(Option.isNone(Schema.decodeUnknownOption(Goal.State)(malformed))).toBe(true)
+      yield* plugin.storeRaw(malformed)
+      expect(Exit.isFailure(yield* plugin.get().pipe(Effect.exit))).toBe(true)
+    }),
+  )
 })
 
 describe("goal plugin waiting", () => {

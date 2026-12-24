@@ -65,7 +65,9 @@ export class DecisionLeanConfig extends Schema.Class<DecisionLeanConfig>("Config
   step: DecisionLeanNumber.pipe(optional),
 }) {}
 
-export class DecisionFallbackPools extends Schema.Class<DecisionFallbackPools>("ConfigExperimental.DecisionFallbackPools")({
+export class DecisionFallbackPools extends Schema.Class<DecisionFallbackPools>(
+  "ConfigExperimental.DecisionFallbackPools",
+)({
   low: DecisionRoute.pipe(optional),
   medium: DecisionRoute.pipe(optional),
   high: DecisionRoute.pipe(optional),
@@ -89,9 +91,7 @@ export class Decision extends Schema.Class<Decision>("ConfigExperimental.Decisio
  * exactly as before. The policy is Location-scoped: the model-routes config
  * plugin stores the parsed values per Location and the demotion read resolves
  * the policy for the serving Location. */
-export class ModelRouteDemotion extends Schema.Class<ModelRouteDemotion>(
-  "ConfigExperimental.ModelRouteDemotion",
-)({
+export class ModelRouteDemotion extends Schema.Class<ModelRouteDemotion>("ConfigExperimental.ModelRouteDemotion")({
   threshold: PositiveInt.check(Schema.isLessThanOrEqualTo(50))
     .annotate({
       description:
@@ -126,7 +126,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   ...Record.map(ConfigFlag.registry, (description, key) =>
     Schema.Boolean.pipe(optional).annotate({
       description:
-        ConfigFlag.optInOnly.has(key) || ConfigFlag.localOnly.has(key)
+        ConfigFlag.optInOnly.has(key) || ConfigFlag.localOnly.has(key) || ConfigFlag.defaultOn.has(key)
           ? description
           : `${description} Defaults to on in local and dev builds and off in releases.`,
     }),

@@ -4,6 +4,7 @@ import net from "node:net"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 
 const ProtocolVersion = 9
 const MaxFrameBytes = 8 * 1024 * 1024
@@ -274,10 +275,14 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     const child = yield* Effect.tryPromise({
       try: () =>
         new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
+          // Strip live DB/data/config/state env vars and close non-stdio FDs before spawning
+          // opencode-pty: its portable-pty create_pty path inherits the daemon's environment.
+          ProtectedPaths.markNonStdioCloexec()
           const child = spawn(executable, ["daemon", "--runtime-dir", root, "--name", id], {
             detached: true,
             windowsHide: true,
             stdio: "ignore",
+            env: ProtectedPaths.stripChildEnv(process.env),
           })
           child.once("spawn", () => {
             child.unref()
@@ -378,13 +383,22 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     withRegistration(shouldStart, (current) => oneShot(current, value))
 
   const request = Effect.fnUntraced(function* (value: object, shouldStart = false) {
-    return yield* attempt(value, shouldStart).pipe(
+    // `create_pipe` carries a stable request id chosen before the first attempt (#3169).
+    // When the one-shot deadline expires the daemon may still complete the spawn, so a
+    // retry must re-present the same id: the daemon dedupes on it and returns the
+    // original process instead of starting the command a second time.
+    const isCreatePipe =
+      "op" in value && (value as { op?: unknown }).op === "create_pipe" && !("request_id" in value)
+    const enriched = isCreatePipe ? { ...value, request_id: crypto.randomUUID() } : value
+    return yield* attempt(enriched, shouldStart).pipe(
       Effect.catch((error) => {
-        if (error.kind === "registration") return attempt(value, shouldStart)
+        if (isCreatePipe && error.message.includes("request timed out"))
+          return attempt(enriched, shouldStart)
+        if (error.kind === "registration") return attempt(enriched, shouldStart)
         if (error.kind !== "connect") return Effect.fail(error)
         registration = undefined
         if (!shouldStart) return Effect.fail(error)
-        return attempt(value, true)
+        return attempt(enriched, true)
       }),
     )
   })
@@ -449,9 +463,18 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   const subscribe = Effect.fn("PersistentPty.daemon.subscribe")(function* (terminalID: number, input: SubscribeInput) {
     const attempt = withRegistration(false, (current) =>
       Effect.tryPromise({
-        try: () => subscribePromise(current, terminalID, input),
+        try: (signal) => subscribePromise(current, terminalID, input, signal),
         catch: (cause) => (cause instanceof DaemonError ? cause : failure("connect", cause)),
-      }),
+      }).pipe(
+        // Only the handshake is bounded: the deadline covers the connect and the first `attached`
+        // frame, and interrupting it (or the caller) destroys the handshake socket through the
+        // tryPromise signal. A successful attachment keeps its socket for the long-lived stream.
+        Effect.timeoutOrElse({
+          duration: Duration.seconds(15),
+          orElse: () =>
+            Effect.fail(new DaemonError({ kind: "response", message: "opencode-pty subscribe request timed out" })),
+        }),
+      ),
     )
     return yield* attempt.pipe(Effect.catch((error) => (error.kind === "registration" ? attempt : Effect.fail(error))))
   })
@@ -591,9 +614,15 @@ async function subscribePromise(
   registration: Registration,
   id: number,
   input: SubscribeInput,
+  signal: AbortSignal,
 ): Promise<DaemonAttachment> {
   const socket = net.createConnection(registration.socket)
   const frames = decoder(socket)
+  // Interrupting the handshake destroys its socket; the listener is removed once the initial
+  // `attached` frame arrives, so the long-lived event stream is not tied to the caller's signal.
+  const abort = () => socket.destroy()
+  signal.addEventListener("abort", abort, { once: true })
+  if (signal.aborted) socket.destroy()
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", resolve)
@@ -617,6 +646,7 @@ async function subscribePromise(
     const response = decodeResponse(initial.value)
     if (response.type === "error") throw responseError(response.message)
     if (response.type !== "attached") throw new Error(`unexpected opencode-pty response: ${response.type}`)
+    signal.removeEventListener("abort", abort)
     let detached = false
     const pump = async () => {
       try {
@@ -696,6 +726,7 @@ async function subscribePromise(
       },
     }
   } catch (error) {
+    signal.removeEventListener("abort", abort)
     socket.destroy()
     throw error
   }

@@ -1,11 +1,13 @@
 export * as VideoGenerateTool from "./video-generate.js"
 
 import path from "path"
+import { isDeepStrictEqual } from "node:util"
 import { Media, ToolFailure, VideoAspectRatio } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import type { VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
+import { ProtectedPaths } from "@opencode/util/protected-paths"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
@@ -156,6 +158,22 @@ export const track = Effect.fnUntraced(function* (input: {
               return actual.absolute
             })
           : file
+        if (auth === undefined || auth.base.environment.id === Environment.localID) {
+          yield* Effect.try({
+            try: () =>
+              ProtectedPaths.assertWritable(
+                saved,
+                ProtectedPaths.buildPolicy({
+                  home: Global.Path.home,
+                  data: Global.Path.data,
+                  state: Global.Path.state,
+                  config: Global.Path.config,
+                  cache: Global.Path.cache,
+                }),
+              ),
+            catch: (error) => new Error(error instanceof Error ? error.message : String(error)),
+          })
+        }
         const content = yield* input.blobs.content(blob.id)
         yield* input.files.write(saved, new Uint8Array())
         yield* content.pipe(Stream.runForEach((chunk) => input.files.append(saved, chunk)))
@@ -317,8 +335,22 @@ export const Plugin = {
       )
 
     // On by default, like image generation: `experimental.video_generate: false` is honored, but permissions are the
-    // supported way to turn it off. Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), ["experimental"])
+    // supported way to turn it off. Internal plugins are not re-run on config changes, so reload the tool transform
+    // instead — but only when this plugin's own experimental value actually changes. The Tool layer already reloads
+    // once per flag change, so an unrelated experimental edit (a flag flip, another plugin's key) must not rebuild
+    // the catalog again through this observer (#3221).
+    let observed = videoGenerate(yield* config.entries())
+    const loaded = yield* ConfigEntryObserver.observe(
+      config,
+      ctx.event,
+      Effect.suspend(() => {
+        const next = videoGenerate(loaded.entries)
+        if (isDeepStrictEqual(observed, next)) return Effect.void
+        observed = next
+        return ctx.tool.reload()
+      }),
+      ["experimental"],
+    )
 
     // Registered only while a video model is available, re-evaluated whenever the catalog changes.
     const wanted = models.available(["video"]).pipe(Effect.map((available) => available.length > 0))

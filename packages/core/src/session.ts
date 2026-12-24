@@ -358,7 +358,9 @@ const layer = Layer.effect(
       model?: Model.Ref
       override?: SessionSchema.AgentOverride
     }) =>
-      GovernanceConfig.load(locations, input.location).pipe(
+      // Creation and fork judge the location the new session will run in, so
+      // its config is loaded even when nothing has initialized it yet.
+      GovernanceConfig.load(locations, input.location, { initialize: true }).pipe(
         Effect.flatMap(({ entries, catalog }) =>
           ModelGovernance.assertAllowed(
             { get: (sessionID) => result.get(sessionID) },
@@ -507,7 +509,7 @@ const layer = Layer.effect(
           // switchAgent stays consistent the same way: its check receives
           // the child's now-stored model explicitly.
           if (storedModel === undefined) {
-            const { entries } = yield* GovernanceConfig.load(locations, location)
+            const { entries } = yield* GovernanceConfig.load(locations, location, { initialize: true })
             storedModel = ModelGovernance.checkedModel(entries, {
               parent,
               agent: input.agent,

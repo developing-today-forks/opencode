@@ -185,6 +185,16 @@ const layer = Layer.effect(
                     yield* git.sync
                       .fetchBranch(existing, { branch: input.branch })
                       .pipe(Effect.mapError((error) => new FetchFailedError({ repository, message: error.message })))
+                  } else {
+                    // Branchless references track the remote default branch
+                    // (#3105): re-resolve the remote HEAD — the cached
+                    // symbolic ref and the clone's narrow fetch refspec both
+                    // still point at the initial default. This also fetches
+                    // the current default branch, so the checkout below can
+                    // move to it.
+                    yield* git.sync
+                      .refreshRemoteHead(existing)
+                      .pipe(Effect.mapError((error) => new FetchFailedError({ repository, message: error.message })))
                   }
 
                   // Checking out the tracked ref before resetting keeps the

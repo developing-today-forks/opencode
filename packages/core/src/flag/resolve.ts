@@ -18,14 +18,17 @@ export const Overrides = Context.Reference<string | undefined>("@opencode/Flag/O
   defaultValue: () => process.env.OPENCODE_FLAGS,
 })
 
-// Any other channel, such as a release or a branch preview build, keeps flags off so none turns on by accident.
+// Other channels keep ordinary experiments off; only the explicitly approved per-key defaultOn set is exempt.
 const onByDefault = (channel: string) => channel === "local" || channel === "dev"
 
 /**
  * Resolves every flag: `OPENCODE_FLAGS` (`key` or `-key`, then `all`), then `experimental.<key>` from the highest-priority
- * document that sets `experimental` (the same document every other `experimental` setting reads), then `all_flags: true`
+ * document that sets `experimental` (as before), then `all_flags: true`
  * from the highest-priority document that sets `all_flags`, so a global switch survives a project's own `experimental`
- * block, then on for local and dev builds. `all_flags: false` falls through rather than turning flags off.
+ * block, then on for local/dev builds or the explicit defaultOn set. `all_flags: false` falls through rather than
+ * turning flags off.
+ * Default-on flags instead inherit the highest-priority explicit per-key setting, so an unrelated project block
+ * cannot silently undo a global opt-out of persistent indexing. Explicit project keys and environment overrides win.
  * Opt-in-only flags skip both wildcards and default to off on every channel. Local-only flags are off outside local and
  * dev builds, whatever the environment or config say.
  * A remote kill switch belongs above `OPENCODE_FLAGS` here.
@@ -54,13 +57,18 @@ export function resolve(input: {
     if (ConfigFlag.localOnly.has(key) && !onByDefault(input.channel)) return { enabled: false, source: "default" }
     const optInOnly = ConfigFlag.optInOnly.has(key)
     const override = env.get(key) ?? (all && !optInOnly ? true : undefined)
-    const configured = experimental?.[key] ?? (allFlags && !optInOnly ? true : undefined)
+    const explicit = ConfigFlag.defaultOn.has(key)
+      ? input.entries.findLast(
+          (entry): entry is Document => entry.type === "document" && entry.info.experimental?.[key] !== undefined,
+        )?.info.experimental?.[key]
+      : experimental?.[key]
+    const configured = explicit ?? (allFlags && !optInOnly ? true : undefined)
     const [enabled, source]: [boolean, State["source"]] =
       override !== undefined
         ? [override, "env"]
         : configured !== undefined
           ? [configured, "config"]
-          : [!optInOnly && onByDefault(input.channel), "default"]
+          : [!optInOnly && (onByDefault(input.channel) || ConfigFlag.defaultOn.has(key)), "default"]
     return { enabled, source }
   })
 }

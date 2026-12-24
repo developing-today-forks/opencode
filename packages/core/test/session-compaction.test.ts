@@ -1,4 +1,5 @@
 import { TestAI } from "@opencode/ai/testing"
+import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { expect, test } from "bun:test"
 import {
   AIError,
@@ -709,6 +710,13 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
       }),
     ]
 
+    const attempts: ModelRouteLog.Attempt[] = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() => ModelRouteLog.setSink(event => {
+        if (event.kind === "attempt") attempts.push(event.row)
+      })),
+      () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
+    )
     const delta = yield* bus
       .subscribe(SessionEvent.Compaction.Delta)
       .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped)
@@ -740,6 +748,9 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     expect(requests[0]?.messages).toHaveLength(hooked + 1)
     expect(JSON.stringify(requests[0]?.messages.at(-1))).toContain("Summarize only what")
     expect(JSON.stringify(requests[0]?.messages)).not.toContain("display-only-output")
+    // Oracle: independent USD/M golden for this fixture also reaches the auxiliary attempt.
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]?.cost_usd).toBeCloseTo(0.0000233, 10)
     // The compaction message carries its own request usage so clients can show what compacting cost.
     expect(yield* store.context(sessionID)).toMatchObject([
       {

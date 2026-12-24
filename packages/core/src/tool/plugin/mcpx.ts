@@ -7,6 +7,8 @@ import { execFile, spawn } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { Global } from "@opencode/util/global"
+import { ChildSandbox } from "../../child-sandbox.js"
 
 import { McpxSubagent } from "./mcpx-subagent.js"
 export * as McpxSubagent from "./mcpx-subagent.js"
@@ -112,13 +114,23 @@ export const parseMcpxDaemonAutostart = (output: string): boolean | undefined =>
  * is a parameter (default 5s) so tests can exercise the timeout branch
  * without waiting it out (#178).
  */
-export const mcpxDaemonAutostart = async (timeoutMs = 5000): Promise<boolean> => {
+const wrapMcpxCommand = (
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  wrapper?: ChildSandbox.WrapFn,
+) => {
+  const wrap = ChildSandbox.wrap(mcpxBinary(), args, Global.Path, env)
+  return Effect.runSync(wrapper ? wrap.pipe(Effect.provideService(ChildSandbox.Wrapper, wrapper)) : wrap)
+}
+
+export const mcpxDaemonAutostart = async (timeoutMs = 5000, wrapper?: ChildSandbox.WrapFn): Promise<boolean> => {
   try {
+    const wrapped = wrapMcpxCommand(["settings", "get", "daemon.autostart"], process.env, wrapper)
     const output = await new Promise<string>((resolve, reject) => {
       execFile(
-        mcpxBinary(),
-        ["settings", "get", "daemon.autostart"],
-        { timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+        wrapped.command,
+        wrapped.args,
+        { timeout: timeoutMs, maxBuffer: 1024 * 1024, env: ChildSandbox.stripEnv(process.env) },
         (err, stdout, stderr) => {
           if (err) reject(err)
           else resolve(stdout || stderr)
@@ -192,12 +204,18 @@ const mcpxDurationNs = (value: string): bigint | undefined => {
   return total > limit ? undefined : total
 }
 
-export const runCli = (args: string[], env?: Record<string, string | undefined>): Promise<string> =>
+export const runCli = (
+  args: string[],
+  env?: Record<string, string | undefined>,
+  wrapper?: ChildSandbox.WrapFn,
+): Promise<string> =>
   new Promise((resolve, reject) => {
+    const rawEnv = env ? { ...process.env, ...env } : process.env
+    const wrapped = wrapMcpxCommand(args, rawEnv, wrapper)
     execFile(
-      mcpxBinary(),
-      args,
-      { maxBuffer: 16 * 1024 * 1024, env: env ? { ...process.env, ...env } : process.env },
+      wrapped.command,
+      wrapped.args,
+      { maxBuffer: 16 * 1024 * 1024, env: ChildSandbox.stripEnv(rawEnv) },
       (err, stdout, stderr) => {
         if (err) {
           reject(new Error(stderr || stdout || err.message))
@@ -209,9 +227,12 @@ export const runCli = (args: string[], env?: Record<string, string | undefined>)
   })
 
 const cliOutput = (args: string[], env?: Record<string, string | undefined>) =>
-  Effect.tryPromise({
-    try: () => runCli(args, env),
-    catch: (error: any) => new ToolFailure({ message: error.message, error }),
+  Effect.gen(function* () {
+    const wrapper = yield* ChildSandbox.Wrapper
+    return yield* Effect.tryPromise({
+      try: () => runCli(args, env, wrapper),
+      catch: (error: any) => new ToolFailure({ message: error.message, error }),
+    })
   })
 
 /**
@@ -333,7 +354,7 @@ export const resetDaemonEnsured = (): void => {
  *   OpenCode shutting down or reloading will not terminate the mcpx daemon.
  * - If daemon is already running, check if reload is needed or notify it.
  */
-export const ensureDaemon = async (): Promise<void> => {
+export const ensureDaemon = async (wrapper?: ChildSandbox.WrapFn): Promise<void> => {
   if (daemonEnsured) return
   try {
     const health = await callDaemon("/v1/health", "GET", undefined, undefined, daemonHealthTimeoutMs)
@@ -359,7 +380,7 @@ export const ensureDaemon = async (): Promise<void> => {
   // supervisor owns the daemon): spawning here would race the supervised
   // daemon for its socket (#134). Tools degrade as above; the supervised
   // daemon answers health once it is up.
-  if (!(await mcpxDaemonAutostart())) {
+  if (!(await mcpxDaemonAutostart(undefined, wrapper))) {
     daemonEnsured = true
     return
   }
@@ -368,10 +389,12 @@ export const ensureDaemon = async (): Promise<void> => {
   // and an owner tag (`MCPX_OWNER=opencode:<pid>`) so `script/mcpx-cleanup.ts`
   // can find daemons opencode started (#14).
   try {
-    const child = spawn(mcpxBinary(), daemonSpawnArgs(), {
+    const childEnv = { ...process.env, MCPX_OWNER: `opencode:${process.pid}` }
+    const wrapped = wrapMcpxCommand(daemonSpawnArgs(), childEnv, wrapper)
+    const child = spawn(wrapped.command, wrapped.args, {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, MCPX_OWNER: `opencode:${process.pid}` },
+      env: ChildSandbox.stripEnv(childEnv),
     })
     // A missing binary (ENOENT) is reported as an async 'error' event, not a thrown exception.
     // Without a listener it crashes OpenCode for everyone who has not installed mcpx.
@@ -421,6 +444,7 @@ export const callDaemonWithRecovery = async (
   body?: any,
   headers?: Record<string, string>,
   timeoutMs = daemonRequestTimeoutMs,
+  wrapper?: ChildSandbox.WrapFn,
 ): Promise<any> => {
   try {
     return await callDaemon(path, method, body, headers, timeoutMs)
@@ -430,7 +454,7 @@ export const callDaemonWithRecovery = async (
     if (now - lastDaemonRecoveryAt < daemonRecoveryMinIntervalMs) throw error
     lastDaemonRecoveryAt = now
     daemonEnsured = false
-    await ensureDaemon()
+    await ensureDaemon(wrapper)
     return callDaemon(path, method, body, headers, timeoutMs)
   }
 }
@@ -482,8 +506,17 @@ export const RetractInput = Schema.Struct({
 export const Plugin = {
   id: "opencode.tools.mcpx",
   effect: Effect.fn("McpxTool.Plugin")(function* (ctx: Context) {
+    const sandboxWrapper = yield* ChildSandbox.Wrapper
+    const callDaemonRecovered = (
+      path: string,
+      method = "GET",
+      body?: any,
+      headers?: Record<string, string>,
+      timeoutMs = daemonRequestTimeoutMs,
+    ) => callDaemonWithRecovery(path, method, body, headers, timeoutMs, sandboxWrapper)
+
     // Opportunistically ensure daemon is standing detached in background
-    yield* Effect.promise(() => ensureDaemon())
+    yield* Effect.promise(() => ensureDaemon(sandboxWrapper))
 
     // Wire subagent session leasing hooks
     yield* McpxSubagent.Plugin.effect(ctx)
@@ -580,7 +613,7 @@ export const Plugin = {
             }
             // Auto-project tools used in script with a 3-turn TTL for subsequent review
             const projected = yield* Effect.tryPromise(() =>
-              autoProjectFromScript({ source: input.source, callDaemon: callDaemonWithRecovery, defaultTtl: 3 }),
+              autoProjectFromScript({ source: input.source, callDaemon: callDaemonRecovered, defaultTtl: 3 }),
             ).pipe(Effect.orElseSucceed(() => [] as string[]))
             if (projected.length > 0) yield* ctx.tool.reload()
             return { output: { output } }
@@ -696,7 +729,7 @@ export const Plugin = {
                 namespaces: input.namespaces,
                 tools: input.tools,
                 ttl: input.ttl,
-                callDaemon: callDaemonWithRecovery,
+                callDaemon: callDaemonRecovered,
               }),
             ).pipe(Effect.mapError((err: any) => new ToolFailure({ message: err?.message || String(err), error: err })))
             if (result.added.length > 0) yield* ctx.tool.reload()

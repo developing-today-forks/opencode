@@ -1029,6 +1029,10 @@ export const layer = Layer.effect(
       allowQuotaDeadLastResort = true,
     ): Effect.Effect<Resolved | undefined, Error> =>
       Effect.gen(function* () {
+        // A pick owns its claim until makeResolved hands it to the caller. A deadline or
+        // cancellation can interrupt any of the lookups between selection and that handoff.
+        let releasePendingProbe: (() => void) | undefined
+        yield* Effect.addFinalizer(() => Effect.sync(() => releasePendingProbe?.()))
         const now = Date.now()
         // The effort a target would serve this request at (cascadeServedVariant,
         // shared with the within-call tried key). Bench reads are addressed at
@@ -1564,15 +1568,19 @@ export const layer = Layer.effect(
             targetClaimed || credentialClaimed
               ? { claimedAt: now, token: probeToken, ...(probeCredential ? { credentialID: probeCredential } : {}) }
               : undefined
+          releasePendingProbe = probeClaim
+            ? () => {
+                ModelRoute.releaseBenchProbe(target, undefined, probeClaim.claimedAt, probeClaim.token)
+                if (probeClaim.credentialID)
+                  ModelRoute.releaseBenchProbe(target, probeClaim.credentialID, probeClaim.claimedAt, probeClaim.token)
+              }
+            : undefined
           const source = yield* models.get(target.providerID, target.id)
           if (!source?.enabled) {
             // This pick spent a probe claim but will never be attempted: hand it back
             // (#1486, review follow-up) instead of stranding it until the bench expires.
-            if (probeClaim) {
-              ModelRoute.releaseBenchProbe(target, undefined, probeClaim.claimedAt, probeClaim.token)
-              if (probeClaim.credentialID)
-                ModelRoute.releaseBenchProbe(target, probeClaim.credentialID, probeClaim.claimedAt, probeClaim.token)
-            }
+            releasePendingProbe?.()
+            releasePendingProbe = undefined
             continue
           }
           // The pick was judged on its effective credential (#1806): when that is a
@@ -1640,6 +1648,7 @@ export const layer = Layer.effect(
               probeClaim,
               servedVariant,
             )
+            releasePendingProbe = undefined
             lastError = resolved.failure
             // A request never went out, but the reason a configured target could not be used is
             // worth its own record: this is where a broken target shows up as resolution failures.
@@ -1769,7 +1778,7 @@ export const layer = Layer.effect(
                     cascade,
                   )
               : undefined
-          return makeResolved(
+          const result = makeResolved(
             current,
             index,
             origin,
@@ -1778,10 +1787,12 @@ export const layer = Layer.effect(
             probeClaim,
             lastResortRecheckAt,
           )
+          releasePendingProbe = undefined
+          return result
         }
         if (lastError) return yield* Effect.fail(lastError)
         return undefined
-      })
+      }).pipe(Effect.scoped)
 
     // Re-enter through the nearest route that nests an exhausted route (#1014, PR2).
     // A parent nests the exhausted route when one of its expanded groups carries the
