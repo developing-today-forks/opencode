@@ -78,7 +78,7 @@ const PromptBody = Schema.Struct({
   delivery: Delivery,
   resume: Schema.optional(Schema.Boolean),
 })
-const CommandBody = Schema.Struct({ name: Schema.String, text: Schema.String, files: Files, delivery: Delivery })
+const CommandBody = Schema.Struct({ id: Schema.optional(Schema.String), name: Schema.String, text: Schema.String, files: Files, delivery: Delivery })
 const CompactBody = Schema.Struct({ id: Schema.String })
 const SyntheticBody = Schema.Struct({
   text: Schema.String,
@@ -867,7 +867,11 @@ function startServer(options: WireOptions, changed: () => void) {
       "/api/session/:sessionID/command": {
         POST: body(CommandBody, (req, input) => {
           fake.submissions.push({ kind: "command", sessionID: req.params.sessionID, ...input })
-          return noContent()
+          return enqueued(req.params.sessionID, input.id ?? "msg_command", "command", {
+            command: input.name,
+            text: input.text,
+            files: input.files,
+          })
         }),
       },
       "/api/session/:sessionID/compact": {

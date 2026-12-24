@@ -71,6 +71,7 @@ const ptyPluginSupervisor = makeLocationNode({
 })
 
 const nodes = LayerNode.group([
+  PersistentPty.node,
   Database.node,
   Bus.node,
   Job.node,
