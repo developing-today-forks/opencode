@@ -16,7 +16,7 @@ import { Provider } from "@opencode/core/provider"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
-import { Clock, Duration, Effect } from "effect"
+import { Clock, Duration, Effect, Fiber, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "./lib/effect"
 
@@ -63,6 +63,49 @@ const decisions = (cause: AIError, count: number, limits?: SessionRunnerRetry.Li
   })
 
 describe("SessionRunnerRetry.policy", () => {
+  // Oracle: all preparation consumes the same deadline as the first routed request.
+  it.effect("counts preparation time from routed step start", () =>
+    Effect.gen(function* () {
+      const budget = SessionRunnerRetry.routeBudget()
+      yield* budget.start
+      yield* TestClock.adjust(Duration.minutes(15))
+      let admitted = false
+      const result = yield* Effect.result(
+        budget.within(Effect.sync(() => {
+          admitted = true
+        })),
+      )
+      expect(admitted).toBe(false)
+      expect(Result.isFailure(result) && result.failure).toMatchObject({
+        error: { type: "retry-budget-exhausted" },
+      })
+    }),
+  )
+
+  // Oracle: prepared request admission happens only after its asynchronous preparation settles.
+  // The same step budget wraps preparation, so exceeding it must fail before the request is admitted.
+  it.effect("does not admit the first request when routed preparation exhausts the step budget", () =>
+    Effect.gen(function* () {
+      const budget = SessionRunnerRetry.routeBudget()
+      yield* budget.start
+      let admitted = false
+      const fiber = yield* Effect.result(
+        budget.within(
+          Effect.sleep(Duration.minutes(16)).pipe(
+            Effect.tap(() => Effect.sync(() => (admitted = true))),
+          ),
+        ),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust(Duration.minutes(15))
+      const prepared = yield* Fiber.join(fiber)
+
+      expect(admitted).toBe(false)
+      expect(Result.isFailure(prepared) && prepared.failure).toMatchObject({
+        error: { type: "retry-budget-exhausted" },
+      })
+    }),
+  )
+
   it.effect("stops retrying transport timeouts after three attempts", () =>
     Effect.gen(function* () {
       expect(yield* decisions(timeout, 4)).toEqual([true, true, true, false])

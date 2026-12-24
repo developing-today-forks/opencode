@@ -316,7 +316,10 @@ const layer = Layer.effect(
       let continuationIndex = continuation?.index ?? 0
       // A routed step keeps one budget even when it reloads the route or starts a new assistant
       // message after partial output. Bare models retain their separate offline retry policy.
-      let routeBudget: SessionRunnerRetry.RouteBudget | undefined
+      let routeBudget: SessionRunnerRetry.RouteBudget | undefined = first.model.routing
+        ? SessionRunnerRetry.routeBudget()
+        : undefined
+      if (routeBudget) yield* routeBudget.start
       let retryAssistant: SessionMessage.ID | undefined
       const withinBudget = <A, E, R>(effect: Effect.Effect<A, E, R>, model?: SessionRunnerModel.Resolved) =>
         routeBudget?.within(effect).pipe(
@@ -509,7 +512,10 @@ const layer = Layer.effect(
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
-        if (loaded.model.routing) routeBudget ??= SessionRunnerRetry.routeBudget()
+        if (loaded.model.routing && !routeBudget) {
+          routeBudget = SessionRunnerRetry.routeBudget()
+          yield* routeBudget.start
+        }
         const outcome = yield* Effect.scoped(
           steps.attempt({
             routeBudget,

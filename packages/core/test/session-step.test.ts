@@ -65,6 +65,93 @@ const it = testEffect(
   ),
 )
 
+it.effect("does not bypass an exhausted route budget after membership gate failure", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: sessionID,
+        project_id: Project.ID.global,
+        slug: "route-budget-gate",
+        directory: "/project",
+        version: "test",
+      })
+      .run()
+
+    const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
+    const primary = SessionRunnerModel.resolved(
+      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      {
+        capabilities,
+        cost: [],
+        limit: { context: 100_000, output: 1_000 },
+      },
+    )
+    const model = {
+      ...SessionRunnerModel.resolved(primary.model, {
+        capabilities,
+        cost: [],
+        limit: { context: 100_000, output: 1_000 },
+        routing: {
+          routeID: Model.ID.make("budget-gate"),
+          target: primary.ref,
+          attempts: 1,
+          policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
+          fallback: () => Effect.die("budget exhaustion must not resolve a fallback"),
+        },
+      }),
+      membership: { providerID: "openai" },
+    }
+    const budgetError = { type: "retry-budget-exhausted", message: "route budget exhausted" } as const
+    const routeBudget: SessionRunnerRetry.RouteBudget = {
+      start: Effect.void,
+      exhausted: () => Effect.succeed(budgetError),
+      within: () => Effect.fail(new StepFailedError({ error: budgetError })),
+      stream: (source) => source,
+    }
+
+    const result = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        routeBudget,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Check the service" }),
+          options: {},
+          executeTool: () => Effect.die("not used"),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+
+    expect(Exit.isFailure(result)).toBe(true)
+    expect(yield* llm.requests()).toHaveLength(0)
+  }),
+)
+
 for (const fixture of [
   { finish: "stop", toolChoice: undefined, reportedCost: undefined },
   { finish: "content-filter", toolChoice: undefined, reportedCost: undefined },
