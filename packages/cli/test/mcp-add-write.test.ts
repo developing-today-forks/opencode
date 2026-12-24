@@ -83,7 +83,28 @@ describe("mcp add config write", () => {
     const configObject = parse(await fs.readFile(config, "utf8")) as {
       mcp: { servers: Record<string, unknown> }
     }
-    expect(Object.keys(configObject.mcp.servers)).toHaveLength(1)
+    // Temp-file safety only: every write publishes a well-formed file and no temp is left behind.
+    // Which servers survive is the serialization test below.
+    expect(Object.keys(configObject.mcp.servers).length).toBeGreaterThanOrEqual(1)
+    expect(await fs.readdir(directory)).toEqual(["opencode.json"])
+  })
+
+  test("concurrent adds of distinct servers all survive", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-mcp-add-"))
+    const config = path.join(directory, "opencode.json")
+
+    await Promise.all([
+      write(writeMcpConfig(config, "one", remote)),
+      write(writeMcpConfig(config, "two", remote)),
+      write(writeMcpConfig(config, "three", remote)),
+    ])
+
+    const configObject = parse(await fs.readFile(config, "utf8")) as {
+      mcp: { servers: Record<string, unknown> }
+    }
+    expect(Object.keys(configObject.mcp.servers).toSorted()).toEqual(["one", "three", "two"])
+    for (const name of ["one", "two", "three"]) expect(configObject.mcp.servers[name]).toEqual(remote)
+    // The lock file is released, not left beside the config.
     expect(await fs.readdir(directory)).toEqual(["opencode.json"])
   })
 
