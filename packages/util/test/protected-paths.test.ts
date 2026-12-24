@@ -70,4 +70,26 @@ describe("protected-path probe errors fail closed (#3259)", () => {
       ProtectedPaths.ProtectedPathError,
     )
   })
+  test("buildPolicy fails closed when a config directory parent is inaccessible (#3301)", () => {
+    if (process.platform === "win32") return
+    const root = mkdtempSync(path.join(os.tmpdir(), "protected-paths-"))
+    const sealed = path.join(root, "sealed")
+    mkdirSync(path.join(sealed, "opencode"), { recursive: true })
+    chmodSync(sealed, 0o000)
+    try {
+      let blocked = false
+      try {
+        lstatSync(path.join(sealed, "opencode"))
+      } catch {
+        blocked = true
+      }
+      if (blocked) {
+        expect(() =>
+          ProtectedPaths.buildPolicy({ env: { XDG_CONFIG_HOME: sealed }, home: root }),
+        ).toThrow(ProtectedPaths.ProtectedPathError)
+      }
+    } finally {
+      chmodSync(sealed, 0o755)
+    }
+  })
 })

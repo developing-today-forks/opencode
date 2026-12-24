@@ -3,7 +3,6 @@ export * as ProtectedPaths from "./protected-paths.js"
 import {
   accessSync,
   constants,
-  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -362,7 +361,10 @@ function collectAncestors(target: string, stopRoots: ReadonlySet<string>): strin
 
 function directSymlinkTargets(directory: string): string[] {
   const targets: string[] = []
-  if (!existsSync(directory)) return targets
+  // No existsSync gate (#3301): it also returns false when a parent is
+  // inaccessible, which would report "no symlink targets" for a directory
+  // that was never inspected. readdirSync below distinguishes the cases —
+  // ENOENT/ENOTDIR (genuinely missing) returns [], anything else throws.
   // An unreadable directory fails closed (#3259): a config symlink inside
   // it would otherwise contribute no denied target at all. An entry that
   // vanishes mid-scan (ENOENT) is the only benign skip.
