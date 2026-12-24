@@ -5,9 +5,15 @@ import { Automation } from "@opencode/schema/automation"
 import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { Config } from "../config.js"
+import { ConfigAgentDocuments } from "../config/agent-documents.js"
+import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { Flag } from "../flag.js"
 import { Permission } from "../permission.js"
+import { AgentPlugin } from "../plugin/agent.js"
+import { PlanPlugin } from "../plugin/plan.js"
 import { Plugin } from "../plugin/service.js"
+import { FSUtil } from "@opencode/util/fs-util"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import { Tool } from "../tool.js"
@@ -97,40 +103,126 @@ export const authorize = Effect.fnUntraced(function* (
   name: string,
   trigger: Automation.Trigger,
   action: Automation.CodeAction,
+  home: string,
   invocation?: Invocation,
 ) {
   const scanned = yield* Effect.fromResult(scan(action.code))
-  yield* Plugin.awaitActivation
+  // Only a tool invocation waits for plugin activation (#3189). A stateless HTTP
+  // request must settle without hanging on cold plugin registration, so the HTTP
+  // path below resolves the agent's configured policy from the same ordered agent
+  // documents the config plugin replays (the design PR #3187 gave Shell), resolves
+  // capabilities against the tools registered so far (an unregistered tool is
+  // still an unknown-capability error, never an implicit allow), and enforces
+  // configured denies through `Permission.ConfiguredRules`.
+  if (invocation) yield* Plugin.awaitActivation
   const permission = yield* Permission.Service
   const agents = yield* Agent.Service
   const agent = yield* agents.select(session.agent)
+  const configured = invocation
+    ? undefined
+    : yield* Effect.gen(function* () {
+        const config = yield* Config.Service
+        const fs = yield* FSUtil.Service
+        const documents = (yield* Effect.forEach(yield* config.entries(), (entry) =>
+          ConfigAgentDocuments.expandEntry(fs, entry),
+        )).flat()
+        const selected = Agent.snapshot(
+          [
+            AgentPlugin.initialize,
+            (editor) => PlanPlugin.initialize(editor, home),
+            // Loaded plugin-only agents exist even without a config definition.
+            // Seed defaults before replay: global rules and explicit removals apply.
+            (editor) => {
+              if (agent.info && !editor.get(agent.id)) editor.update(agent.id, () => {})
+            },
+            (editor) => ConfigAgentPlugin.apply(editor, documents, home),
+          ],
+          session.agent,
+        )
+        if (!selected.info)
+          return yield* Effect.fail(`Creating session's agent is not currently available: ${selected.id}`)
+        return { id: selected.id, rules: selected.info.permissions }
+      })
   if (invocation && !matchesAuthor(session, agent.info, invocation))
     return yield* Effect.fail("Create the automation with the session's current agent")
-  const actions = (yield* resolveCapabilities(scanned).pipe(
+  // Capability resolution on the HTTP path starts from the catalog registered
+  // so far. If a named tool is missing, registration may simply still be in
+  // flight (the normal case: internal plugins activate in milliseconds), so
+  // allow one bounded wait for activation and re-resolve; a registration that
+  // is genuinely stuck surfaces as the same unknown-capability error after the
+  // bound instead of hanging the request, and a tool that is still unknown
+  // afterwards is never implicitly allowed.
+  const resolvedCapabilities = yield* Effect.gen(function* () {
+    const first = yield* Effect.result(resolveCapabilities(scanned, invocation !== undefined))
+    if (Result.isSuccess(first) || invocation !== undefined || scanned.tools.length === 0) return first
+    yield* Plugin.awaitActivation.pipe(Effect.timeoutOption(10_000), Effect.ignore)
+    return yield* Effect.result(resolveCapabilities(scanned, false))
+  })
+  const actions = (yield* resolvedCapabilities.pipe(
+    Effect.fromResult,
     Effect.mapError(({ path }) => `Unknown Code Mode tool: ${path}`),
   )).actions
-  const policy = Permission.Policy.fromRules(agent.info?.permissions ?? [], session.permissions ?? [])
+  const loadedPolicy = Permission.Policy.fromRules(agent.info?.permissions ?? [], session.permissions ?? [])
+  const configuredPolicy = configured
+    ? Permission.Policy.fromRules(configured.rules, session.permissions ?? [])
+    : undefined
+  const policies = configuredPolicy ? [loadedPolicy, configuredPolicy] : [loadedPolicy]
   // A rule scoped to some resources (`vault:*: ask`) must prompt too, not only the catch-all `*`.
   const request = (item: string) => ({
     action: item,
     resources: Array.dedupe([
       "*",
-      ...Permission.Policy.scopedRules(policy, item).flatMap((rule) => (rule.effect === "ask" ? [rule.resource] : [])),
+      ...policies.flatMap((policy) =>
+        Permission.Policy.scopedRules(policy, item).flatMap((rule) => (rule.effect === "ask" ? [rule.resource] : [])),
+      ),
     ]),
     ...(invocation ?? { sessionID: session.id, agent: agent.id }),
   })
+  // Every permission question is put to both policies, mirroring Shell: a builtin
+  // can exist before the late config transform runs, so neither policy's deny may
+  // be overridden by the other's allow. The loaded check is skipped only when the
+  // registry is cold and a configured snapshot stands in for it.
+  const both = <A, E, R>(
+    run: (
+      input: ReturnType<typeof request> & { metadata?: { readonly [x: string]: unknown } },
+    ) => Effect.Effect<A, E, R>,
+    item: string,
+    metadata?: { automation: string; trigger: Automation.Trigger; unattended: boolean; code: string; tools: string[] },
+  ) =>
+    Effect.gen(function* () {
+      const input = { ...request(item), ...(metadata ? { metadata } : {}) }
+      let result: A | undefined
+      if (agent.info || !configured) result = yield* run(input)
+      if (configured)
+        result = yield* run({ ...input, agent: configured.id }).pipe(
+          Effect.provideService(Permission.ConfiguredRules, configured.rules),
+        )
+      return result
+    })
   const all = ["execute", ...actions]
   // Fail fast on any explicit deny before asking the user to approve earlier tools.
-  yield* Effect.forEach(all, (item) => permission.assertNotDenied(request(item)), { discard: true })
+  yield* Effect.forEach(all, (item) => both((input) => permission.assertNotDenied(input), item), { discard: true })
   // A capability's approval also covers running the program; otherwise ask to run `execute` itself.
-  const allowed = yield* Effect.forEach(actions, (item) => permission.allows(request(item)))
+  const allowed = yield* Effect.forEach(actions, (item) =>
+    Effect.gen(function* () {
+      const loaded = agent.info || !configured ? yield* permission.allows(request(item)) : true
+      const conf = configured
+        ? yield* permission
+            .allows({ ...request(item), agent: configured.id })
+            .pipe(Effect.provideService(Permission.ConfiguredRules, configured.rules))
+        : true
+      return loaded && conf
+    }),
+  )
   yield* Effect.forEach(
     allowed.every(Boolean) ? all : actions,
     (item) =>
-      permission.assert({
-        ...request(item),
-        // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
-        metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
+      both((input) => permission.assert(input), item, {
+        automation: name,
+        trigger,
+        unattended: true,
+        code: action.code,
+        tools: [...scanned.tools],
       }),
     { discard: true },
   )
@@ -149,12 +241,15 @@ const bunFileReadMembers = new Set([
   "stat",
 ])
 
-const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan) {
+const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan, flushMcp = true) {
   const tools = yield* Tool.Service
   const actions = new Set<string>()
   if (scanned.tools.length > 0) {
     const mcp = yield* McpTool.Service
-    yield* mcp.flush
+    // The HTTP creation path passes `flushMcp: false` (#3189): flushing waits on
+    // MCP startup, which is the same cold-registration wait the request must not
+    // perform. It resolves against the catalog registered so far instead.
+    if (flushMcp) yield* mcp.flush
     const selected = yield* tools.codeModeTools(scanned.tools)
     for (const path of scanned.tools) {
       const tool = selected.get(path)
