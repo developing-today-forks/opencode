@@ -36,6 +36,31 @@ describe("MessagingSearch.regexFilter", () => {
     }),
   )
 
+  it.live("bounds worker payloads by bytes and discloses oversized items as unchecked", () =>
+    Effect.gen(function* () {
+      const limit = MessagingSearch.MAX_REGEX_PAYLOAD_BYTES
+      const chunk = "x".repeat(400 * 1024)
+      const texts = [`pizza ${chunk}`, chunk, `pizza ${chunk}`, "pizza"]
+      const plan = MessagingSearch.regexBatches("pizza", texts)
+      expect(plan.skipped).toBe(0)
+      expect(plan.batches.length).toBeGreaterThan(1)
+      for (const batch of plan.batches)
+        expect(Buffer.byteLength(JSON.stringify({ query: "pizza", texts: batch.map((index) => texts[index]) }))).toBeLessThanOrEqual(limit)
+      expect(plan.batches.flat()).toEqual([0, 1, 2, 3])
+
+      const oversized = `pizza ${"y".repeat(limit)}`
+      expect(MessagingSearch.regexBatches("pizza", [oversized, "pizza"])).toEqual({ batches: [[1]], skipped: 1 })
+      expect(yield* MessagingSearch.regexFilter("pizza", [oversized, "pizza", "other"], (item) => item)).toEqual({
+        matched: ["pizza"],
+        unchecked: 1,
+      })
+      expect(yield* MessagingSearch.regexFilter("pizza", texts, (item) => item)).toEqual({
+        matched: [texts[0], texts[2], texts[3]],
+        unchecked: 0,
+      })
+    }),
+  )
+
   it.live("terminates pathological regex work while the caller's event loop keeps running", () =>
     Effect.gen(function* () {
       const completed: string[] = []

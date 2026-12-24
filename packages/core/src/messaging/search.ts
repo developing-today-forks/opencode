@@ -141,10 +141,44 @@ for (let index = 0; index < input.texts.length; index++) {
 }
 `
 
+/** The largest JSON payload, in UTF-8 bytes, sent to one regex worker invocation. */
+export const MAX_REGEX_PAYLOAD_BYTES = 1024 * 1024
+
 /**
- * Runs all user regex compilation and matching off-thread. The caller's clock enforces the deadline and the
- * subprocess is killed on completion, timeout or interruption, even if one RegExp.test is still backtracking.
- * Items not reported by the worker are counted so the caller can disclose partial results.
+ * Plans worker batches whose serialized payloads each stay within `limit` bytes, without serializing the
+ * whole candidate set. An item whose own text cannot fit in one payload is skipped (never sent), so the
+ * caller can disclose it as unchecked instead of copying it into an unbounded JSON string.
+ */
+export function regexBatches(query: string, texts: ReadonlyArray<string>, limit = MAX_REGEX_PAYLOAD_BYTES) {
+  const overhead = Buffer.byteLength(JSON.stringify({ query, texts: [] }))
+  const batches: number[][] = []
+  let batch: number[] = []
+  let bytes = overhead
+  let skipped = 0
+  texts.forEach((text, index) => {
+    if (Buffer.byteLength(text) + overhead + 2 > limit) {
+      skipped++
+      return
+    }
+    // Serializing one bounded item measures its exact escaped size; the full set is never serialized.
+    const size = Buffer.byteLength(JSON.stringify(text)) + 1
+    if (batch.length > 0 && bytes + size > limit) {
+      batches.push(batch)
+      batch = []
+      bytes = overhead
+    }
+    batch.push(index)
+    bytes += size
+  })
+  if (batch.length > 0) batches.push(batch)
+  return { batches, skipped }
+}
+
+/**
+ * Runs all user regex compilation and matching off-thread, in byte-bounded batches. The caller's clock
+ * enforces one deadline across batches and each subprocess is killed on completion, timeout or
+ * interruption, even if one RegExp.test is still backtracking. Items not reported by a worker — including
+ * oversized items that are never sent — are counted so the caller can disclose partial results.
  */
 export function regexFilter<A>(
   query: string,
@@ -154,45 +188,60 @@ export function regexFilter<A>(
 ) {
   return Effect.gen(function* () {
     if (items.length === 0) return { matched: [], unchecked: 0 }
+    const texts = items.map(text)
+    const { batches } = regexBatches(query, texts)
     const { spawn } = yield* Effect.promise(() => import("node:child_process"))
     const { createInterface } = yield* Effect.promise(() => import("node:readline"))
-    const progress = { matched: new Set<number>(), checked: 0 }
-    const worker = yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        spawn(process.execPath, ["--eval", regexWorker], {
-          // A compiled Bun executable runs its embedded runtime when this is set; Node ignores it.
-          env: { ...process.env, BUN_BE_BUN: "1" },
-          stdio: ["pipe", "pipe", "pipe"],
+    const matched = new Set<number>()
+    let checked = 0
+    const deadline = Date.now() + budget
+    for (const batch of batches) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      let batchChecked = 0
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const worker = yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              spawn(process.execPath, ["--eval", regexWorker], {
+                // A compiled Bun executable runs its embedded runtime when this is set; Node ignores it.
+                env: { ...process.env, BUN_BE_BUN: "1" },
+                stdio: ["pipe", "pipe", "pipe"],
+              }),
+            ),
+            (worker) =>
+              Effect.callback<void>((resume) => {
+                if (worker.exitCode !== null || worker.signalCode !== null) return resume(Effect.void)
+                worker.once("close", () => resume(Effect.void))
+                worker.kill("SIGKILL")
+              }),
+          )
+          yield* Effect.callback<void>((resume) => {
+            const lines = createInterface({ input: worker.stdout })
+            const errors: string[] = []
+            worker.stderr.setEncoding("utf8").on("data", (chunk: string) => errors.push(chunk))
+            lines.on("line", (line) => {
+              const message: { readonly matched: ReadonlyArray<number>; readonly checked: number } = JSON.parse(line)
+              message.matched.forEach((index) => matched.add(batch[index]))
+              checked += message.checked - batchChecked
+              batchChecked = message.checked
+              if (batchChecked === batch.length) resume(Effect.void)
+            })
+            worker.stdin.on("error", (error) => resume(Effect.die(error)))
+            worker.once("error", (error) => resume(Effect.die(error)))
+            worker.once("close", () => {
+              if (batchChecked < batch.length)
+                resume(Effect.die(new Error(`Regex worker exited before completing: ${Text.truncate(errors.join(""), 500)}`)))
+            })
+            worker.stdin.end(JSON.stringify({ query, texts: batch.map((index) => texts[index]) }))
+          }).pipe(Effect.timeoutOrElse({ duration: remaining, orElse: () => Effect.void }))
         }),
-      ),
-      (worker) =>
-        Effect.callback<void>((resume) => {
-          if (worker.exitCode !== null || worker.signalCode !== null) return resume(Effect.void)
-          worker.once("close", () => resume(Effect.void))
-          worker.kill("SIGKILL")
-        }),
-    )
-    yield* Effect.callback<void>((resume) => {
-      const lines = createInterface({ input: worker.stdout })
-      const errors: string[] = []
-      worker.stderr.setEncoding("utf8").on("data", (text: string) => errors.push(text))
-      lines.on("line", (line) => {
-        const message: { readonly matched: ReadonlyArray<number>; readonly checked: number } = JSON.parse(line)
-        message.matched.forEach((index) => progress.matched.add(index))
-        progress.checked = message.checked
-        if (progress.checked === items.length) resume(Effect.void)
-      })
-      worker.stdin.on("error", (error) => resume(Effect.die(error)))
-      worker.once("error", (error) => resume(Effect.die(error)))
-      worker.once("close", () => {
-        if (progress.checked < items.length)
-          resume(Effect.die(new Error(`Regex worker exited before completing: ${Text.truncate(errors.join(""), 500)}`)))
-      })
-      worker.stdin.end(JSON.stringify({ query, texts: items.map(text) }))
-    }).pipe(Effect.timeoutOrElse({ duration: budget, orElse: () => Effect.void }))
-    return {
-      matched: items.filter((_, index) => progress.matched.has(index)),
-      unchecked: items.length - progress.checked,
+      )
+      if (batchChecked < batch.length) break
     }
-  }).pipe(Effect.scoped)
+    return {
+      matched: items.filter((_, index) => matched.has(index)),
+      unchecked: items.length - checked,
+    }
+  })
 }
