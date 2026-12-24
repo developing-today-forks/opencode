@@ -3,6 +3,18 @@ export * as SessionSystemPrompt from "./system-prompt.js"
 import PROMPT from "./runner/prompt/system.txt"
 import DELEGATION_PROMPT from "./runner/prompt/delegation.txt"
 
+const modelSwitchLine = DELEGATION_PROMPT.split("\n").find((line) => line.includes("`opencode.session_switch_model`"))
+
+/** One shared capability line, including templates without delegation and append-mode prompts. */
+export function withModelSwitchGuidance(prompt: string) {
+  if (!modelSwitchLine) throw new Error("Shared delegation must include self-model switch guidance")
+  const lines = prompt.split("\n")
+  const first = lines.indexOf(modelSwitchLine)
+  return first < 0
+    ? `${prompt.trimEnd()}\n\n${modelSwitchLine}`
+    : lines.filter((line, index) => line !== modelSwitchLine || index === first).join("\n")
+}
+
 /** Offered only with the repo_search tool, in every prompt family and custom agent prompt. */
 export const REPO_SEARCH_GUIDANCE =
   "- Use repo_search to find docs or code by meaning or keywords when you do not know exact names; it ranks file and line snippets across a whole directory and reports how complete its index is. Use grep for exact text and glob for file names, and confirm what repo_search finds with read or grep before relying on it."
@@ -30,9 +42,11 @@ export function render(prompt: string, tools: string[]) {
     )
   }
   if (tools.includes("repo_search")) instructions.push(REPO_SEARCH_GUIDANCE)
-  return prompt
-    .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
-    .replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))
+  return withModelSwitchGuidance(
+    prompt
+      .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
+      .replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n")),
+  )
 }
 
 /**
