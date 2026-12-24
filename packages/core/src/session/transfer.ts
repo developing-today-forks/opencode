@@ -159,6 +159,20 @@ const layer = Layer.effect(
               location: input.location,
               commit: (seq) =>
                 Effect.gen(function* () {
+                  // The preflight above is racy: a concurrent import under a different session ID can commit
+                  // the same message IDs first (the durable-event lock is keyed by session ID). Re-check
+                  // inside this publish transaction, which serializes writers, so the loser fails with the
+                  // typed conflict instead of a database uniqueness defect, and the rollback leaves no
+                  // partially created session, message, blob, or blob-reference rows.
+                  for (const batch of batches(messageIDs)) {
+                    const taken = yield* db
+                      .select({ id: SessionMessageTable.id })
+                      .from(SessionMessageTable)
+                      .where(inArray(SessionMessageTable.id, batch))
+                      .get()
+                      .pipe(Effect.orDie)
+                    if (taken) return yield* new MessageConflictError({ sessionID })
+                  }
                   if (messages.length > 0) {
                     if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(db, row.blobs), { discard: true })
                     const stored = media
