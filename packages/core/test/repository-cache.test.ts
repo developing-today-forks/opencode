@@ -134,6 +134,32 @@ describe("RepositoryCache", () => {
     ),
   )
 
+  it.live("branchless refresh follows a changed remote default branch (#3105)", () =>
+    withRemote((fixture) =>
+      Effect.gen(function* () {
+        const cache = yield* RepositoryCache.Service
+        const initial = yield* cache.ensure({ reference: fixture.reference, refresh: "daily" })
+        expect(initial.status).toBe("cloned")
+        expect(yield* read(path.join(initial.localPath, "README.md"))).toBe("one\n")
+
+        // The remote default moves from main to next; main itself is untouched.
+        yield* Effect.promise(() => branch(fixture.source, "next", "new default\n"))
+        yield* Effect.promise(() =>
+          git(fixture.root, "--git-dir", path.join(fixture.root, "origin.git"), "symbolic-ref", "HEAD", "refs/heads/next"),
+        )
+
+        expect((yield* cache.ensure({ reference: fixture.reference, refresh: true })).status).toBe("refreshed")
+        expect(yield* read(path.join(initial.localPath, "README.md"))).toBe("new default\n")
+        expect(yield* read(path.join(initial.localPath, ".git", "HEAD"))).toContain("refs/heads/next")
+
+        // An explicitly configured branch stays pinned to that branch.
+        const pinned = yield* cache.ensure({ reference: fixture.reference, branch: "main", refresh: "daily" })
+        expect(yield* read(path.join(pinned.localPath, "README.md"))).toBe("one\n")
+        expect(yield* read(path.join(pinned.localPath, ".git", "HEAD"))).toContain("refs/heads/main")
+      }).pipe(Effect.provide(cacheLayer(fixture.root))),
+    ),
+  )
+
   it.live("replaces a stale cache directory before cloning", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {
