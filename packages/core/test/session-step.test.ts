@@ -101,18 +101,21 @@ it.effect("does not bypass an exhausted route budget after membership gate failu
         limit: { context: 100_000, output: 1_000 },
       },
     )
-    const model = SessionRunnerModel.resolved(primary.model, {
-      capabilities,
-      cost: [],
-      limit: { context: 100_000, output: 1_000 },
-      routing: {
-        routeID: Model.ID.make("budget-gate"),
-        target: primary.ref,
-        attempts: 1,
-        policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
-        fallback: () => Effect.die("budget exhaustion must not resolve a fallback"),
-      },
-    })
+    const model = {
+      ...SessionRunnerModel.resolved(primary.model, {
+        capabilities,
+        cost: [],
+        limit: { context: 100_000, output: 1_000 },
+        routing: {
+          routeID: Model.ID.make("budget-gate"),
+          target: primary.ref,
+          attempts: 1,
+          policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
+          fallback: () => Effect.die("budget exhaustion must not resolve a fallback"),
+        },
+      }),
+      membership: { providerID: "openai" },
+    }
     const budgetError = { type: "retry-budget-exhausted", message: "route budget exhausted" } as const
     const routeBudget: SessionRunnerRetry.RouteBudget = {
       start: Effect.void,
@@ -128,7 +131,6 @@ it.effect("does not bypass an exhausted route budget after membership gate failu
         assistantMessageID,
         agent: Agent.defaultID,
         model,
-        membership: { providerID: "openai" },
         routeBudget,
         prepared: {
           retry: () => Effect.void,
