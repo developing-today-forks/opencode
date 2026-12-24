@@ -115,15 +115,11 @@ describe("SessionStopTree", () => {
         SessionStopTree.make(fullPageSessions(() => undefined, interrupted), fakeJobs).stopTree(parent),
       ),
     ).rejects.toThrow("did not advance")
-    const exit = await Effect.runPromiseExit(
-      SessionStopTree.make(fullPageSessions(() => undefined, []), fakeJobs).stopTree(parent),
+    const failure = await Effect.runPromise(
+      Effect.flip(SessionStopTree.make(fullPageSessions(() => undefined, []), fakeJobs).stopTree(parent)),
     )
-    expect(exit._tag).toBe("Failure")
-    if (exit._tag === "Failure") {
-      const failure = exit.cause._tag === "Fail" ? exit.cause.error : undefined
-      expect(failure).toBeInstanceOf(SessionStopTree.PaginationError)
-      expect((failure as InstanceType<typeof SessionStopTree.PaginationError>).reason).toBe("missing")
-    }
+    expect(failure).toBeInstanceOf(SessionStopTree.PaginationError)
+    expect(failure.reason).toBe("missing")
     // The incomplete traversal is not treated as a completed stop.
     expect(interrupted).toEqual([])
   })
