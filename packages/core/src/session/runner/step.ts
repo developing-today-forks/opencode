@@ -1650,7 +1650,7 @@ export const make = Effect.gen(function* () {
           if (prepared.failure instanceof StepFailedError) return yield* Effect.fail(prepared.failure)
           return yield* run(input)
         }
-        if (fallback.failure instanceof StepFailedError) return yield* Effect.fail(fallback.failure)
+        if (Result.isFailure(fallback) && fallback.failure instanceof StepFailedError) return yield* Effect.fail(fallback.failure)
         return yield* run(input)
       }
       // Composition (#2383): holding the gate slot, the attempt continues
