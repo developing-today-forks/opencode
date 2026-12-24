@@ -989,7 +989,7 @@ export function make(options: ClientOptions) {
               delivery: input["delivery"],
             },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404, 409],
+            declaredStatuses: [400, 401, 404, 409, 500],
             empty: false,
           },
           requestOptions,

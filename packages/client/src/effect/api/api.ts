@@ -544,6 +544,7 @@ export type ExperimentalSessionStatsOutput = {
     readonly cache: { readonly read: number; readonly write: number }
   }
   readonly cost: Money.USD
+  readonly unknownCostSteps?: number | undefined
   readonly tools:
     | { readonly mode: "none" }
     | {
@@ -585,6 +586,7 @@ export type ExperimentalSessionStatsOutput = {
       readonly cache: { readonly read: number; readonly write: number }
     }
     readonly cost: Money.USD
+    readonly unknownCostSteps?: number | undefined
   }>
 }
 export type ExperimentalSessionStatsOperation<E = never> = (
@@ -692,6 +694,7 @@ export type ExperimentalSessionLogOutput =
             readonly metadata?: Session.Metadata | undefined
             readonly fleetCtxID?: string | undefined
             readonly subagentPolicy?: Session.SubagentPolicy | undefined
+            readonly fork?: { readonly sessionID: Session.ID; readonly boundary: Session.ForkBoundary } | undefined
             readonly permissions?: Permission.Ruleset | undefined
             readonly detached?: true | undefined
             readonly version: string
@@ -2829,6 +2832,7 @@ export type ExperimentalPersistentPtyListOutput = ReadonlyArray<{
   readonly pid: number
   readonly exitCode?: number | undefined
   readonly sessionID: Session.ID
+  readonly origin?: "user" | "agent" | undefined
   readonly userTitle: string | null
   readonly foregroundProcess: string | null
   readonly size: { readonly cols: number; readonly rows: number }
@@ -2857,6 +2861,7 @@ export type ExperimentalPersistentPtyCreateOutput = {
   readonly pid: number
   readonly exitCode?: number | undefined
   readonly sessionID: Session.ID
+  readonly origin?: "user" | "agent" | undefined
   readonly userTitle: string | null
   readonly foregroundProcess: string | null
   readonly size: { readonly cols: number; readonly rows: number }
@@ -2896,6 +2901,7 @@ export type ExperimentalPersistentPtyGetOutput = {
   readonly pid: number
   readonly exitCode?: number | undefined
   readonly sessionID: Session.ID
+  readonly origin?: "user" | "agent" | undefined
   readonly userTitle: string | null
   readonly foregroundProcess: string | null
   readonly size: { readonly cols: number; readonly rows: number }
@@ -2921,6 +2927,7 @@ export type ExperimentalPersistentPtyUpdateOutput = {
   readonly pid: number
   readonly exitCode?: number | undefined
   readonly sessionID: Session.ID
+  readonly origin?: "user" | "agent" | undefined
   readonly userTitle: string | null
   readonly foregroundProcess: string | null
   readonly size: { readonly cols: number; readonly rows: number }
@@ -2942,6 +2949,7 @@ export type ExperimentalPersistentPtySnapshotOutput = {
     readonly pid: number
     readonly exitCode?: number | undefined
     readonly sessionID: Session.ID
+    readonly origin?: "user" | "agent" | undefined
     readonly userTitle: string | null
     readonly foregroundProcess: string | null
     readonly size: { readonly cols: number; readonly rows: number }

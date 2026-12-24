@@ -1379,6 +1379,7 @@ export type PersistentPtyInfo = {
   pid: number
   exitCode?: number
   sessionID: SessionID
+  origin?: "user" | "agent"
   userTitle: string | null
   foregroundProcess: string | null
   size: { cols: number; rows: number }
@@ -1762,7 +1763,13 @@ export type SessionMessageCompactionCompleted = {
   tokens?: TokenUsageInfo
 }
 
-export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: TokenUsageInfo; cost: MoneyUSD }
+export type SessionStatsModelUsage = {
+  model: ModelRef
+  steps: number
+  tokens: TokenUsageInfo
+  cost: MoneyUSD
+  unknownCostSteps?: number
+}
 
 export type ProviderSettings = {
   timeout?: number | false
@@ -3236,6 +3243,7 @@ export type SessionStatsInfo = {
   steps: number
   tokens: TokenUsageInfo
   cost: MoneyUSD
+  unknownCostSteps?: number
   tools: SessionStatsTools
   activeDays: number
   streak: number
@@ -3442,6 +3450,7 @@ export type SessionCreated = {
     metadata?: SessionMetadata
     fleetCtxID?: string
     subagentPolicy?: SessionSubagentPolicy
+    fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
     permissions?: PermissionRuleset
     detached?: true
     version: string
@@ -4429,6 +4438,14 @@ export type CommandNotFoundError = {
 }
 export const isCommandNotFoundError = (value: unknown): value is CommandNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CommandNotFoundError"
+
+export type CommandExecutionError = {
+  readonly _tag: "CommandExecutionError"
+  readonly command: string
+  readonly message: string
+}
+export const isCommandExecutionError = (value: unknown): value is CommandExecutionError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "CommandExecutionError"
 
 export type SessionBusyError = {
   readonly _tag: "SessionBusyError"
