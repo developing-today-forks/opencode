@@ -27,7 +27,11 @@ const canonical = (value: string | undefined) => value?.trim() ?? ""
 // non-ASCII), so anything else is invalid, not merely unusual (#3227).
 // A short token is guessable by the very agent the gate excludes: generated
 // tokens are 43 chars, and anything under 16 is not a credential (#3227).
-const presentable = (token: string) => token.length >= 16 && /^[!-~]+$/.test(token)
+// Length alone is not entropy: a long token built from a handful of distinct
+// characters ("aaaa…", "abab…") is just as guessable, so require at least
+// eight distinct characters too (#3227).
+const presentable = (token: string) =>
+  token.length >= 16 && new Set(token).size >= 8 && /^[!-~]+$/.test(token)
 
 /**
  * Launcher helper: mint a per-launch token into `env` when none is configured
@@ -42,7 +46,7 @@ export function ensureInteractiveToken(
   const existing = canonical(env[INTERACTIVE_TOKEN_ENV])
   if (existing) {
     if (!presentable(existing))
-      throw new Error("configured interactive token is not printable ASCII of at least 16 characters")
+      throw new Error("configured interactive token is not printable ASCII of at least 16 varied characters")
     return existing
   }
   const token = canonical(generate())

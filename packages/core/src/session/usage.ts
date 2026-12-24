@@ -44,6 +44,16 @@ const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTo
 // Catalog pricing is the fallback for endpoints that don't report what they charged (`Usage.cost`).
 /** Catalog cost, or undefined when no price applies: unknown is not a known zero (#3212). */
 export function knownCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
+  // A negative or non-finite token bucket is not usage: pricing it would
+  // record negative spend (or let buckets cancel into a known zero), so the
+  // total is unknown. record() sanitizes its own buckets; direct legacy
+  // consumers of knownCost may not (#3212).
+  if (
+    ![usage.input, usage.output, usage.reasoning, usage.cache.read, usage.cache.write].every(
+      (bucket) => Number.isFinite(bucket) && bucket >= 0,
+    )
+  )
+    return undefined
   const cost = selectCost(costs, usage, contextTokens)
   if (!cost) return undefined
   if (
@@ -76,6 +86,9 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info,
  * known zero (#3212). A priced model with no cache reads is a known zero.
  */
 export function knownCacheSavings(costs: Model.Info["cost"], usage: TokenUsage.Info) {
+  // Negative or non-finite cache reads are not usage: their "savings" would
+  // be a known negative amount, so savings are unknown instead (#3212).
+  if (!Number.isFinite(usage.cache.read) || usage.cache.read < 0) return undefined
   const cost = selectCost(costs, usage)
   if (!cost) return undefined
   if (!priced(cost.input, usage.cache.read) || !priced(cost.cache.read, usage.cache.read)) return undefined

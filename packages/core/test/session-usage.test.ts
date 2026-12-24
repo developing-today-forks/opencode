@@ -255,3 +255,15 @@ test("a malformed context-tier threshold never selects the tier (#3212)", () => 
     )
   }
 })
+
+test("negative or non-finite token buckets are unknown, not negative spend (#3212)", () => {
+  const usage = { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 1_000_000, write: 0 } }
+  for (const bad of [-1_000_000, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(SessionUsage.knownCost(costs, { ...usage, input: bad })).toBeUndefined()
+    expect(SessionUsage.knownCost(costs, { ...usage, cache: { read: bad, write: 0 } })).toBeUndefined()
+    expect(SessionUsage.knownCacheSavings(costs, { ...usage, cache: { read: bad, write: 0 } })).toBeUndefined()
+  }
+  // Buckets must not cancel into a known zero either.
+  expect(SessionUsage.knownCost(costs, { ...usage, output: 1_000_000, reasoning: -1_000_000 })).toBeUndefined()
+  expect(SessionUsage.knownCost(costs, usage)).toBe(Money.USD.make(1))
+})
