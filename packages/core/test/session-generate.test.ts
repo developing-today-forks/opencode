@@ -1,5 +1,6 @@
 import { expect } from "bun:test"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
+import { ModelRoute } from "@opencode/core/model-route"
 import {
   AI,
   AIError,
@@ -30,7 +31,7 @@ import { Instructions } from "@opencode/core/instructions/index"
 import { InstructionBuiltIns } from "@opencode/core/instructions/builtins"
 import { Location } from "@opencode/core/location"
 import { McpInstructions } from "@opencode/core/mcp/instructions"
-import { ID } from "@opencode/core/model"
+import { ID, Ref } from "@opencode/core/model"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { ReferenceInstructions } from "@opencode/core/reference/instructions"
@@ -58,7 +59,7 @@ import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Tool } from "@opencode/core/tool"
 import { Money } from "@opencode/schema/money"
 import { asc, eq } from "drizzle-orm"
-import { Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 
@@ -449,39 +450,115 @@ it.effect(
   { timeout: 15_000 },
 )
 
-it.effect("regenerates a failed partial answer without mutating Session history", () =>
+for (const scenario of ["a partial answer", "a proven no-send"] as const) {
+  it.effect(`retries a session generation after ${scenario} without mutating Session history`, () =>
+    Effect.gen(function* () {
+      instruction = "Initial context"
+      const { db, bus, instructions, session, instances } = yield* setup
+      yield* InstructionState.prepare(db, bus, instructions, sessionID)
+      const before = yield* durableState(db, sessionID)
+      const usageBefore = yield* usageState(db, sessionID)
+      const ref = Ref.make({ providerID: Provider.ID.make("test"), id: ID.make(model.id) })
+      const live = ModelRoute.usageOf(ref).day
+      const attempts: ModelRouteLog.Attempt[] = []
+      ModelRouteLog.setSink((event) => {
+        if (event.kind === "attempt" && event.row.session_id === sessionID) attempts.push(event.row)
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
+      const llm = yield* TestLLM.Test
+      const sent = scenario === "a partial answer"
+      yield* llm.push(
+        sent
+          ? TestLLM.failAfter(
+              new AIError({
+                reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
+              }),
+              StreamEvent.textStart({ id: "failed" }),
+              StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
+            )
+          : TestLLM.failAfter(
+              new AIError({
+                reason: new TransportError({
+                  message: "Connection closed before sending",
+                  transport: "websocket",
+                  operation: "request",
+                  phase: "connect",
+                  delivery: "not-sent",
+                }),
+              }),
+            ),
+        TestLLM.textWithUsage("Fresh answer", "success", 5),
+      )
+      const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
+        Effect.provideService(Instance.Service, instances),
+        Effect.provideService(AI.Service, TestAI.make(llm)),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* llm.wait(1)
+      yield* TestClock.adjust("3 seconds")
+      expect((yield* Fiber.join(result)).text).toBe("Fresh answer")
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(2)
+      expect(requests[1]).toBe(requests[0])
+      expect(userTexts(requests[1])).toContain("Summarize privately")
+      expect(yield* durableState(db, sessionID)).toEqual(before)
+      // Partial output proves the failed attempt ran. Only success supplies Session usage.
+      expect({ outcomes: attempts.map((row) => row.outcome), live: ModelRoute.usageOf(ref).day }).toEqual({
+        outcomes: sent ? ["failure", "success"] : ["success"],
+        live: { requests: live.requests + (sent ? 2 : 1), tokens: live.tokens + 5 },
+      })
+      if (sent) expect(attempts[0]?.pricing_evidence?.usage).toEqual([])
+      expect(attempts.at(-1)?.pricing_evidence?.usage).toEqual([{ inputTokens: 5, nonCachedInputTokens: 5 }])
+      expect(recordedUsage(usageBefore, yield* usageState(db, sessionID))).toHaveLength(1)
+    }).pipe(Effect.provide(TestLLM.testLayer())),
+  )
+}
+
+it.effect("records one session generation interrupted after receiving finish usage", () =>
   Effect.gen(function* () {
     instruction = "Initial context"
     const { db, bus, instructions, session, instances } = yield* setup
     yield* InstructionState.prepare(db, bus, instructions, sessionID)
-    const before = yield* durableState(db, sessionID)
-    const usageBefore = yield* usageState(db, sessionID)
+    const before = yield* usageState(db, sessionID)
+    const ref = Ref.make({ providerID: Provider.ID.make("test"), id: ID.make(model.id) })
+    const live = ModelRoute.usageOf(ref).day
+    const attempts: ModelRouteLog.Attempt[] = []
+    ModelRouteLog.setSink((event) => {
+      if (event.kind === "attempt" && event.row.session_id === sessionID) attempts.push(event.row)
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
     const llm = yield* TestLLM.Test
+    const received = yield* Deferred.make<void>()
     yield* llm.push(
-      TestLLM.failAfter(
-        new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
-        }),
-        StreamEvent.textStart({ id: "failed" }),
-        StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
+      Stream.concat(
+        Stream.fromIterable(
+          TestLLM.complete({
+            reason: "stop",
+            usage: { inputTokens: 5, nonCachedInputTokens: 5, outputTokens: 2 },
+          }),
+        ),
+        Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
       ),
-      TestLLM.text("Fresh answer", "success"),
     )
-    const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
+    const fiber = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(AI.Service, TestAI.make(llm)),
-      Effect.forkChild({ startImmediately: true }),
+      Effect.forkChild,
     )
-    yield* llm.wait(1)
-    yield* TestClock.adjust("3 seconds")
-    expect((yield* Fiber.join(result)).text).toBe("Fresh answer")
-    const requests = yield* llm.requests()
-    expect(requests).toHaveLength(2)
-    expect(requests[1]).toBe(requests[0])
-    expect(userTexts(requests[1])).toContain("Summarize privately")
-    expect(yield* durableState(db, sessionID)).toEqual(before)
-    // The retried attempt counts once.
-    expect(recordedUsage(usageBefore, yield* usageState(db, sessionID))).toHaveLength(1)
+    yield* Deferred.await(received)
+    yield* Fiber.interrupt(fiber)
+
+    expect(yield* llm.requests()).toHaveLength(1)
+    expect(attempts).toHaveLength(1)
+    expect(attempts[0]).toMatchObject({
+      outcome: "interrupted",
+      tokens_input: 5,
+      tokens_output: 2,
+      cost_usd: 0.000009, // 5 × $1/M + 2 × $2/M.
+      pricing_evidence: { source: "catalog", usage: [{ inputTokens: 5, outputTokens: 2 }] },
+    })
+    expect(ModelRoute.usageOf(ref).day).toEqual({ requests: live.requests + 1, tokens: live.tokens + 7 })
+    expect(recordedUsage(before, yield* usageState(db, sessionID))).toHaveLength(0)
   }).pipe(Effect.provide(TestLLM.testLayer())),
 )
 

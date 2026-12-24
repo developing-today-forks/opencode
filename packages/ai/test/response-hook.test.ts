@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Headers } from "effect/http"
-import { HttpContext, ai } from "../src/effect.js"
+import { HttpContext, Message, ai } from "../src/effect.js"
 import { RequestExecutor } from "../src/route/executor.js"
 import { WebSocketTransport } from "../src/route/transport/index.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { TestLLM } from "../src/testing.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
@@ -15,6 +16,23 @@ const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "t
   api: "chat-completions",
 })
 const request = ai.request({ model, prompt: "Hello" })
+
+it.effect("completes buffered generation when its finish usage observer throws", () =>
+  Effect.gen(function* () {
+    const llm = yield* TestLLM.Test
+    yield* llm.push(TestLLM.textWithUsage("Hello back", "answer", 5))
+    const inputs: Array<number | undefined> = []
+    const response = yield* llm.generate(request, {
+      onFinishUsage: (usage) => {
+        inputs.push(usage?.inputTokens)
+        throw new Error("usage observer failed")
+      },
+    })
+    expect(inputs).toEqual([5])
+    expect(Message.text(response.message)).toBe("Hello back")
+    expect(response.usage?.inputTokens).toBe(5)
+  }).pipe(Effect.provide(TestLLM.testLayer())),
+)
 
 const limited = dynamicResponse((input) =>
   Effect.succeed(

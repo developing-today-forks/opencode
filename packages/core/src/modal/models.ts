@@ -100,7 +100,7 @@ export function derive(baseURL: string, remote: Snapshot, existing: readonly Mod
   return result
 }
 
-function price(value: string | number | undefined, fallback: Money.USDPerMillionTokens) {
+function price(value: string | number | undefined, fallback?: Money.USDPerMillionTokens) {
   if (value === undefined) return fallback
   if (typeof value === "string" && !/^\d+(?:\.\d+)?$/.test(value.trim())) return fallback
   const parsed = Number(value) * 1_000_000
@@ -114,6 +114,8 @@ function limit(value: number | undefined, fallback: number) {
 
 function build(id: Model.ID, remote: RemoteModel, baseURL: string, previous?: Model.Info) {
   const cost = previous?.cost[0]
+  const promptPrice = price(remote.pricing?.prompt, cost?.input)
+  const completionPrice = price(remote.pricing?.completion, cost?.output)
   const input = previous?.limit.input
   return Model.Info.make({
     ...Model.Info.default(providerID, id),
@@ -137,16 +139,17 @@ function build(id: Model.ID, remote: RemoteModel, baseURL: string, previous?: Mo
     },
     variants: remote.reasoning_options === undefined ? (previous?.variants ?? []) : variants(remote),
     time: previous?.time ?? { released: 0 },
-    cost: [
-      {
-        input: price(remote.pricing?.prompt, cost?.input ?? Money.USDPerMillionTokens.zero),
-        output: price(remote.pricing?.completion, cost?.output ?? Money.USDPerMillionTokens.zero),
-        cache: {
-          read: price(remote.pricing?.input_cache_read, cost?.cache.read ?? Money.USDPerMillionTokens.zero),
-          write: cost?.cache.write ?? Money.USDPerMillionTokens.zero,
-        },
-      },
-    ],
+    cost:
+      promptPrice === undefined || completionPrice === undefined
+        ? []
+        : [{
+            input: promptPrice,
+            output: completionPrice,
+            cache: {
+              read: price(remote.pricing?.input_cache_read, cost?.cache.read) ?? Money.USDPerMillionTokens.zero,
+              write: cost?.cache.write ?? Money.USDPerMillionTokens.zero,
+            },
+          }],
     status: previous?.status ?? "active",
     enabled: previous?.enabled ?? true,
     limit: {

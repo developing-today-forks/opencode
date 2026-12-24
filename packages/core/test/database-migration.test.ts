@@ -27,6 +27,7 @@ import scheduleChecksMigration from "@opencode/core/database/migration/202610291
 import automationMigration from "@opencode/core/database/migration/20261116043204_automation"
 import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
+import routeAttemptPricingEvidence from "@opencode/core/database/migration/20261219003652_route_attempt_pricing_evidence"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -70,6 +71,21 @@ const parkedClient = (arrived: Deferred.Deferred<void>, gate: Deferred.Deferred<
   ).pipe(Layer.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true })), Layer.provide(Reactivity.layer))
 
 describe("DatabaseMigration", () => {
+  test("adds nullable pricing evidence without repricing historical attempts", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE route_attempt (id integer PRIMARY KEY, tokens_input integer, cost_usd real)`)
+        yield* db.run(sql`INSERT INTO route_attempt VALUES (1, 42, NULL), (2, 43, 0.25)`)
+        yield* db.transaction((tx) => DatabaseMigration.execute(routeAttemptPricingEvidence, tx))
+        expect(yield* db.all(sql`SELECT * FROM route_attempt ORDER BY id`)).toEqual([
+          { id: 1, tokens_input: 42, cost_usd: null, pricing_evidence: null },
+          { id: 2, tokens_input: 43, cost_usd: 0.25, pricing_evidence: null },
+        ])
+      }),
+    )
+  })
+
   test("never runs raw PRAGMA foreign_keys inside migrations", () => {
     const rawPragma = /pragma\s+(?:\w+\.)?foreign_keys\b/i
     for (const migration of migrations) {

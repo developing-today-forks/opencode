@@ -507,7 +507,7 @@ it.effect("releases the model's probe claim when preparation is interrupted (#14
   }),
 )
 
-it.effect("releases the model probe claim when the title stream is interrupted (#1486)", () =>
+it.effect("records received usage and releases the model probe claim when the title stream is interrupted (#1486)", () =>
   Effect.gen(function* () {
     ModelRoute.resetHealth()
     probeClaims = true
@@ -532,24 +532,32 @@ it.effect("releases the model probe claim when the title stream is interrupted (
       plantedAt + 10,
     )
     expect(ModelRoute.probeDue(target, undefined)).toBe(true)
-    // The stream starts but never emits; interrupt the attempt mid-stream.
-    let markStarted: () => void = () => {}
-    const started = new Promise<void>((resolve) => {
-      markStarted = resolve
-    })
-    titleStream = () => {
-      markStarted()
-      return Stream.never
-    }
+    // The provider sends the finish and usage but the transport hasn't closed yet.
+    const received = yield* Deferred.make<void>()
+    titleStream = () => successfulTitle().pipe(
+      Stream.concat(Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never)))),
+    )
     const sessionID = Session.ID.make("ses_title_probe_stream_interrupt")
     yield* insertSession(sessionID)
     yield* prompt(sessionID, "Interrupt this title during the stream")
 
     const title = yield* SessionTitle.Service
     const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
-    yield* Effect.promise(() => started)
+    yield* Deferred.await(received)
     expect(requests).toHaveLength(1)
     yield* Fiber.interrupt(fiber)
+    yield* drain
+    const db = (yield* Database.Service).db
+    const attempts = yield* db.select().from(RouteAttemptTable).all()
+    expect(attempts.find((row) => row.session_id === sessionID)).toMatchObject({
+      outcome: "interrupted",
+      tokens_input: 10,
+      tokens_output: 4,
+      tokens_reasoning: 2,
+      cost_usd: 0.0000233, // (10 × 1 + 6 × 2 + 3 × 0.1 + 2 × 0.5) / 1M
+      pricing_evidence: { source: "catalog", usage: [{ inputTokens: 15, outputTokens: 6 }] },
+    })
+    expect(ModelRoute.usageOf(target).day).toEqual({ requests: 1, tokens: 16 })
     // The interrupted stream unwinds the attempt before its settlement can run, so the
     // claim is handed back from the stream interruption handler instead.
     expect(ModelRoute.cooldownUntil(target)).toBeGreaterThan(Date.now())

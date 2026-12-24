@@ -98,7 +98,7 @@ const fixtureSnapshot = [
         capabilities: { tools: true, input: ["text"], output: ["text"], temperature: true },
         variants: [],
         time: { released: Date.parse("2026-01-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 128000, input: undefined, output: 8192 },
@@ -149,7 +149,7 @@ const fixture2Snapshot = [
         capabilities: { tools: false, input: ["text"], output: ["text"], temperature: false },
         variants: [],
         time: { released: Date.parse("2026-02-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 64000, input: undefined, output: 4096 },
@@ -721,6 +721,7 @@ describe("ModelsDev Service", () => {
           acme: {
             ...fixture.acme,
             models: {
+              free: sourceModel("free", { cost: { text: { input: { price: 0 }, output: { price: 0 } } } }),
               "acme-1": sourceModel("acme-1", {
                 capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
                 cost: {
@@ -740,8 +741,9 @@ describe("ModelsDev Service", () => {
         true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
-      expect(model("acme-1")?.cost).toEqual(zeroCost)
-      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+      expect(model("acme-1")?.cost).toEqual([])
+      expect(model("acme-1-flex")?.cost).toEqual([])
+      expect(model("free")?.cost).toEqual(zeroCost)
     }),
   )
 
