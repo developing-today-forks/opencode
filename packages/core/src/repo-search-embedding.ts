@@ -299,7 +299,14 @@ async function prepare(
       unavailable: `local embedding model snapshot ${configured} is missing ${missing.map((entry) => entry.name).join(", ")}`,
     }
   const graphEntry = initial.find((entry) => entry.name === graph)
-  const declared = graphEntry?.real ? await declaredExternalFiles(graphEntry.real, graph) : { names: [] }
+  const declared =
+    graphEntry?.real && graphEntry.identity
+      ? await declaredExternalFiles(graphEntry.real, graph, graphEntry.identity).catch((error: unknown) => {
+          if (error instanceof Error && error.message.startsWith(SNAPSHOT_CHANGED))
+            return { unsupported: `${SNAPSHOT_CHANGED} while it was fingerprinted` }
+          throw error
+        })
+      : { names: [] }
   if ("unsupported" in declared) return { unavailable: declared.unsupported }
   const external = declared.names
   const observed = external.length > 0 ? await observe(directory, graph, external) : initial
@@ -368,13 +375,17 @@ class UnsupportedExternalLayout extends Error {}
  * native loader will refuse it on its own); a parseable graph declaring an
  * unsupported layout is unavailable instead of silently under-fingerprinted.
  */
-async function declaredExternalFiles(
+export async function declaredExternalFiles(
   file: string,
   graph: string,
+  expectedIdentity: string,
 ): Promise<{ readonly names: readonly string[] } | { readonly unsupported: string }> {
-  const locations = await externalLocations(file).catch((error: unknown) =>
-    error instanceof UnsupportedExternalLayout ? error : undefined,
-  )
+  const locations = await externalLocations(file, expectedIdentity).catch((error: unknown) => {
+    // A graph swapped after it was observed is not a parse failure to shrug
+    // off as "no companions": its declared set belongs to another object.
+    if (error instanceof Error && error.message.startsWith(SNAPSHOT_CHANGED)) throw error
+    return error instanceof UnsupportedExternalLayout ? error : undefined
+  })
   if (locations instanceof UnsupportedExternalLayout)
     return { unsupported: `local embedding model snapshot has an unsupported external-data layout: ${locations.message}` }
   if (!locations) return { names: [] }
@@ -427,13 +438,24 @@ const protoChild = (context: ProtoContext, field: number): ProtoContext | undefi
  * subgraphs). This is a bounded protobuf field walk over positioned reads:
  * raw tensor bytes are skipped by offset, never buffered or hashed here.
  */
-async function externalLocations(file: string): Promise<readonly string[]> {
+async function externalLocations(file: string, expectedIdentity: string): Promise<readonly string[]> {
   const handle = await fs.open(file, "r")
   const locations: string[] = []
   const budget = { fields: 0 }
   try {
+    // Read through the descriptor pinned to the observed graph object, as
+    // hashing does (#3233): a path swapped A->B->A must not let B's declared
+    // companions be fingerprinted under A's generation.
+    const identity = async () => {
+      const stat = await handle.stat({ bigint: true })
+      return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+    }
+    if ((await identity()) !== expectedIdentity)
+      throw new Error(`${SNAPSHOT_CHANGED} while it was fingerprinted: ${file}`)
     const { size } = await handle.stat()
     await collectExternal(handle, 0, size, "model", locations, budget, 0)
+    if ((await identity()) !== expectedIdentity)
+      throw new Error(`${SNAPSHOT_CHANGED} while it was fingerprinted: ${file}`)
     return locations
   } finally {
     await handle.close()

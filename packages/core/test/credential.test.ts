@@ -324,6 +324,11 @@ describe("Credential", () => {
       yield* credentials.update(created.id, { value: renewed })
       expect((yield* credentials.get(created.id))?.value).toEqual(renewed)
 
+      // Writing back the redacted generic-read shape must not clobber the
+      // stored cookie or metadata (#2490).
+      yield* credentials.update(created.id, { value: Credential.redactedValue(renewed) })
+      expect((yield* credentials.get(created.id))?.value).toEqual(renewed)
+
       yield* credentials.remove(created.id)
       expect(yield* credentials.list(integrationID)).toEqual([])
     }),

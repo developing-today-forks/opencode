@@ -61,6 +61,7 @@ test("exposes every standard HTTP API group", () => {
     "voice",
     "integration",
     "mcp",
+    "credential",
     "file",
     "skill",
     "persistentPty",
@@ -71,6 +72,7 @@ test("exposes every standard HTTP API group", () => {
     "artifacts",
     "job",
     "machine",
+    "route",
     "push",
     "space",
     "migration",
@@ -82,6 +84,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.machine)).toEqual(["list", "add", "remove", "update", "file"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
+    "activity",
     "import",
     "export",
     "skill",
@@ -267,6 +270,9 @@ test("interactiveToken is presented on requests and server.connect (#3227)", asy
   // sandboxing the real user's terminals.
   expect(() => OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "  " })).toThrow(
     "interactiveToken must not be blank",
+  )
+  expect(() => OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "two words" })).toThrow(
+    "must not contain whitespace",
   )
   // An explicit header is not overwritten by the convenience option.
   const explicit: Request[] = []

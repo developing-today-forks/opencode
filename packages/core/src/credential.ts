@@ -313,7 +313,11 @@ const layer = Layer.effect(
       update: Effect.fn("Credential.update")(function* (id, updates) {
         if (updates.label === undefined && updates.value === undefined) return
         const credential = yield* db
-          .select({ integrationID: CredentialTable.integration_id, label: CredentialTable.label })
+          .select({
+            integrationID: CredentialTable.integration_id,
+            label: CredentialTable.label,
+            value: CredentialTable.value,
+          })
           .from(CredentialTable)
           .where(eq(CredentialTable.id, id))
           .get()
@@ -323,9 +327,25 @@ const layer = Layer.effect(
           return
         }
         if (updates.label === credential.label && updates.value === undefined) return
+        // A generic reader only ever sees a session cookie redacted (cookie
+        // blanked, metadata allowlisted); writing that shape back must not
+        // clobber the stored secret or the importer's metadata (#2490).
+        // Renewal presents a real cookie and replaces the value wholesale.
+        const existing = decode(credential.value)
+        const value =
+          updates.value?.type === "session-cookie" &&
+          updates.value.cookie.trim() === "" &&
+          Option.isSome(existing) &&
+          existing.value.type === "session-cookie"
+            ? SessionCookie.make({
+                ...updates.value,
+                cookie: existing.value.cookie,
+                ...(existing.value.metadata === undefined ? {} : { metadata: existing.value.metadata }),
+              })
+            : updates.value
         const updated = yield* db
           .update(CredentialTable)
-          .set({ label: updates.label, value: updates.value })
+          .set({ label: updates.label, value })
           .where(eq(CredentialTable.id, id))
           .returning({ id: CredentialTable.id })
           .get()
