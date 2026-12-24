@@ -90,6 +90,9 @@ const credentialIsUsable = (provider: QuotaProvider, ctx: QuotaContext, row: Quo
   throw new TypeError(`Quota provider ${provider.providerId} returned a non-boolean credential usability verdict`)
 }
 
+const isUsabilityContractViolation = (error: unknown): boolean =>
+  error instanceof TypeError && error.message.includes("non-boolean credential usability verdict")
+
 const resolveInstanceProvider = (ctx: QuotaContext, instanceId: string) => {
   const instance = ctx.instances.get(instanceId)
   if (!instance) return null
@@ -256,7 +259,11 @@ export const listConfiguredQuotaProvidersDetailed = async (
           usable = true
           break
         }
-      } catch {
+      } catch (error) {
+        // The contract-violation TypeError is a provider bug, not a
+        // judgment failure: it propagates (#3204), as it already does
+        // on the catalogue path.
+        if (isUsabilityContractViolation(error)) throw error
         // A row that cannot be judged is not usable.
       }
     }
@@ -376,7 +383,11 @@ const fetchPerCredential = async (
         credentials: [{ ...row, integrationID: options.authKey, active: true }],
       }
       if (await withQuotaProbeDeadline(provider.providerId, provider.isConfigured(single))) usable.push(row)
-    } catch {
+    } catch (error) {
+      // The contract-violation TypeError is a provider bug, not a
+      // judgment failure: it propagates (#3204), as it already does
+      // on the catalogue path.
+      if (isUsabilityContractViolation(error)) throw error
       // A row that cannot be judged is not usable.
     }
   }
