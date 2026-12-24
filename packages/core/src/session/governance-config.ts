@@ -1,5 +1,6 @@
 export * as GovernanceConfig from "./governance-config.js"
 
+import { stat } from "node:fs/promises"
 import { Cause, Context, Effect, Option, type Scope } from "effect"
 import type { Entry } from "@opencode/schema/config"
 import { Config } from "../config.js"
@@ -51,8 +52,27 @@ export const load = (
     Effect.gen(function* () {
       if (locations === undefined)
         return { entries: [] as Entry[], catalog: undefined as ModelGovernance.Catalog | undefined }
-      const context =
+      // Directory pre-check before initializing (#3238 item 2, mirroring the
+      // stat `session/move.ts` performs before `contextEffect` on its
+      // destination): creation initializes the location, but a missing,
+      // non-directory, or slow/remote directory must not delay or break
+      // creation — skip initialization and take the passive read instead.
+      // The stat itself is bounded, so an unresponsive filesystem cannot
+      // hang the pre-check either.
+      const directoryReady =
         options.initialize && locations.contextEffect !== undefined
+          ? yield* Effect.tryPromise(() => stat(location.directory)).pipe(
+              Effect.timeoutOption(2_000),
+              Effect.map((info) => Option.isSome(info) && info.value.isDirectory()),
+              Effect.orElseSucceed(() => false),
+            )
+          : true
+      if (!directoryReady && options.initialize)
+        yield* Effect.logWarning("governance location directory unavailable; skipping initialization", {
+          location,
+        })
+      const context =
+        directoryReady && options.initialize && locations.contextEffect !== undefined
           ? yield* locations.contextEffect(location).pipe(
               Effect.map(Option.some),
               Effect.catchCause((cause) =>
