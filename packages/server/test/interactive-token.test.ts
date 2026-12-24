@@ -68,3 +68,20 @@ describe("interactive token canonicalization and launcher helper (#3227)", () =>
     ).toBe("agent")
   })
 })
+
+describe("low-entropy interactive tokens (#3227)", () => {
+  test("a long token from few distinct characters is guessable: fails closed, refused at launch", () => {
+    for (const token of ["aaaaaaaaaaaaaaaaaaaa", "abababababababababab", "abcabcabcabcabcabcab"]) {
+      expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: token }, { OPENCODE_INTERACTIVE_TOKEN: token })).toBe(
+        "agent",
+      )
+      expect(() => ensureInteractiveToken({ OPENCODE_INTERACTIVE_TOKEN: token })).toThrow("varied")
+      expect(() => ensureInteractiveToken({}, () => token)).toThrow("unpresentable")
+    }
+    // Eight distinct characters is enough variety to present.
+    const varied = "abcd1234abcd1234"
+    expect(interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: varied }, { OPENCODE_INTERACTIVE_TOKEN: varied })).toBe(
+      "user",
+    )
+  })
+})

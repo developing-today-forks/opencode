@@ -481,6 +481,7 @@ async function collectExternal(
 ): Promise<void> {
   if (depth > 32) throw new UnsupportedExternalLayout("graph nesting is too deep to fingerprint")
   let location: string | undefined
+  let seenLocation = false
   let dataLocation: number | undefined
   let offset = start
   while (offset < end) {
@@ -509,7 +510,14 @@ async function collectExternal(
     const child = protoChild(context, field)
     if (child === "entry") {
       const entry = await readEntry(handle, offset, fieldEnd, budget)
-      if (entry.key === "location") location = entry.value
+      if (entry.key === "location") {
+        // Two location entries are ambiguous: fingerprinting only the last
+        // could fingerprint a different companion than the loader reads,
+        // so the layout is unsupported rather than last-wins (#3233).
+        if (seenLocation) throw new UnsupportedExternalLayout("external tensor declares multiple locations")
+        seenLocation = true
+        location = entry.value
+      }
     } else if (child) {
       await collectExternal(handle, offset, fieldEnd, child, locations, budget, depth + 1)
     }

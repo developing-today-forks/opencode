@@ -353,13 +353,13 @@ const layer = Layer.effect(
         let value = updates.value
         if (updates.value?.type === "session-cookie" && updates.value.cookie.trim() === "") {
           // A blank cookie is the redacted read shape, never a real secret.
+          // Preserve the stored value wholesale — workspaceID and quotaOnly
+          // included: a generic reader holding only the redacted shape must
+          // not move the credential to another workspace or flip its quota
+          // selector; changing those requires presenting the real cookie.
           value =
             Option.isSome(existing) && existing.value.type === "session-cookie"
-              ? SessionCookie.make({
-                  ...updates.value,
-                  cookie: existing.value.cookie,
-                  ...(existing.value.metadata === undefined ? {} : { metadata: existing.value.metadata }),
-                })
+              ? existing.value
               : // Writing it onto another kind (or an undecodable row) must
                 // not clobber the stored credential with an empty secret (#2490).
                 undefined

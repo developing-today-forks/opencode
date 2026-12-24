@@ -329,6 +329,19 @@ describe("Credential", () => {
       yield* credentials.update(created.id, { value: Credential.redactedValue(renewed) })
       expect((yield* credentials.get(created.id))?.value).toEqual(renewed)
 
+      // A blank-cookie writeback must not move the credential either:
+      // workspaceID/quotaOnly edits riding the redacted shape are dropped
+      // with the blank cookie, not applied to the stored secret (#2490).
+      yield* credentials.update(created.id, {
+        value: Credential.SessionCookie.make({
+          type: "session-cookie",
+          cookie: "",
+          workspaceID: "wrk_other",
+          quotaOnly: true,
+        }),
+      })
+      expect((yield* credentials.get(created.id))?.value).toEqual(renewed)
+
       // A blank-cookie (redacted-shape) write onto a credential of another
       // kind must not clobber it with an empty secret (#2490).
       const key = yield* credentials.create({

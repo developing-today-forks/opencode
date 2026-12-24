@@ -677,6 +677,32 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
         unsupported:
           "local embedding model snapshot has an unsupported external-data layout: external-data entry is not valid UTF-8",
       })
+      // A tensor declaring two location entries is ambiguous: unsupported
+      // layout, not last-wins fingerprinting of one companion (#3233).
+      yield* Effect.promise(() =>
+        fs.writeFile(
+          file,
+          protoBytes(
+            7,
+            protoBytes(
+              5,
+              Buffer.concat([
+                protoBytes(13, Buffer.concat([protoBytes(1, "location"), protoBytes(2, "a.bin")])),
+                protoBytes(13, Buffer.concat([protoBytes(1, "location"), protoBytes(2, "b.bin")])),
+                Buffer.concat([protoVarint(14 * 8), protoVarint(1)]),
+              ]),
+            ),
+          ),
+        ),
+      )
+      const dupStat = yield* Effect.promise(() => fs.stat(file, { bigint: true }))
+      const dupIdentity = `${dupStat.dev}:${dupStat.ino}:${dupStat.size}:${dupStat.mtimeNs}:${dupStat.ctimeNs}`
+      expect(
+        yield* Effect.promise(() => RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", dupIdentity)),
+      ).toEqual({
+        unsupported:
+          "local embedding model snapshot has an unsupported external-data layout: external tensor declares multiple locations",
+      })
       const swapped = yield* Effect.promise(() =>
         RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", "0:0:0:0:0").then(
           () => undefined,
