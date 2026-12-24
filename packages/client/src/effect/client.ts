@@ -84,6 +84,8 @@ export const make = Effect.fn("OpenCode.make")(function* (options?: {
   const interactiveToken = options?.interactiveToken?.trim()
   if (options?.interactiveToken !== undefined && !interactiveToken)
     throw new Error("interactiveToken must not be blank")
+  if (interactiveToken && /[\s\u0000-\u001f\u007f]/.test(interactiveToken))
+    throw new Error("interactiveToken must not contain whitespace or control characters")
   const httpClient = yield* HttpClient.HttpClient
   const raw = yield* OpenCode.make(options).pipe(
     Effect.provideService(

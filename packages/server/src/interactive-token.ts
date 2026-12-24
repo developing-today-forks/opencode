@@ -22,6 +22,10 @@ export const INTERACTIVE_TOKEN_ENV = "OPENCODE_INTERACTIVE_TOKEN"
 export const INTERACTIVE_TOKEN_HEADER = "x-opencode-interactive-token"
 
 const canonical = (value: string | undefined) => value?.trim() ?? ""
+// A token is presented as an HTTP header value: internal whitespace or
+// control characters can never be presented faithfully (Headers refuses
+// CR/LF outright), so such a token is invalid, not merely unusual (#3227).
+const presentable = (token: string) => token !== "" && !/[\s\u0000-\u001f\u007f]/.test(token)
 
 /**
  * Launcher helper: mint a per-launch token into `env` when none is configured
@@ -34,9 +38,13 @@ export function ensureInteractiveToken(
   generate: () => string = () => randomBytes(32).toString("base64url"),
 ) {
   const existing = canonical(env[INTERACTIVE_TOKEN_ENV])
-  if (existing) return existing
+  if (existing) {
+    if (!presentable(existing))
+      throw new Error("configured interactive token contains whitespace or control characters")
+    return existing
+  }
   const token = canonical(generate())
-  if (!token) throw new Error("interactive token generator returned an empty token")
+  if (!presentable(token)) throw new Error("interactive token generator returned an empty or unpresentable token")
   env[INTERACTIVE_TOKEN_ENV] = token
   return token
 }
@@ -50,7 +58,7 @@ export function interactiveOrigin(
   const expected = canonical(configured)
   // A whitespace-only configured token can never be presented in a header;
   // fail closed as agent origin rather than silently reopening the route.
-  if (!expected) return "agent"
+  if (!presentable(expected)) return "agent"
   const presented = canonical(
     Object.entries(headers).find(([name]) => name.toLowerCase() === INTERACTIVE_TOKEN_HEADER)?.[1],
   )

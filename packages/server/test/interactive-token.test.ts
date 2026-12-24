@@ -36,6 +36,13 @@ describe("interactive token canonicalization and launcher helper (#3227)", () =>
     expect(env.OPENCODE_INTERACTIVE_TOKEN).toBe("minted")
     expect(ensureInteractiveToken(env, () => "other")).toBe("minted")
     expect(ensureInteractiveToken({ OPENCODE_INTERACTIVE_TOKEN: " configured " }, () => "other")).toBe("configured")
-    expect(() => ensureInteractiveToken({}, () => " ")).toThrow("empty token")
+    expect(() => ensureInteractiveToken({}, () => " ")).toThrow("empty")
+    // Header-unsafe tokens can never be presented: refuse at launch, fail
+    // closed at the route, never silently reopen user origin.
+    expect(() => ensureInteractiveToken({}, () => "two words")).toThrow("unpresentable")
+    expect(() => ensureInteractiveToken({ OPENCODE_INTERACTIVE_TOKEN: "two words" })).toThrow("whitespace")
+    expect(
+      interactiveOrigin({ [INTERACTIVE_TOKEN_HEADER]: "two words" }, { OPENCODE_INTERACTIVE_TOKEN: "two words" }),
+    ).toBe("agent")
   })
 })

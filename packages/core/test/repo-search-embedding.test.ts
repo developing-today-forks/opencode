@@ -621,6 +621,16 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
         ),
       )
       expect(refused?.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      // The declared-companion read is pinned the same way: B's external
+      // set must not be fingerprinted under A's observed identity.
+      expect(yield* Effect.promise(() => RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", identity))).toEqual({ names: [] })
+      const swapped = yield* Effect.promise(() =>
+        RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", "0:0:0:0:0").then(
+          () => undefined,
+          (error: Error) => error,
+        ),
+      )
+      expect(swapped?.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
     }),
   )
 })

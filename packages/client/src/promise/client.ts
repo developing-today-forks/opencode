@@ -28,6 +28,8 @@ export function make(options: ClientOptions) {
   if (options.interactiveToken !== undefined) {
     const token = options.interactiveToken.trim()
     if (!token) throw new Error("interactiveToken must not be blank")
+    if (/[\s\u0000-\u001f\u007f]/.test(token))
+      throw new Error("interactiveToken must not contain whitespace or control characters")
     // An explicit header wins: a caller that already presents a token is
     // not silently re-credentialed by the convenience option.
     if (!headers.has(INTERACTIVE_TOKEN_HEADER)) headers.set(INTERACTIVE_TOKEN_HEADER, token)

@@ -140,8 +140,10 @@ export const ledgerCost = (usage: Usage | undefined, costs: Model.Info["cost"]):
   const rate = selectCost(costs, billed, context)
   // A priced output bucket needs the inclusive output count. An absent total
   // on a partial response is not evidence that nothing was generated.
-  if (!rate || (rate.output > 0 && usage.outputTokens === undefined)) return
-  return calculateCost(costs, billed, context)
+  if (!rate || (rate.output !== 0 && usage.outputTokens === undefined)) return
+  // knownCost, not the legacy zero fallback: a negative/non-finite rate for a
+  // billed bucket is unknown in the ledger too, never a known zero (#3212).
+  return knownCost(costs, billed, context)
 }
 
 export const add = (a: Recorded, b: Recorded): Recorded => ({

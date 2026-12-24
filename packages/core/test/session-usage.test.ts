@@ -176,6 +176,10 @@ test("negative catalog prices are unknown, not negative spend or known savings (
   const usage = { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 1_000_000, write: 0 } }
   expect(SessionUsage.knownCost(negative, usage)).toBeUndefined()
   expect(SessionUsage.knownCacheSavings(negative, usage)).toBeUndefined()
+  // The attempt ledger must not turn the same unpriced usage into a known zero.
+  expect(
+    SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, outputTokens: 0 }), negative),
+  ).toBeUndefined()
   const recorded = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), negative)
   expect(recorded.cost).toBe(Money.USD.zero)
   expect(recorded.costKnown).toBe(false)

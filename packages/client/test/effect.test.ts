@@ -77,6 +77,11 @@ test("interactiveToken is presented on requests and server.connect (#3227)", asy
       yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "  " })
     }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise),
   ).rejects.toThrow("interactiveToken must not be blank")
+  await expect(
+    Effect.gen(function* () {
+      yield* OpenCode.make({ baseUrl: "http://localhost:3000", interactiveToken: "two words" })
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise),
+  ).rejects.toThrow("must not contain whitespace")
 })
 
 test("vcs.base decodes nullable review-base metadata", async () => {
