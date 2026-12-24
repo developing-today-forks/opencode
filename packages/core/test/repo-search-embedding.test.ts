@@ -252,6 +252,38 @@ describe("RepoSearchEmbedding", () => {
     }),
   )
 
+  it.live("refuses a prepared embedder when a snapshot link is swapped A->B->A", () =>
+    Effect.gen(function* () {
+      if (process.platform === "win32") return
+      const directory = yield* temp
+      yield* write(directory, {
+        "blobs/a": SNAPSHOT["tokenizer.json"],
+        "blobs/b": SNAPSHOT["onnx/model_int8.onnx"],
+        "blobs/c": "graph-bytes-other",
+      })
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(directory, "linked/onnx"), { recursive: true })
+        await fs.symlink(path.join(directory, "blobs/a"), path.join(directory, "linked/tokenizer.json"))
+        await fs.symlink(path.join(directory, "blobs/b"), path.join(directory, "linked/onnx/model_int8.onnx"))
+        await fs.writeFile(path.join(directory, "linked/tokenizer_config.json"), SNAPSHOT["tokenizer_config.json"])
+      })
+      const { calls, service } = yield* adapter(modelAt(path.join(directory, "linked")))
+      const embedder = yield* space(service)
+      // Swap the graph link to another blob and back: the canonical target
+      // is A again, but the link object itself was replaced (#3233).
+      yield* Effect.promise(async () => {
+        const graph = path.join(directory, "linked/onnx/model_int8.onnx")
+        await fs.rm(graph)
+        await fs.symlink(path.join(directory, "blobs/c"), graph)
+        await fs.rm(graph)
+        await fs.symlink(path.join(directory, "blobs/b"), graph)
+      })
+      const refused = yield* embedder.embed(["one document"], "document").pipe(Effect.flip)
+      expect(refused.message).toStartWith(RepoSearchEmbedding.SNAPSHOT_CHANGED)
+      expect(calls).toEqual([])
+    }),
+  )
+
   it.live("reports a broker failure as an embedding error, not a vector", () =>
     Effect.gen(function* () {
       const directory = yield* temp

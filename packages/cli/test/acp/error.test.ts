@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { ClientError } from "@opencode/client/effect"
+import { Cause, Effect, Exit } from "effect"
+import { ACPClient } from "../../src/acp/client"
 import { ACPError } from "../../src/acp/error"
 import { delivered, rpcError, startSession, textDelta, type Wire } from "./wire-fixture"
 
@@ -14,6 +17,25 @@ describe("acp errors", () => {
     expect(serialized).not.toContain("sk-ant-secret")
     expect(serialized).not.toContain("oauth refresh token")
     expect(serialized).not.toContain("stack")
+  })
+
+  test("classifies a generated-client failure by kind without leaking its cause", async () => {
+    const exit = await Effect.runPromiseExit(
+      ACPClient.classify(new ClientError({ cause: new TypeError("response body has sk-ant-secret") })),
+    )
+    expect(Exit.isFailure(exit)).toBe(true)
+    if (!Exit.isFailure(exit)) throw new Error("expected classify to fail")
+    const failure = Cause.findErrorOption(exit.cause)
+    expect(failure._tag).toBe("Some")
+    if (failure._tag !== "Some") throw new Error("expected a typed failure")
+    const requestError = ACPError.toRequestError(failure.value)
+    expect(requestError.code).toBe(-32603)
+    expect(requestError.data).toEqual({
+      service: "client",
+      errorName: "ClientError",
+      kind: "TypeError",
+    })
+    expect(JSON.stringify(requestError.toErrorResponse())).not.toContain("sk-ant-secret")
   })
 })
 

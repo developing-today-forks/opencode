@@ -16,7 +16,10 @@ export const ModelUsage = Schema.Struct({
   model: Model.Ref,
   steps: NonNegativeInt,
   tokens: TokenUsage.Info,
+  // Known-cost subtotal only; steps whose recorded cost is absent are
+  // counted in unknownCostSteps instead of being read as free (#3212).
   cost: Money.USD,
+  unknownCostSteps: NonNegativeInt.pipe(optional),
 }).annotate({ identifier: "SessionStats.ModelUsage" })
 export type ModelUsage = typeof ModelUsage.Type
 
@@ -59,6 +62,7 @@ export const Info = Schema.Struct({
   steps: NonNegativeInt,
   tokens: TokenUsage.Info,
   cost: Money.USD,
+  unknownCostSteps: NonNegativeInt.pipe(optional),
   tools: Tools,
   activeDays: NonNegativeInt,
   streak: NonNegativeInt,

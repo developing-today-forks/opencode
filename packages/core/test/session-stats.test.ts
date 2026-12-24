@@ -371,6 +371,43 @@ describe("SessionStats", () => {
     }),
   )
 
+  it.effect("discloses steps with absent recorded cost instead of counting them as free", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: projectID, worktree: AbsolutePath.make("/stats"), name: "stats", sandboxes: [] })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionTable)
+        .values({ id: sessionID, project_id: projectID, slug: "root", directory: "/stats", version: "test" })
+        .run()
+        .pipe(Effect.orDie)
+      const created = Date.UTC(2026, 0, 2, 10)
+      const known = messageRow(sessionID, 1, assistant("msg_stats_known_cost", created, []))
+      // A legacy row with no recorded cost at all, and a recorded zero:
+      // only the absent one is unknown.
+      const absent = messageRow(sessionID, 2, assistant("msg_stats_absent_cost", created + 1_000, []))
+      delete (absent.data as Record<string, unknown>).cost
+      const zero = messageRow(sessionID, 3, assistant("msg_stats_zero_cost", created + 2_000, [], "sonnet", 0))
+      yield* db.insert(SessionMessageTable).values([known, absent, zero]).run().pipe(Effect.orDie)
+
+      const stats = yield* SessionStats.get({
+        from: Date.UTC(2026, 0, 1),
+        to: Date.UTC(2026, 1, 1),
+        timezone: "UTC",
+        tools: "none",
+      })
+      expect(stats.steps).toBe(3)
+      expect(stats.cost).toBe(Money.USD.make(1.5))
+      expect(stats.unknownCostSteps).toBe(1)
+      expect(stats.models).toHaveLength(1)
+      expect(stats.models[0]?.cost).toBe(Money.USD.make(1.5))
+      expect(stats.models[0]?.unknownCostSteps).toBe(1)
+    }),
+  )
+
   durableIt.effect("aggregates compaction usage across more than 100 sessions under the 100-parameter limit", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
