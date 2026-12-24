@@ -33,6 +33,7 @@ import { SessionFleetContext } from "@opencode/core/session/fleet-context"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
+import { ModelGovernance } from "@opencode/core/session/model-governance"
 import { Workspace } from "@opencode/core/workspace"
 import { Expected } from "./lib/session-message"
 import { testEffect } from "./lib/effect"
@@ -1660,6 +1661,63 @@ describe("SessionTransfer", () => {
         model,
         native: { redacted: `compaction-native:${completedCompactionID}` },
       })
+    }),
+  )
+
+  it.effect("import preserves fork ancestry, boundary and source governance (#3112)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({
+        location,
+        title: "Fork parent",
+        subagentPolicy: { models: ["test/allowed"] },
+      })
+      yield* session.prompt({ sessionID: parent.id, text: "First", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      const forked = yield* session.fork({ sessionID: parent.id })
+      expect(forked.fork?.sessionID).toBe(parent.id)
+      const exported = yield* transfer.export({ sessionID: forked.id })
+      expect(exported.info.fork).toEqual(forked.fork)
+
+      // Same-store stand-in for a fresh destination: the imported copy needs its own session and message IDs.
+      const sessionID = Session.ID.create()
+      const imported = yield* transfer.import({
+        data: {
+          info: { ...exported.info, id: sessionID },
+          messages: exported.messages.map((message) => ({ ...message, id: SessionMessage.ID.create() })),
+        },
+        location,
+      })
+      expect(imported.parentID).toBeUndefined()
+      expect(imported.fork).toEqual(forked.fork)
+      expect((yield* session.get(sessionID)).fork).toEqual(forked.fork)
+
+      // Governance still resolves the fork's source parent: a model outside the parent's policy is denied,
+      // a permitted one is accepted, all without invoking a model.
+      const denied = yield* session
+        .switchModel({
+          sessionID,
+          model: Model.Ref.make({ id: Model.ID.make("denied"), providerID: Provider.ID.make("test") }),
+        })
+        .pipe(Effect.flip)
+      expect(denied).toBeInstanceOf(ModelGovernance.DeniedError)
+      yield* session.switchModel({
+        sessionID,
+        model: Model.Ref.make({ id: Model.ID.make("allowed"), providerID: Provider.ID.make("test") }),
+      })
+      expect((yield* session.get(sessionID)).model?.id).toBe(Model.ID.make("allowed"))
+
+      // A session with no fork ancestry imports unchanged.
+      const plainID = Session.ID.create()
+      const plain = yield* transfer.import({
+        data: { info: { ...exported.info, id: plainID, fork: undefined }, messages: [] },
+        location,
+      })
+      expect(plain.fork).toBeUndefined()
+      expect((yield* session.get(plainID)).fork).toBeUndefined()
     }),
   )
 
