@@ -569,6 +569,7 @@ export const layer = Layer.effect(
           modelID: resolved.ref.id,
           variant: resolved.ref.variant,
           credentialID: resolved.servingCredentialID ?? resolved.routing?.credentialID,
+          costs: resolved.cost,
           startedAt: Date.now(),
         },
         (snapshot) => ModelRoute.observeRateLimit(resolved.ref, snapshot, Date.now(), resolved.routing?.credentialID),
@@ -576,16 +577,14 @@ export const layer = Layer.effect(
 
     const tokensOf = (usage: Usage | undefined) => (usage === undefined ? undefined : SessionUsage.tokens(usage))
 
-    /** One ledgered attempt against a resolved model (spec §7): every façade
-     * attempt lands in route_attempt with usage accounting, session_id NULL,
-     * exactly as a session attempt does — pass-through attempts included. */
+    /** Account for the settled attempt against a resolved model (spec §7).
+     * As with session attempts, proven no-sends write no row. Pass-through
+     * attempts use the same ledger, with session_id NULL. */
     const attempt = Effect.fn("Generate.attempt")(function* (
       resolved: ModelResolver.Resolved,
       request: LLMRequest,
       oneShot = false,
     ): Generator<Effect.Effect<any, any, any>, TextResponse, any> {
-      const observed = observe(resolved)
-      const started = Date.now()
       // Membership gate (#2253): a capped provider meters this start against its
       // shared account; past the bounded wait the attempt fails as unavailable so
       // the failover walk below moves to the next candidate instead of spending
@@ -601,25 +600,43 @@ export const layer = Layer.effect(
           message: `Membership caps reached for ${resolved.ref.providerID}; failing over`,
           service: resolved.ref.providerID,
         })
-      // Plain text requests retry what the provider never received (ModelRetry.retryOneShot); the doors don't.
-      const call = llm.generate(request, observed.options({}))
-      const done = (oneShot ? call.pipe(ModelRetry.retryOneShot) : call).pipe(
+      // A one-shot retry only repeats calls the provider did not run, so only the settled call is ledgered.
+      const started = Date.now()
+      const observed = observe(resolved)
+      let notSent = false
+      const call = Effect.suspend(() => {
+        notSent = false
+        return llm.generate(request, observed.bufferedOptions({})).pipe(
+          // Cancellation during backoff loses the failure in the outer exit.
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              notSent = error.partial === undefined && observed.finishUsage === undefined && ModelRetry.isNotSent(error)
+            }),
+          ),
+        )
+      })
+      return yield* (oneShot ? call.pipe(ModelRetry.retryOneShot) : call).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            const tokens = Exit.isSuccess(exit) ? tokensOf(exit.value.usage) : undefined
-            observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
-              failure: Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause),
-              outputStarted: Exit.isSuccess(exit) && Message.text(exit.value.message).length > 0,
-              firstOutputAt: Exit.isSuccess(exit) ? started : undefined,
-              tokens,
-            })
-            if (tokens) ModelRoute.recordRequest(resolved.ref, tokens)
+            if (notSent) return
+            const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+            const response = Exit.isSuccess(exit) ? exit.value : failure instanceof AIError ? failure.partial : undefined
+            const usage = response?.usage ?? (Exit.hasInterrupts(exit) ? observed.finishUsage : undefined)
+            const countedTokens = observed.done(
+              Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure",
+              {
+                failure,
+                outputStarted: response !== undefined && Message.text(response.message).length > 0,
+                firstOutputAt: response === undefined ? undefined : started,
+                tokens: tokensOf(usage),
+                usage: Exit.isSuccess(exit) || usage !== undefined ? [usage] : [],
+              },
+            )
+            ModelRoute.recordUsage(resolved.ref, countedTokens)
           }),
         ),
-      )
-      return yield* done.pipe(
         Effect.ensuring(Effect.sync(() => SessionMembershipGate.release(resolved.membership, gated))),
-      ) as typeof done
+      )
     })
 
     type Built = ReturnType<typeof buildFor>
@@ -708,26 +725,31 @@ export const layer = Layer.effect(
 
     const attemptStream = (resolved: ModelResolver.Resolved, request: LLMRequest, onEvent: () => void) => {
       const observed = observe(resolved)
-      let usage: Usage | undefined
+      let finish: { readonly usage?: Usage } | undefined
       let firstOutputAt: number | undefined
       return llm.stream(request, observed.options({})).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
             onEvent()
             if (firstOutputAt === undefined) firstOutputAt = Date.now()
-            if ((event.type === "step-finish" || event.type === "finish") && event.usage) usage = event.usage
+            if (event.type === "finish") finish = event
           }),
         ),
         Stream.onExit((exit) =>
           Effect.sync(() => {
-            const tokens = Exit.isSuccess(exit) ? tokensOf(usage) : undefined
-            observed.done(Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure", {
-              failure: Exit.isSuccess(exit) ? undefined : Cause.squash(exit.cause),
-              outputStarted: firstOutputAt !== undefined,
-              firstOutputAt,
-              tokens,
-            })
-            if (tokens) ModelRoute.recordRequest(resolved.ref, tokens)
+            const failure = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined
+            if (firstOutputAt === undefined && failure instanceof AIError && ModelRetry.isNotSent(failure)) return
+            const countedTokens = observed.done(
+              Exit.isSuccess(exit) ? "success" : Exit.hasInterrupts(exit) ? "interrupted" : "failure",
+              {
+                failure,
+                outputStarted: firstOutputAt !== undefined,
+                firstOutputAt,
+                tokens: tokensOf(finish?.usage),
+                usage: finish ? [finish.usage] : [],
+              },
+            )
+            ModelRoute.recordUsage(resolved.ref, countedTokens)
           }),
         ),
       )

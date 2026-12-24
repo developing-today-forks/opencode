@@ -11,6 +11,7 @@ import {
   RateLimitError,
   StreamEvent,
   TimeoutError,
+  TransportError,
   UnknownProviderError,
   UnsupportedOperationError,
 } from "@opencode/ai/effect"
@@ -31,6 +32,7 @@ import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { StepFailedError } from "@opencode/core/session/error"
 import { Model } from "@opencode/core/model"
@@ -47,6 +49,7 @@ import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -303,7 +306,8 @@ it.effect("fails over a routed request before any output is committed", () =>
   }),
 )
 
-it.live("hedges to the next target when the first stays silent, and the faster answer wins", () =>
+for (const measured of [false, true])
+it.live(`hedges to the next target and records the losing leg with ${measured ? "reported usage" : "only a prompt estimate"}`, () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -370,8 +374,11 @@ it.live("hedges to the next target when the first stays silent, and the faster a
         },
       },
     })
-    yield* llm.push(TestLLM.hangAfter())
-    yield* llm.push(TestLLM.text("from the hedge", "t1"))
+    yield* llm.push(TestLLM.hangAfter(...(measured ? TestLLM.complete({
+      reason: "stop",
+      usage: { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 2 },
+    }) : [])))
+    yield* llm.push(TestLLM.textWithUsage("from the hedge", "t1", 3))
 
     const result = yield* steps
       .attempt({
@@ -410,16 +417,22 @@ it.live("hedges to the next target when the first stays silent, and the faster a
     // The slow primary is counted as slow but not cooled by a single miss.
     expect(ModelRoute.coolingDown(primary.ref)).toBe(false)
     expect(fallbackCalls).toBe(1)
-    // The cancelled primary still cost a request, charged at the prompt-size estimate.
-    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: 1_234 })
+    // The cancelled primary counts once; the prompt estimate is a fallback only.
+    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: measured ? 102 : 1_234 })
     const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
+    expect(attempts.map((row) => row.outcome)).toEqual(["hedged-out", "success"])
+    expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 1, tokens: 3 })
     const lost = attempts.find((row) => row.outcome === "hedged-out")
     expect(lost).toMatchObject({
       provider_id: "openai",
       model_id: "primary",
-      tokens_input: 1_234,
-      tokens_estimated: true,
+      tokens_input: measured ? 100 : 1_234,
+      tokens_estimated: !measured,
+      pricing_evidence: { catalog: cost },
     })
+    expect(lost?.cost_usd).toBe(measured ? 0.000104 : undefined) // 100 × $1/M + 2 × $2/M.
+    expect(lost?.tokens_output).toBe(measured ? 2 : undefined)
+    expect(lost?.pricing_evidence?.usage).toHaveLength(measured ? 1 : 0)
     expect(attempts.find((row) => row.outcome === "success")).toMatchObject({
       provider_id: "anthropic",
       model_id: "backup",
@@ -574,11 +587,29 @@ it.live("a capped primary hedges to the next target when it stays silent, and ga
   }),
 )
 
-it.live("releases the hedge slot when the attempt is interrupted while the race is pending (#2417)", () =>
+for (const scenario of [
+  "pending with usage",
+  "pending without usage",
+  "winner waiting for snapshot",
+  "backup preparing",
+  "backup not sent",
+  "backup connection refused",
+] as const)
+it.effect(`records started requests once and releases hedge slots on cancellation: ${scenario}`, () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
     ModelRoute.resetHealth()
+    const attempts: ModelRouteLog.Attempt[] = []
+    const stopped = new Set<string>()
+    const stoppedAtRecord: boolean[] = []
+    ModelRouteLog.setSink((event) => {
+      if (event.kind === "attempt") {
+        attempts.push(event.row)
+        stoppedAtRecord.push(stopped.has(event.row.model_id))
+      }
+    })
+    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
     const offMembershipLimits = ModelRoute.onMembershipLimits(
       () => ({ concurrent: 10, requestsPerMinute: 100 }),
       "/project",
@@ -586,10 +617,16 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
     yield* Effect.addFinalizer(() => Effect.sync(() => offMembershipLimits()))
     const sessionID = Session.ID.create()
     const assistantMessageID = SessionMessage.ID.create()
+    const snapshotStarted = yield* Deferred.make<void>()
+    const preparing = yield* Deferred.make<void>()
+    const backupNotSent = yield* Deferred.make<void>()
     const steps = yield* SessionStep.make.pipe(
       Effect.provide(
         Layer.mock(Snapshot.Service)({
-          capture: () => Effect.succeed(undefined),
+          capture: () =>
+            scenario === "winner waiting for snapshot"
+              ? Deferred.succeed(snapshotStarted, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed(undefined),
           files: () => Effect.succeed([]),
         }),
       ),
@@ -645,11 +682,46 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
       }),
       membership: { providerID: "openai" },
     }
-    // Neither leg ever answers: the race stays pending, holding the hedge
-    // leg's slot, until the attempt is interrupted.
-    yield* llm.push(TestLLM.hangAfter())
-    yield* llm.push(TestLLM.hangAfter())
+    // Signal on the pull after the fixture's events, so any supplied finish is already observed.
+    const primaryReceived = yield* Deferred.make<void>()
+    const hedgeReceived = yield* Deferred.make<void>()
+    const noSendFailure =
+      scenario === "backup not sent" || scenario === "backup connection refused"
+        ? new AIError({
+            reason: new TransportError({
+              operation: "request",
+              message: "Connection closed before sending",
+              ...(scenario === "backup not sent"
+                ? { transport: "websocket", phase: "connect", delivery: "not-sent" }
+                : { transport: "http", code: "ECONNREFUSED" }),
+            }),
+          })
+        : undefined
+    yield* llm.push(
+      ...[primaryReceived, hedgeReceived].map((received, index) =>
+        Stream.concat(
+          Stream.fromIterable(
+            scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
+              ? TestLLM.complete(
+                  { reason: "stop", usage: { inputTokens: 5 + index, nonCachedInputTokens: 5 + index, outputTokens: 2 } },
+                  ...(scenario === "winner waiting for snapshot" ? [StreamEvent.textStart({ id: "winner" })] : []),
+                )
+              : [],
+          ),
+          noSendFailure && index === 1
+            ? Stream.fail(noSendFailure)
+            : Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
+        ).pipe(
+          Stream.ensuring(
+            Effect.sync(() => {
+              stopped.add(index === 0 ? "primary" : "backup")
+            }),
+          ),
+        ),
+      ),
+    )
 
+    const routeBudget = SessionRunnerRetry.routeBudget()
     const fiber = yield* steps
       .attempt({
         isLocationClosed: () => false,
@@ -666,28 +738,43 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
         retry: (_cause, _error, retry) =>
           Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
         estimatedInputTokens: 1_234,
+        routeBudget: {
+          ...routeBudget,
+          stream: (source, state) =>
+            routeBudget.stream(source, state).pipe(
+              Stream.tapError((error) =>
+                error === noSendFailure ? Deferred.succeed(backupNotSent, undefined) : Effect.void,
+              ),
+            ),
+        },
         prepareFor: (next) =>
-          Effect.succeed({
-            retry: () => Effect.void,
-            request: ai.request({ model: next.model, prompt: "Check the service" }),
-            options: {},
-            executeTool: () => Effect.die("not used"),
-          }),
+          (scenario === "backup preparing"
+            ? Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never))
+            : Effect.void
+          ).pipe(
+            Effect.as({
+              retry: () => Effect.void,
+              request: ai.request({ model: next.model, prompt: "Check the service" }),
+              options: {},
+              executeTool: () => Effect.die("not used"),
+            }),
+          ),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
         recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit, Effect.forkScoped)
 
-    // Wait until the hedge has actually started and taken its slot: the
-    // leak under test is precisely that slot, acquired inside the race.
-    let held = false
-    for (let waited = 0; waited < 5_000 && !held; waited += 25) {
-      held = ModelRoute.membershipSnapshot("anthropic").inFlight === 1
-      if (!held) yield* Effect.sleep("25 millis")
-    }
-    expect(held).toBe(true)
+    yield* Deferred.await(primaryReceived)
+    yield* TestClock.adjust("60 millis")
+    const backupInvoked = scenario !== "backup preparing"
+    const backupSent = backupInvoked && !noSendFailure
+    yield* Deferred.await(!backupInvoked ? preparing : backupSent ? hedgeReceived : backupNotSent)
+    if (scenario === "winner waiting for snapshot") yield* Deferred.await(snapshotStarted)
+    expect(yield* llm.requests()).toHaveLength(backupInvoked ? 2 : 1)
+    expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(backupInvoked ? 1 : 0)
     expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(1)
+    expect(attempts.map((row) => row.outcome)).toEqual(scenario === "winner waiting for snapshot" ? ["hedged-out"] : [])
 
     yield* Fiber.interrupt(fiber)
 
@@ -696,6 +783,30 @@ it.live("releases the hedge slot when the attempt is interrupted while the race 
     // leaking the slot for the process lifetime.
     expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(0)
     expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(0)
+    expect(attempts).toHaveLength(backupSent ? 2 : 1)
+    expect(stoppedAtRecord).toEqual(backupSent ? [true, true] : [true])
+    for (const [index, target] of (backupSent ? [primary, fallback] : [primary]).entries()) {
+      const measured = scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
+      const estimated = scenario === "winner waiting for snapshot" && index === 0
+      expect(attempts.find((row) => row.model_id === target.ref.id)).toMatchObject({
+        outcome: estimated ? "hedged-out" : "interrupted",
+        hedged: true,
+        tokens_input: measured ? 5 + index : estimated ? 1_234 : undefined,
+        tokens_output: measured ? 2 : undefined,
+        tokens_cache_read: measured ? 0 : undefined,
+        tokens_estimated: estimated,
+        cost_usd: measured ? (9 + index) / 1_000_000 : undefined,
+        pricing_evidence: {
+          source: measured ? "catalog" : undefined,
+          usage: measured ? [{ inputTokens: 5 + index, outputTokens: 2 }] : [],
+        },
+      })
+      expect(ModelRoute.usageOf(target.ref).day).toEqual({
+        requests: 1,
+        tokens: measured ? 7 + index : estimated ? 1_234 : 0,
+      })
+    }
+    if (!backupSent) expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 0, tokens: 0 })
   }),
 )
 

@@ -1,6 +1,7 @@
 export * as ImageGenerateTool from "./image-generate.js"
 
 import path from "path"
+import { isDeepStrictEqual } from "node:util"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
@@ -237,8 +238,21 @@ export const Plugin = {
 
     // On by default. `experimental.image_generate: false` is still honored for configs from when the tool was opt-in;
     // permissions are the supported way to turn it off. Internal plugins are not re-run on config changes, so reload the
-    // tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), ["experimental"])
+    // tool transform instead — but only when this plugin's own experimental value actually changes. The Tool layer
+    // already reloads once per flag change, so an unrelated experimental edit (a flag flip, another plugin's key)
+    // must not rebuild the catalog again through this observer (#3221).
+    let observed = imageGenerate(yield* config.entries())
+    const loaded = yield* ConfigEntryObserver.observe(
+      config,
+      ctx.event,
+      Effect.suspend(() => {
+        const next = imageGenerate(loaded.entries)
+        if (isDeepStrictEqual(observed, next)) return Effect.void
+        observed = next
+        return ctx.tool.reload()
+      }),
+      ["experimental"],
+    )
 
     // Registered only while an image model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.

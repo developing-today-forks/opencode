@@ -22,6 +22,7 @@ import {
   fetchOpenCodeGoUsage,
 } from "../src/quota/providers/opencode-go.js"
 import {
+  catalogModelIds,
   parseBucket,
   provider as antigravityProvider,
   transformModels,
@@ -44,9 +45,11 @@ import {
   listConfiguredQuotaProviders,
   listConfiguredQuotaProvidersDetailed,
   listQuotaProviderCatalogue,
+  QUOTA_PROBE_DEADLINE_MS,
   QUOTA_TOTAL_DEADLINE_MS,
   quotaProbeFailureResult,
   withQuotaLegDeadline,
+  withQuotaProbeDeadline,
 } from "../src/quota/index.js"
 import { readFileSync } from "node:fs"
 
@@ -57,8 +60,14 @@ import { readFileSync } from "node:fs"
 // module is replaced with a controllable double: a keyring candidate
 // exists only when a test seeds one (#2693).
 let seededKeyringValue: string | undefined
+let keyringLookupHangs = false
 mock.module("../src/providers/secret-service.js", () => ({
-  lookupSecretService: async () => seededKeyringValue,
+  lookupSecretService: async () => {
+    // The locked-keyring shape (#3175): the Secret Service read parks
+    // behind an unlock prompt and the promise never settles.
+    if (keyringLookupHangs) return new Promise<string | undefined>(() => {})
+    return seededKeyringValue
+  },
 }))
 
 // The antigravity refresh rides Effect's FetchHttpClient, whose fetch
@@ -100,6 +109,41 @@ describe("bounded quota JSON reader", () => {
     )
 
     await expect(readQuotaJson(response)).rejects.toThrow(`Quota response exceeded ${QUOTA_RESPONSE_MAX_BYTES} bytes`)
+    expect(cancelled).toBe(true)
+  })
+})
+
+describe("antigravity catalog model ids (#3176)", () => {
+  test("extracts sorted model ids from a normal catalog response", async () => {
+    const response = new Response(JSON.stringify({ models: { "gemini-2.5-pro": {}, "chat_20706": {} } }))
+    await expect(catalogModelIds(response)).resolves.toEqual(["chat_20706", "gemini-2.5-pro"])
+  })
+
+  test("rejects a catalog payload without a model map", async () => {
+    await expect(catalogModelIds(new Response(JSON.stringify({ models: [] })))).rejects.toThrow(
+      "Unexpected model map",
+    )
+    await expect(catalogModelIds(new Response(JSON.stringify({ other: {} })))).rejects.toThrow(
+      "Unexpected catalog payload",
+    )
+  })
+
+  test("rejects an oversized catalog body without buffering it whole", async () => {
+    let cancelled = false
+    const chunk = new TextEncoder().encode(`{"models":{"pad":"${"x".repeat(64 * 1024)}`)
+    const response = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.enqueue(chunk)
+        },
+        cancel() {
+          cancelled = true
+        },
+      }),
+    )
+    await expect(catalogModelIds(response)).rejects.toThrow(
+      `Quota response exceeded ${QUOTA_RESPONSE_MAX_BYTES} bytes`,
+    )
     expect(cancelled).toBe(true)
   })
 })
@@ -2768,6 +2812,75 @@ describe("listing probe failure is a result, never absence (#1729)", () => {
     expect(resolveQuotaProviderName(ctx, "deepseek")).toBe("deepseek")
     const groups = await fetchAllQuota(ctx)
     expect(groups.some((group) => group.providerId === "deepseek")).toBe(true)
+  })
+})
+
+describe("listing probe deadline (#3175)", () => {
+  // ORACLE: issue #3175 — the configuration listing runs before any leg
+  // or total deadline in fetchAllQuota, so a probe whose promise never
+  // settles (the Antigravity Secret Service read parked behind a locked
+  // keyring) froze the whole quota run. With a probe deadline, the
+  // listing returns within the bound, the stalled provider lands as a
+  // probe-failure error row, and other providers are still listed.
+  const probeCtx = () =>
+    ({
+      credentials: [
+        { id: "row-deepseek", integrationID: "deepseek", active: true, value: { type: "key", key: "sk-fixture" } },
+      ],
+      disabledProviders: new Set<string>(),
+      instances: new Map(),
+      providerConfig: {},
+      env: {},
+      homeDir: "/nonexistent-quota-probe-deadline",
+      fetchImpl: async () =>
+        new Response("{}", { status: 401, headers: { "content-type": "application/json" } }),
+    }) as never
+
+  test("withQuotaProbeDeadline rejects a never-settling probe and passes a fast one", async () => {
+    await expect(withQuotaProbeDeadline("fast", Promise.resolve(42), 1_000)).resolves.toBe(42)
+    const err = await withQuotaProbeDeadline("wedged", new Promise<number>(() => {}), 25).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).name).toBe("QuotaProbeDeadlineError")
+    expect((err as Error).message).toContain("probe deadline")
+    expect(QUOTA_PROBE_DEADLINE_MS).toBeGreaterThan(0)
+    expect(QUOTA_PROBE_DEADLINE_MS).toBeLessThan(QUOTA_TOTAL_DEADLINE_MS)
+  })
+
+  test("a never-settling configuration probe becomes a probe failure and the listing returns", async () => {
+    keyringLookupHangs = true
+    try {
+      const started = Date.now()
+      const listing = await listConfiguredQuotaProvidersDetailed(probeCtx(), { probeDeadlineMs: 50 })
+      expect(Date.now() - started).toBeLessThan(10_000)
+      const failure = listing.probeFailures.find((entry) => entry.providerId === "_antigravity")
+      expect(failure).toBeDefined()
+      expect(failure?.error).toContain("probe deadline")
+      expect(listing.providerIds).not.toContain("_antigravity")
+      // Other providers are still discovered: the healthy deepseek row
+      // is configured and turso rides along as usual.
+      expect(listing.providerIds).toContain("deepseek")
+      expect(listing.providerIds).toContain("turso")
+    } finally {
+      keyringLookupHangs = false
+    }
+  })
+
+  test("fetchAllQuota emits the timed-out probe as an error row and still reports other providers", async () => {
+    keyringLookupHangs = true
+    try {
+      const started = Date.now()
+      const groups = await fetchAllQuota(probeCtx(), { probeDeadlineMs: 50 })
+      expect(Date.now() - started).toBeLessThan(30_000)
+      const antigravity = groups.filter((group) => group.providerId === "_antigravity")
+      expect(antigravity).toHaveLength(1)
+      expect(antigravity[0]?.results).toHaveLength(1)
+      expect(antigravity[0]?.results[0]?.ok).toBe(false)
+      expect(antigravity[0]?.results[0]?.error).toContain("probe failed")
+      expect(antigravity[0]?.results[0]?.error).toContain("probe deadline")
+      expect(groups.some((group) => group.providerId === "deepseek")).toBe(true)
+    } finally {
+      keyringLookupHangs = false
+    }
   })
 })
 

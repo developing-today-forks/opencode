@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { AI, AIError, Message, SystemPart, type Usage } from "@opencode/ai/effect"
 import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
-import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
+import { Cause, Context, Data, DateTime, Effect, Exit, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -193,14 +193,18 @@ export const layer = Layer.effect(
             releaseProbeClaim(input.model)
           }).pipe(Effect.andThen(recordUsage), Effect.asVoid),
         ),
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            const tokens = observed.done(interrupted ? "interrupted" : failed || Exit.isFailure(exit) ? "failure" : "success", {
+              failure: error ?? (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined),
+              outputStarted: chunks.length > 0,
+              tokens: usage?.tokens,
+              usage: rawUsage,
+            })
+            ModelRoute.recordUsage(input.model.ref, tokens)
+          }),
+        ),
       )
-      observed.done(interrupted ? "interrupted" : failed ? "failure" : "success", {
-        failure: error,
-        outputStarted: chunks.length > 0,
-        tokens: usage?.tokens,
-        usage: rawUsage,
-      })
-      ModelRoute.recordRequest(input.model.ref, usage?.tokens, estimate)
       yield* recordUsage
       // Settle this attempt's bench probe claim with the outcome the request actually
       // reported (#1478), mirroring the session runner (runner/step.ts): a success ends

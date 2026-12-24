@@ -469,7 +469,7 @@ const zero = Money.USDPerMillionTokens.zero
 // (service tier, time of day…) are left out.
 function cost(input: SourceCost | undefined): Model.Info["cost"] {
   const text = perTokenText(input)
-  if (!text) return [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
+  if (!text) return []
   const textInput = text.input
   const textOutput = text.output
   const base = {
@@ -564,7 +564,10 @@ function modeCost(
   dateCosts?: DateCost[],
 ): Model.Info["cost"] {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return [cost(mode.cost)[0], ...baseTiers]
+  if (mode.cost) {
+    const prices = cost(mode.cost)[0]
+    return prices ? [prices, ...baseTiers] : []
+  }
   if (!baseDefault) return base
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
@@ -607,7 +610,7 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
       (!base.tier || (context?.gt ?? context?.gte) === base.tier.size)
     )
   }
-  // The base is free when its prices aren't per token, and so is every tier.
+  // Service-tier overrides only apply to per-token text prices.
   const text = perTokenText(source)
   if (!text) return base
   const input = text.input.overrides?.find((override) => matches(override.when))

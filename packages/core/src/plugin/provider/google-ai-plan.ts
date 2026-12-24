@@ -55,6 +55,38 @@ const Tokens = Schema.Struct({
 })
 const decodeTokens = Schema.decodeUnknownOption(Schema.fromJsonString(Tokens))
 export const googleAIPlanErrorMaxResponseBytes = 64 * 1024
+const googleAIPlanErrorOversizedMessage = `Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`
+
+/**
+ * The bounded read's oversized outcome (#3293): a dedicated class, so
+ * classification checks the error's identity, never its message text —
+ * a transport error that happens to carry the same message is still a
+ * read failure, and is still logged as one.
+ */
+class GoogleAIPlanErrorOversized extends Error {
+  constructor() {
+    super(googleAIPlanErrorOversizedMessage)
+    this.name = "GoogleAIPlanErrorOversized"
+  }
+}
+
+/**
+ * Discard an error body being replaced (#3191). A cancel rejection is a
+ * typed failure here, never an untyped defect: an abort surfaces as
+ * interruption, and any other failure is logged and dropped, since the
+ * replacement response is already decided.
+ */
+const cancelErrorBody = (response: Response) =>
+  Effect.tryPromise({
+    try: () => response.body?.cancel() ?? Promise.resolve(),
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  }).pipe(
+    Effect.catch((error) =>
+      error.name === "AbortError"
+        ? Effect.interrupt
+        : Effect.logWarning("Google AI Plan error response body could not be cancelled", { cause: error }),
+    ),
+  )
 const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -182,20 +214,36 @@ export const GoogleAIPlanPlugin = define({
         // Bounded inspection (#3113): never buffer an unbounded error body. An oversized body
         // cannot be classified, so replace it with a status-only fallback (preserving
         // Retry-After) instead of leaving the huge body for downstream buffering.
-        const text = yield* Effect.tryPromise({
+        const inspected = yield* Effect.tryPromise({
           try: () =>
             readBoundedResponseText(
               // The hook event carries undici's Response; the bounded reader takes the DOM type.
               event.response.clone() as unknown as Response,
               googleAIPlanErrorMaxResponseBytes,
-              () => new Error(`Google AI Plan error response exceeded ${googleAIPlanErrorMaxResponseBytes} bytes`),
+              () => new GoogleAIPlanErrorOversized(),
             ),
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-        }).pipe(Effect.orElseSucceed(() => undefined))
+        }).pipe(
+          Effect.map((text) => ({ text }) as const),
+          Effect.catch((error) =>
+            // A caller abort on the read path is an interruption, not a
+            // read failure (#3293): like cancelErrorBody above, it is
+            // never logged and replaced with the fallback.
+            error.name === "AbortError" ? Effect.interrupt : Effect.succeed({ error } as const),
+          ),
+        )
+        const text = "text" in inspected ? inspected.text : undefined
+        if ("error" in inspected && !(inspected.error instanceof GoogleAIPlanErrorOversized))
+          // A read failure is not an oversized body (#3191): keep the original
+          // error visible instead of collapsing it into the oversized outcome.
+          yield* Effect.logWarning("Google AI Plan error response body could not be read", {
+            status,
+            cause: inspected.error,
+          })
         if (text === undefined) {
           const retryAfterHeader = event.response.headers.get("retry-after")
           const headers: Record<string, string> = retryAfterHeader ? { "retry-after": retryAfterHeader } : {}
-          yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
+          yield* cancelErrorBody(event.response)
           event.response = Response.json(
             { error: { message: `Google request failed (${status}).` } },
             { status, headers },
@@ -209,7 +257,7 @@ export const GoogleAIPlanPlugin = define({
         const unavailable = unsupported(status, message, wait)
         const copy = unavailable ?? describe(status, message, text, wait)
         if (!copy) return
-        yield* Effect.promise(() => event.response.body?.cancel() ?? Promise.resolve())
+        yield* cancelErrorBody(event.response)
         // 402 and a "usage limit" 429 are quota errors, which OpenCode shows once and doesn't retry. Any other 429 is
         // a per-minute limit and keeps its headers, so OpenCode waits Retry-After and retries.
         const keep = status === 429 && !unavailable

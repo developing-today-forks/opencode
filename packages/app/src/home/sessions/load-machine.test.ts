@@ -191,6 +191,36 @@ describe("home sessions load machine", () => {
     expect(transitionHomeSessionsLoad(ready.state, { type: "refresh", server: B }).state).toBe(ready.state)
   })
 
+  test("a queued refresh runs once more when the refresh it waited on fails or times out", () => {
+    const ready = replay([target("connected"), { type: "fetch.succeeded", attempt: 1, reducedMotion: false }])
+    const refreshing = replay([{ type: "refresh", server: A }], ready.state)
+    const queued = replay([{ type: "refresh", server: A }], refreshing.state)
+    expect(queued.state).toMatchObject({ status: "refreshing", attempt: 2, queued: true })
+
+    // Failure: the cached list stays visible and exactly one follow-up fetch starts.
+    const failed = replay([{ type: "fetch.failed", attempt: 2, message: "500" }], queued.state)
+    expect(failed.state).toMatchObject({ status: "refreshing", attempt: 3, queued: false })
+    expect(view(failed.state)).toEqual({ status: "ready", revealing: false })
+    expect(failed.effects).toContainEqual({ type: "fetch.start", server: A, attempt: 3 })
+    expect(failed.effects.filter((effect) => effect.type === "fetch.start")).toHaveLength(1)
+
+    // The follow-up's own failure has nothing queued, so it settles back to the cached list.
+    const settled = replay([{ type: "fetch.failed", attempt: 3, message: "500" }], failed.state)
+    expect(settled.state).toMatchObject({ status: "ready" })
+    expect(settled.effects.some((effect) => effect.type === "fetch.start")).toBe(false)
+
+    // Timeout: the stale attempt is cancelled and the queued refresh still runs.
+    const timedOut = replay([{ type: "fetch.timed-out", attempt: 2 }], queued.state)
+    expect(timedOut.state).toMatchObject({ status: "refreshing", attempt: 3, queued: false })
+    expect(timedOut.effects).toContainEqual({ type: "fetch.cancel", server: A })
+    expect(timedOut.effects).toContainEqual({ type: "fetch.start", server: A, attempt: 3 })
+
+    // A stale failure for the superseded attempt does not disturb the follow-up fetch.
+    expect(transitionHomeSessionsLoad(timedOut.state, { type: "fetch.failed", attempt: 2, message: "x" }).state).toBe(
+      timedOut.state,
+    )
+  })
+
   test("a result for a server the user left is ignored", () => {
     const step = replay([target("connected"), target("connected", { server: B })])
     expect(step.state).toMatchObject({ status: "loading", server: B, attempt: 2 })

@@ -403,6 +403,55 @@ describe("Markdown-defined agents in governance (#1107)", () => {
     expect(result.catalog).toBeUndefined()
   })
 
+  test("initialization is skipped when the location directory is unavailable (#3238)", async () => {
+    // The pre-check stats the directory before `contextEffect`, like
+    // session/move.ts: a missing directory must never initialize.
+    let initialized = false
+    const missing = Location.Ref.make({
+      directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-governance-missing-3238")),
+    })
+    const result = await Effect.runPromise(
+      GovernanceConfig.load(
+        {
+          contextEffect: () =>
+            Effect.sync(() => {
+              initialized = true
+            }).pipe(Effect.andThen(Effect.die(new Error("initialization reached")))),
+          contextEffectOption: () => Effect.succeed(Option.none()),
+        },
+        missing,
+        { initialize: true },
+      ),
+    )
+    expect(initialized).toBe(false)
+    expect(result.entries).toEqual([])
+    expect(result.catalog).toBeUndefined()
+  })
+
+  test("initialization still runs when the location directory exists (#3238)", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-"))
+    try {
+      let initialized = false
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
+      await Effect.runPromise(
+        GovernanceConfig.load(
+          {
+            contextEffect: () =>
+              Effect.sync(() => {
+                initialized = true
+              }).pipe(Effect.andThen(Effect.die(new Error("initialization reached")))),
+            contextEffectOption: () => Effect.succeed(Option.none()),
+          },
+          ref,
+          { initialize: true },
+        ),
+      )
+      expect(initialized).toBe(true)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("a Markdown-defined agent is governed through directory expansion", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-"))
     try {

@@ -96,7 +96,10 @@ const fromRequest = Effect.fn("GoogleTranscription.fromRequest")(function* (requ
               languageCodes: request.language === undefined ? undefined : [request.language],
               // Parts carry no offsets of their own, so segment times come from word offsets.
               wordTimestamp:
-                request.diarize === true || request.timestamps === "word" || request.timestamps === "segment"
+                request.diarize === true ||
+                request.timestamps === "word" ||
+                request.timestamps === "segment" ||
+                request.timestamps === "segment+word"
                   ? true
                   : undefined,
               diarization: request.diarize === true ? true : undefined,

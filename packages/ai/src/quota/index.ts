@@ -164,16 +164,56 @@ export interface ConfiguredQuotaProviders {
  * provider the listing probed appears exactly once — as a fetch
  * target or as an error row (#1729).
  */
+/**
+ * Deadline for one provider configuration probe in the listing. A probe
+ * can park on an OS credential store — the Antigravity probe's Secret
+ * Service read can sit behind a locked-keyring prompt indefinitely — and
+ * the listing runs before any leg or total-run deadline in
+ * `fetchAllQuota` applies, so an unbounded probe froze the whole quota
+ * run before it reached its bounded fetch stage (#3175). A probe that
+ * exceeds the deadline lands as a probe failure, exactly like a probe
+ * that throws: the provider gets an error row, never a silent omission.
+ */
+export const QUOTA_PROBE_DEADLINE_MS = 10_000
+
+export const withQuotaProbeDeadline = async <T>(
+  providerId: string,
+  work: Promise<T>,
+  deadlineMs: number = QUOTA_PROBE_DEADLINE_MS,
+): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(
+            `quota configuration probe for provider "${providerId}" exceeded the ${deadlineMs}ms probe deadline`,
+          )
+          err.name = "QuotaProbeDeadlineError"
+          reject(err)
+        }, deadlineMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export const listConfiguredQuotaProvidersDetailed = async (
   ctx: QuotaContext,
-  { includeDisabled = false }: { includeDisabled?: boolean } = {},
+  {
+    includeDisabled = false,
+    probeDeadlineMs = QUOTA_PROBE_DEADLINE_MS,
+  }: { includeDisabled?: boolean; probeDeadlineMs?: number } = {},
 ): Promise<ConfiguredQuotaProviders> => {
   const configured: string[] = []
   const probeFailures: QuotaProbeFailure[] = []
   for (const provider of quotaProviders) {
     if (provider.providerId === turso.providerId) continue
     try {
-      if (await provider.isConfigured(ctx)) configured.push(provider.providerId)
+      if (await withQuotaProbeDeadline(provider.providerId, provider.isConfigured(ctx), probeDeadlineMs))
+        configured.push(provider.providerId)
     } catch (error) {
       probeFailures.push({
         providerId: provider.providerId,
@@ -215,7 +255,7 @@ export const listConfiguredQuotaProvidersDetailed = async (
           ...ctx,
           credentials: [{ ...row, integrationID: resolved.instance.base, active: true }],
         }
-        if (await resolved.provider.isConfigured(single)) {
+        if (await withQuotaProbeDeadline(resolved.provider.providerId, resolved.provider.isConfigured(single), probeDeadlineMs)) {
           usable = true
           break
         }
@@ -258,8 +298,9 @@ export const listConfiguredQuotaProvidersDetailed = async (
 
 export const listConfiguredQuotaProviders = async (
   ctx: QuotaContext,
-  { includeDisabled = false }: { includeDisabled?: boolean } = {},
-): Promise<string[]> => (await listConfiguredQuotaProvidersDetailed(ctx, { includeDisabled })).providerIds
+  { includeDisabled = false, probeDeadlineMs }: { includeDisabled?: boolean; probeDeadlineMs?: number } = {},
+): Promise<string[]> =>
+  (await listConfiguredQuotaProvidersDetailed(ctx, { includeDisabled, probeDeadlineMs })).providerIds
 
 export interface QuotaCatalogueEntry {
   id: string
@@ -341,7 +382,7 @@ const fetchPerCredential = async (
         ...ctx,
         credentials: [{ ...row, integrationID: options.authKey, active: true }],
       }
-      if (await provider.isConfigured(single)) usable.push(row)
+      if (await withQuotaProbeDeadline(provider.providerId, provider.isConfigured(single))) usable.push(row)
     } catch (error) {
       // The contract-violation TypeError is a provider bug, not a
       // judgment failure: it propagates (#3204), as it already does
@@ -498,10 +539,17 @@ export const fetchAllQuota = async (
     includeDisabled = false,
     deadlineMs,
     totalDeadlineMs = QUOTA_TOTAL_DEADLINE_MS,
-  }: { includeDisabled?: boolean; deadlineMs?: number; totalDeadlineMs?: number } = {},
+    probeDeadlineMs,
+  }: { includeDisabled?: boolean; deadlineMs?: number; totalDeadlineMs?: number; probeDeadlineMs?: number } = {},
 ): Promise<{ providerId: string; results: QuotaResult[] }[]> => {
-  const { providerIds, probeFailures } = await listConfiguredQuotaProvidersDetailed(ctx, { includeDisabled })
+  // The total budget starts before the listing: configuration probes are
+  // part of the run, and a stalled probe must not consume time outside
+  // the budget the legs are accounted against (#3175).
   const startedAt = Date.now()
+  const { providerIds, probeFailures } = await listConfiguredQuotaProvidersDetailed(ctx, {
+    includeDisabled,
+    probeDeadlineMs,
+  })
   // A stalled provider must not consume the whole budget before other
   // configured providers get a chance to return their independent result.
   const out = await Promise.all(

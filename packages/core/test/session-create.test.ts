@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Effect, Layer, Schedule, Stream } from "effect"
+import { Cause, DateTime, Effect, Layer, Schedule, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Money } from "@opencode/schema/money"
 import { Shell } from "@opencode/schema/shell"
@@ -30,9 +30,10 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionFleetContext } from "@opencode/core/session/fleet-context"
-import { SessionTable } from "@opencode/core/session/sql"
+import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
+import { ModelGovernance } from "@opencode/core/session/model-governance"
 import { Workspace } from "@opencode/core/workspace"
 import { Expected } from "./lib/session-message"
 import { testEffect } from "./lib/effect"
@@ -1663,6 +1664,91 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("import preserves fork ancestry, boundary and source governance (#3112)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({
+        location,
+        title: "Fork parent",
+        subagentPolicy: { models: ["test/allowed"] },
+      })
+      yield* session.prompt({ sessionID: parent.id, text: "First", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      const forked = yield* session.fork({ sessionID: parent.id })
+      expect(forked.fork?.sessionID).toBe(parent.id)
+      const exported = yield* transfer.export({ sessionID: forked.id })
+      expect(exported.info.fork).toEqual(forked.fork)
+
+      // Same-store stand-in for a fresh destination: the imported copy needs its own session and message IDs.
+      const sessionID = Session.ID.create()
+      const imported = yield* transfer.import({
+        data: {
+          info: { ...exported.info, id: sessionID },
+          messages: exported.messages.map((message) => ({ ...message, id: SessionMessage.ID.create() })),
+        },
+        location,
+      })
+      expect(imported.parentID).toBeUndefined()
+      expect(imported.fork).toEqual(forked.fork)
+      expect((yield* session.get(sessionID)).fork).toEqual(forked.fork)
+
+      // Governance still resolves the fork's source parent: a model outside the parent's policy is denied,
+      // a permitted one is accepted, all without invoking a model.
+      const denied = yield* session
+        .switchModel({
+          sessionID,
+          model: Model.Ref.make({ id: Model.ID.make("denied"), providerID: Provider.ID.make("test") }),
+        })
+        .pipe(Effect.flip)
+      expect(denied).toBeInstanceOf(ModelGovernance.DeniedError)
+      yield* session.switchModel({
+        sessionID,
+        model: Model.Ref.make({ id: Model.ID.make("allowed"), providerID: Provider.ID.make("test") }),
+      })
+      expect((yield* session.get(sessionID)).model?.id).toBe(Model.ID.make("allowed"))
+
+      // A session with no fork ancestry imports unchanged.
+      const plainID = Session.ID.create()
+      const plain = yield* transfer.import({
+        data: { info: { ...exported.info, id: plainID, fork: undefined }, messages: [] },
+        location,
+      })
+      expect(plain.fork).toBeUndefined()
+      expect((yield* session.get(plainID)).fork).toBeUndefined()
+    }),
+  )
+
+  it.effect("import preserves the persisted subagent policy (#3109)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Transfer source" })
+      const policy = {
+        models: [],
+        excludedModels: ["test/blocked"],
+        agentOverrides: { build: { models: ["test/allowed"] } },
+      }
+      const sessionID = Session.ID.create()
+      const imported = yield* transfer.import({
+        data: { info: { ...template, id: sessionID, subagentPolicy: policy }, messages: [] },
+        location,
+      })
+      expect(imported.subagentPolicy).toEqual(policy)
+      expect((yield* session.get(sessionID)).subagentPolicy).toEqual(policy)
+
+      const absentID = Session.ID.create()
+      const absent = yield* transfer.import({
+        data: { info: { ...template, id: absentID }, messages: [] },
+        location,
+      })
+      expect(absent.subagentPolicy).toBeUndefined()
+      expect((yield* session.get(absentID)).subagentPolicy).toBeUndefined()
+    }),
+  )
+
   it.effect("imports projected messages and reserves their aggregate sequence", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -1770,6 +1856,126 @@ describe("SessionTransfer", () => {
         "user",
       ])
       expect(yield* Bus.latestSequence(db, sessionID)).toBe(4)
+    }),
+  )
+
+  it.effect("import preserves a staged revert (#3156)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Exported with revert" })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      const revert = {
+        messageID,
+        files: [{ file: "src/example.ts", patch: "@@ -1 +1 @@", status: "modified" as const, additions: 1, deletions: 2 }],
+      }
+      const imported = yield* transfer.import({
+        data: {
+          info: { ...template, id: sessionID, revert },
+          messages: [
+            { id: messageID, type: "user", text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+          ],
+        },
+        location,
+      })
+      expect(imported.revert).toMatchObject(revert)
+      expect((yield* transfer.export({ sessionID })).info.revert).toMatchObject(revert)
+
+      // A transfer with no staged revert stays revert-free.
+      const plainID = Session.ID.create()
+      const plain = yield* transfer.import({
+        data: { info: { ...template, id: plainID }, messages: [] },
+        location,
+      })
+      expect(plain.revert).toBeUndefined()
+    }),
+  )
+
+  it.effect("rolls back an import when staged revert publication fails (#3292)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({ location, title: "Fleet parent" })
+      SessionFleetContext.start({ sessionID: parent.id, environment: { FLEET_CTX_ID: "task-3292" } })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      const revert = { messageID, files: [] }
+      const data = {
+        info: { ...parent, id: sessionID, parentID: parent.id, revert },
+        messages: [
+          { id: messageID, type: "user" as const, text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+        ],
+      }
+      let failedStagedPublish = false
+      const unproject = yield* bus.project(SessionEvent.RevertEvent.Staged, (event) => {
+        if (event.data.sessionID !== sessionID) return Effect.void
+        failedStagedPublish = true
+        return Effect.die(new Error("Injected staged-revert publication failure"))
+      })
+
+      const failure = yield* Effect.exit(transfer.import({ data, location })).pipe(Effect.ensuring(unproject))
+
+      expect(failedStagedPublish).toBe(true)
+      expect(failure._tag).toBe("Failure")
+      expect(SessionFleetContext.id(sessionID)).toBeUndefined()
+      expect(SessionFleetContext.id(parent.id)).toBe("task-3292")
+      expect(
+        yield* db
+          .select({ id: SessionTable.id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toBeUndefined()
+      expect(
+        yield* db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, sessionID))
+          .all()
+          .pipe(Effect.orDie),
+      ).toEqual([])
+
+      const imported = yield* transfer.import({ data, location })
+      expect(imported.revert).toMatchObject(revert)
+      expect((yield* transfer.export({ sessionID })).messages.map((message) => message.id)).toEqual([messageID])
+      expect(SessionFleetContext.id(sessionID)).toBe("task-3292")
+      expect(yield* Bus.latestSequence(db, sessionID)).toBe(2)
+      SessionFleetContext.end(sessionID)
+      SessionFleetContext.end(parent.id)
+    }),
+  )
+
+  it.effect("import drops a staged revert whose boundary message is not imported (#3107)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location, title: "Exported with dangling revert" })
+      const sessionID = Session.ID.create()
+      const messageID = SessionMessage.ID.create()
+      // The staged revert points at a message the payload does not carry (for
+      // example one filtered out as unsettled at export). Persisting the marker
+      // would leave a dangling boundary: the next prompt admission's revert
+      // commit dies on the missing message instead of admitting the prompt.
+      const imported = yield* transfer.import({
+        data: {
+          info: {
+            ...template,
+            id: sessionID,
+            revert: { messageID: SessionMessage.ID.create(), files: [] },
+          },
+          messages: [
+            { id: messageID, type: "user", text: "Imported message", time: { created: DateTime.makeUnsafe(100) } },
+          ],
+        },
+        location,
+      })
+      expect(imported.revert).toBeUndefined()
+      expect((yield* transfer.export({ sessionID })).info.revert).toBeUndefined()
+      expect((yield* transfer.export({ sessionID })).messages.map((message) => message.id)).toEqual([messageID])
     }),
   )
 
@@ -1969,6 +2175,44 @@ describe("SessionTransfer", () => {
       expect(exit._tag).toBe("Failure")
       expect((yield* session.get(existing.id)).title).toBe("Existing")
       expect(yield* session.messages({ sessionID: existing.id })).toEqual([])
+    }),
+  )
+
+  it.effect("concurrent imports sharing a message ID yield one typed conflict and no partial rows (#3108)", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const { db } = yield* Database.Service
+      const template = yield* session.create({ location, title: "Race template" })
+      const sharedID = SessionMessage.ID.create()
+      const message = {
+        id: sharedID,
+        type: "user" as const,
+        text: "Shared",
+        time: { created: DateTime.makeUnsafe(1) },
+      }
+      const firstID = Session.ID.create()
+      const secondID = Session.ID.create()
+      const attempt = (id: Session.ID) =>
+        transfer.import({ data: { info: { ...template, id }, messages: [message] }, location }).pipe(Effect.exit)
+      const exits = yield* Effect.all([attempt(firstID), attempt(secondID)], { concurrency: "unbounded" })
+
+      expect(exits.filter((exit) => exit._tag === "Success")).toHaveLength(1)
+      const failure = exits.find((exit) => exit._tag === "Failure")
+      if (!failure || failure._tag !== "Failure") throw new Error("Expected exactly one failed import")
+      expect(Cause.squash(failure.cause)).toBeInstanceOf(SessionTransfer.MessageConflictError)
+
+      const winnerID = exits[0]!._tag === "Success" ? firstID : secondID
+      const loserID = winnerID === firstID ? secondID : firstID
+      expect((yield* session.messages({ sessionID: winnerID })).map((item) => item.id)).toEqual([sharedID])
+      expect(yield* session.get(loserID).pipe(Effect.exit)).toMatchObject({ _tag: "Failure" })
+      const rows = yield* db
+        .select({ id: SessionMessageTable.id, session_id: SessionMessageTable.session_id })
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, sharedID))
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows).toEqual([{ id: sharedID, session_id: winnerID }])
     }),
   )
 

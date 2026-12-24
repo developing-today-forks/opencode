@@ -414,16 +414,13 @@ export const layer = Layer.effect(
               if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
               // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
               // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
+              // A replaced request is converted with `fromWeb` as well: its body stays the web request's
+              // stream, so a hook-replaced body (Google AI Plan rewrites URL and headers on multimodal
+              // prompts) is never read into a full in-memory copy the way `arrayBuffer()` would.
               const sent =
                 before.request === request
                   ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
-                  : before.request.body
-                    ? HttpClientRequest.bodyUint8Array(
-                        HttpClientRequest.fromWeb(before.request),
-                        new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
-                        before.request.headers.get("content-type") ?? undefined,
-                      )
-                    : HttpClientRequest.fromWeb(before.request)
+                  : HttpClientRequest.fromWeb(before.request)
               const res = yield* handler(sent)
               const response = new Response(
                 [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),

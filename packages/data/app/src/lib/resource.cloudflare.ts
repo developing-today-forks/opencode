@@ -11,7 +11,11 @@ const bindings = env as { OG_WORKER: Fetcher; ASSETS: Fetcher }
 // The private OG Worker renders cards (services/data/og.config.ts, src/og/worker.ts).
 export async function renderOgCard(card: OgCard) {
   const response = await bindings.OG_WORKER.fetch(
-    new Request("https://og/render", { method: "POST", body: JSON.stringify(card) }),
+    new Request("https://og/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(card),
+    }),
   )
   if (!response.ok) throw new Error(`The OG Worker answered ${response.status}`)
   return new Uint8Array(await response.arrayBuffer())

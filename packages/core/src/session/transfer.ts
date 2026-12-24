@@ -139,6 +139,10 @@ const layer = Layer.effect(
               sessionID,
               ...(fleetContext.FLEET_CTX_ID === undefined ? {} : { fleetCtxID: fleetContext.FLEET_CTX_ID }),
               parentID: input.data.info.parentID,
+              // Fork ancestry is preserved exactly as exported, even when the source session is not in the
+              // destination: governance resolves the parent through `fork.sessionID` and fails typed when it
+              // is absent, rather than silently treating the import as an ungoverned top-level session.
+              fork: input.data.info.fork,
               slug: Slug.create(),
               version: app.version,
               projectID: project.id,
@@ -149,12 +153,27 @@ const layer = Layer.effect(
               model: input.data.info.model,
               metadata: input.data.info.metadata,
               permissions: input.data.info.permissions,
+              subagentPolicy: input.data.info.subagentPolicy,
               detached: input.data.info.detached,
             },
             {
               location: input.location,
               commit: (seq) =>
                 Effect.gen(function* () {
+                  // The preflight above is racy: a concurrent import under a different session ID can commit
+                  // the same message IDs first (the durable-event lock is keyed by session ID). Re-check
+                  // inside this publish transaction, which serializes writers, so the loser fails with the
+                  // typed conflict instead of a database uniqueness defect, and the rollback leaves no
+                  // partially created session, message, blob, or blob-reference rows.
+                  for (const batch of batches(messageIDs)) {
+                    const taken = yield* db
+                      .select({ id: SessionMessageTable.id })
+                      .from(SessionMessageTable)
+                      .where(inArray(SessionMessageTable.id, batch))
+                      .get()
+                      .pipe(Effect.orDie)
+                    if (taken) return yield* new MessageConflictError({ sessionID })
+                  }
                   if (messages.length > 0) {
                     if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(db, row.blobs), { discard: true })
                     const stored = media
@@ -220,6 +239,34 @@ const layer = Layer.effect(
             ),
             // A failed publication retains no fleet context for the rejected ID (#2899's rule).
             Effect.onError(() => Effect.sync(() => SessionFleetContext.end(sessionID))),
+          )
+        // A session exported with a staged revert keeps it (#3156): replay the
+        // staged-revert event so the projector restores the row's revert state
+        // exactly as a live staging would. Only replay it when the boundary
+        // message is among the imported settled messages (#3107): a marker
+        // pointing at a message the destination never stored would dangle,
+        // and the next admission's revert commit dies on the missing boundary
+        // instead of admitting the prompt. Dropping the marker keeps the
+        // imported transcript as-is rather than resurrecting a broken undo.
+        if (input.data.info.revert && settled.some((message) => message.id === input.data.info.revert?.messageID))
+          yield* bus.publish(
+            SessionEvent.RevertEvent.Staged,
+            { sessionID, revert: input.data.info.revert },
+            { location: input.location },
+          ).pipe(
+            Effect.onError(() =>
+              sessions
+                .remove(sessionID)
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logError("Failed to clean up an import after staged-revert publication failed", {
+                      sessionID,
+                      cause,
+                    }),
+                  ),
+                  Effect.ensuring(Effect.sync(() => SessionFleetContext.end(sessionID))),
+                ),
+            ),
           )
         return yield* sessions.get(sessionID).pipe(Effect.orDie)
       }),

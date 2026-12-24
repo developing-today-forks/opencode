@@ -1521,7 +1521,15 @@ describe("ModelRouteLog.observer", () => {
         {
           id: "priced",
           costs: prices,
-          usage: [Usage.make({ nonCachedInputTokens: 100, outputTokens: 20 })],
+          usage: [
+            Usage.make({
+              inputTokens: 100,
+              nonCachedInputTokens: 100,
+              outputTokens: 20,
+              cacheReadInputTokens: 0,
+              providerMetadata: { test: { arbitrary: "not part of accounting" } },
+            }),
+          ],
           expected: 0.0004,
         },
         { id: "reported", costs: prices, usage: [Usage.make({ cost: 0.75 })], expected: 0.75 },
@@ -1529,7 +1537,7 @@ describe("ModelRouteLog.observer", () => {
         { id: "missing-usage", costs: prices, usage: [], expected: null },
         { id: "empty-usage", costs: prices, usage: [Usage.make({})], expected: null },
         { id: "missing-price", costs: [], usage: [Usage.make({ nonCachedInputTokens: 100 })], expected: null },
-        { id: "measured-zero", costs: prices, usage: [Usage.make({ nonCachedInputTokens: 0 })], expected: 0 },
+        { id: "measured-zero", costs: prices, usage: [Usage.make({ nonCachedInputTokens: 0, outputTokens: 0 })], expected: 0 },
         { id: "partial", costs: prices, usage: [Usage.make({ cost: 0.1 }), undefined], expected: null },
       ]
       for (const item of cases) {
@@ -1544,6 +1552,31 @@ describe("ModelRouteLog.observer", () => {
       yield* drain
       const rows = yield* db.select().from(RouteAttemptTable).all()
       expect(rows).toHaveLength(cases.length)
+      expect(rows.find((row) => row.route_id === "priced")).toMatchObject({
+        tokens_input: 100,
+        tokens_output: 20,
+        tokens_cache_read: 0,
+        tokens_cache_write: 0,
+        tokens_reasoning: null,
+        pricing_evidence: {
+          usage: [{ inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0 }],
+          catalog: prices,
+          source: "catalog",
+        },
+      })
+      expect(rows.find((row) => row.route_id === "priced")?.pricing_evidence?.usage).toEqual([
+        { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0 },
+      ])
+      expect(rows.find((row) => row.route_id === "missing-usage")?.pricing_evidence).toEqual({
+        usage: [],
+        catalog: prices,
+      })
+      expect(rows.find((row) => row.route_id === "missing-price")?.pricing_evidence).toEqual({
+        usage: [{ nonCachedInputTokens: 100 }],
+        catalog: [],
+      })
+      expect(rows.find((row) => row.route_id === "missing-price")?.tokens_cache_write).toBeNull()
+      expect(rows.find((row) => row.route_id === "partial")?.pricing_evidence?.usage).toEqual([{ cost: 0.1 }, null])
       // Aggregates retain a known subtotal but must disclose NULL-priced requests.
       const totals = yield* ModelRouteLog.targetTotals(db, 0)
       expect(totals).toHaveLength(1)
@@ -1551,6 +1584,9 @@ describe("ModelRouteLog.observer", () => {
       const usage = yield* ModelRouteLog.targetUsage(db, 0)
       expect(usage).toHaveLength(1)
       expect(usage[0]).toMatchObject({ costUsd: 0.7504, unknownCostRequests: 4 })
+      const rollup = yield* ModelRouteLog.attemptRollup(db, { since: 0 })
+      expect(rollup).toHaveLength(1)
+      expect(rollup[0]?.tokensCombined).toBe(120) // Only one complete breakdown, with a provable zero cache-write count.
       for (const item of cases) {
         const row = rows.find((row) => row.route_id === item.id)
         expect(row).toBeDefined()
