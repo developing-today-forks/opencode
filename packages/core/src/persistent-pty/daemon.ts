@@ -383,13 +383,22 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     withRegistration(shouldStart, (current) => oneShot(current, value))
 
   const request = Effect.fnUntraced(function* (value: object, shouldStart = false) {
-    return yield* attempt(value, shouldStart).pipe(
+    // `create_pipe` carries a stable request id chosen before the first attempt (#3169).
+    // When the one-shot deadline expires the daemon may still complete the spawn, so a
+    // retry must re-present the same id: the daemon dedupes on it and returns the
+    // original process instead of starting the command a second time.
+    const isCreatePipe =
+      "op" in value && (value as { op?: unknown }).op === "create_pipe" && !("request_id" in value)
+    const enriched = isCreatePipe ? { ...value, request_id: crypto.randomUUID() } : value
+    return yield* attempt(enriched, shouldStart).pipe(
       Effect.catch((error) => {
-        if (error.kind === "registration") return attempt(value, shouldStart)
+        if (isCreatePipe && error.message.includes("request timed out"))
+          return attempt(enriched, shouldStart)
+        if (error.kind === "registration") return attempt(enriched, shouldStart)
         if (error.kind !== "connect") return Effect.fail(error)
         registration = undefined
         if (!shouldStart) return Effect.fail(error)
-        return attempt(value, true)
+        return attempt(enriched, true)
       }),
     )
   })
