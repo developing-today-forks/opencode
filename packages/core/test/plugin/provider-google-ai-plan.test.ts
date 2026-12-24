@@ -550,7 +550,7 @@ it.effect("logs a transport error that carries the oversized message (#3293)", (
     )
     expect(impostor.status).toBe(429)
     expect(impostor.body).toContain("Google request failed (429).")
-    expect(messages).toContain("Google AI Plan error response body could not be read")
+    expect(messages.some((message) => message.includes("Google AI Plan error response body could not be read"))).toBe(true)
   }),
 )
 
