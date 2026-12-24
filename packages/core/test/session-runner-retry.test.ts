@@ -16,7 +16,7 @@ import { Provider } from "@opencode/core/provider"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
-import { Clock, Duration, Effect, Result } from "effect"
+import { Clock, Duration, Effect, Fiber, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "./lib/effect"
 
@@ -89,13 +89,15 @@ describe("SessionRunnerRetry.policy", () => {
       const budget = SessionRunnerRetry.routeBudget()
       yield* budget.start
       let admitted = false
-      const prepared = yield* Effect.result(
+      const fiber = yield* Effect.result(
         budget.within(
           Effect.sleep(Duration.minutes(16)).pipe(
             Effect.tap(() => Effect.sync(() => (admitted = true))),
           ),
         ),
-      )
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust(Duration.minutes(15))
+      const prepared = yield* Fiber.join(fiber)
 
       expect(admitted).toBe(false)
       expect(Result.isFailure(prepared) && prepared.failure).toMatchObject({
