@@ -652,6 +652,31 @@ describe("RepoSearchEmbedding external data and ancestor links", () => {
           unsupported: `local embedding model snapshot has an unsupported external-data location: ${location}`,
         })
       }
+      // An external-data entry that is not valid UTF-8 is unsupported
+      // layout, not a mangled filename fingerprinting the wrong file (#3233).
+      yield* Effect.promise(() =>
+        fs.writeFile(
+          file,
+          protoBytes(
+            7,
+            protoBytes(
+              5,
+              Buffer.concat([
+                protoBytes(13, Buffer.concat([protoBytes(1, "location"), protoBytes(2, Buffer.from([0xff, 0xfe]))])),
+                Buffer.concat([protoVarint(14 * 8), protoVarint(1)]),
+              ]),
+            ),
+          ),
+        ),
+      )
+      const utf8Stat = yield* Effect.promise(() => fs.stat(file, { bigint: true }))
+      const utf8Identity = `${utf8Stat.dev}:${utf8Stat.ino}:${utf8Stat.size}:${utf8Stat.mtimeNs}:${utf8Stat.ctimeNs}`
+      expect(
+        yield* Effect.promise(() => RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", utf8Identity)),
+      ).toEqual({
+        unsupported:
+          "local embedding model snapshot has an unsupported external-data layout: external-data entry is not valid UTF-8",
+      })
       const swapped = yield* Effect.promise(() =>
         RepoSearchEmbedding.declaredExternalFiles(file, "model.onnx", "0:0:0:0:0").then(
           () => undefined,

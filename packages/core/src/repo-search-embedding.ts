@@ -394,7 +394,7 @@ export async function declaredExternalFiles(
   for (const location of locations) {
     if (
       !location ||
-      location.includes("\u0000") ||
+      location.includes("^@") ||
       location.includes("\\") ||
       location.startsWith("/") ||
       /^[A-Za-z]:/.test(location) ||
@@ -555,8 +555,16 @@ async function readEntry(
       if (length.value > 4096) throw new UnsupportedExternalLayout("external-data entry is too large")
       const bytes = Buffer.alloc(length.value)
       await handle.read(bytes, 0, length.value, offset)
-      if (field === 1) key = bytes.toString("utf8")
-      else value = bytes.toString("utf8")
+      // Invalid UTF-8 must not silently mangle into a different filename
+      // (U+FFFD substitution) that fingerprints the wrong companion (#3233).
+      let decoded: string
+      try {
+        decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
+      } catch {
+        throw new UnsupportedExternalLayout("external-data entry is not valid UTF-8")
+      }
+      if (field === 1) key = decoded
+      else value = decoded
     }
     offset = fieldEnd
   }

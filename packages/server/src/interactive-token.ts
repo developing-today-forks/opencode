@@ -25,7 +25,9 @@ const canonical = (value: string | undefined) => value?.trim() ?? ""
 // A token is presented as an HTTP header value: only printable ASCII can be
 // presented faithfully (Headers refuses CR/LF outright and cannot carry
 // non-ASCII), so anything else is invalid, not merely unusual (#3227).
-const presentable = (token: string) => /^[!-~]+$/.test(token)
+// A short token is guessable by the very agent the gate excludes: generated
+// tokens are 43 chars, and anything under 16 is not a credential (#3227).
+const presentable = (token: string) => token.length >= 16 && /^[!-~]+$/.test(token)
 
 /**
  * Launcher helper: mint a per-launch token into `env` when none is configured
@@ -40,7 +42,7 @@ export function ensureInteractiveToken(
   const existing = canonical(env[INTERACTIVE_TOKEN_ENV])
   if (existing) {
     if (!presentable(existing))
-      throw new Error("configured interactive token is not printable ASCII")
+      throw new Error("configured interactive token is not printable ASCII of at least 16 characters")
     return existing
   }
   const token = canonical(generate())

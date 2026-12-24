@@ -145,6 +145,32 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
 })
 
+test("invalid contextTokens neither zero recorded tokens nor select the smallest tier (#3212)", () => {
+  const tiered = [
+    {
+      input: Money.USDPerMillionTokens.make(3),
+      output: Money.USDPerMillionTokens.make(15),
+      cache: { read: Money.USDPerMillionTokens.make(0.3), write: Money.USDPerMillionTokens.make(3.75) },
+    },
+    {
+      tier: { type: "context" as const, size: 200_000 },
+      input: Money.USDPerMillionTokens.make(6),
+      output: Money.USDPerMillionTokens.make(22.5),
+      cache: { read: Money.USDPerMillionTokens.make(0.6), write: Money.USDPerMillionTokens.make(7.5) },
+    },
+  ]
+  for (const contextTokens of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
+    const recorded = SessionUsage.record(
+      new Usage({ nonCachedInputTokens: 40_000, cacheReadInputTokens: 200_000, outputTokens: 1_000, contextTokens }),
+      tiered,
+    )
+    expect(recorded.tokens).toEqual({ input: 40_000, output: 1_000, reasoning: 0, cache: { read: 200_000, write: 0 } })
+    // Billed prompt is 240k, so the >200k tier applies as if contextTokens were absent.
+    expect(recorded.cost).toBeCloseTo(0.3825, 10)
+    expect(recorded.costKnown).toBe(true)
+  }
+})
+
 test("unpriced usage records costKnown=false, distinct from a reported or catalog zero (#3212)", () => {
   const unknown = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), [])
   expect(unknown.cost).toBe(Money.USD.zero)

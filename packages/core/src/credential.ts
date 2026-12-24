@@ -50,6 +50,15 @@ export const expiring = (value: OAuth, now: number, margin: Duration.Input = Dur
 export const isSessionCookie = (value: Value): value is SessionCookie => value.type === "session-cookie"
 
 /**
+ * A session cookie is presented as a Cookie header value: control characters
+ * (CR/LF above all) or non-ASCII bytes can never be presented faithfully and
+ * CR/LF would inject headers into the provider call, so such a value is not
+ * a credential the store may hold (#2490). Spaces and semicolons are normal
+ * cookie syntax and stay allowed.
+ */
+export const presentableCookie = (cookie: string) => /^[\x20-\x7e]+$/.test(cookie.trim())
+
+/**
  * The value as the generic credential read path may present it. A session cookie is a
  * provider-only credential (code#5060): the server holds the cookie so it can perform
  * the provider's calls itself, and generic readers receive metadata only — type,
@@ -244,6 +253,10 @@ const layer = Layer.effect(
         // credential, displacing the real one. Refuse before any write.
         if (input.value.type === "session-cookie" && input.value.cookie.trim() === "")
           return yield* Effect.die(new Error("cannot create a session-cookie credential with a blank cookie"))
+        if (input.value.type === "session-cookie" && !presentableCookie(input.value.cookie))
+          return yield* Effect.die(
+            new Error("cannot create a session-cookie credential with a header-unsafe cookie"),
+          )
         const credential = new Info({
           id: input.id ?? ID.create(),
           integrationID: input.integrationID,
@@ -351,6 +364,10 @@ const layer = Layer.effect(
                 // not clobber the stored credential with an empty secret (#2490).
                 undefined
         }
+        // A header-unsafe cookie (CR/LF/control/non-ASCII) is never stored:
+        // it would inject headers into the provider call (#2490). The stored
+        // credential is preserved; a label change in the same update applies.
+        if (value?.type === "session-cookie" && !presentableCookie(value.cookie)) value = undefined
         if (value === undefined && (updates.label === undefined || updates.label === credential.label)) {
           yield* Effect.logWarning("credential update skipped", { credentialID: id, reason: "blank_cookie" })
           return
