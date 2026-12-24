@@ -63,7 +63,12 @@ export const redactedValue = (value: Value): Value =>
         cookie: "",
         workspaceID: value.workspaceID,
         ...(value.quotaOnly === undefined ? {} : { quotaOnly: value.quotaOnly }),
-        ...(value.metadata === undefined ? {} : { metadata: value.metadata }),
+        // Metadata is an arbitrary record an importer controls; passing it through
+        // verbatim would let a secret stashed there ride the generic read path.
+        // Only the known-safe externalRefresh flag survives redaction (#2490).
+        ...(typeof value.metadata?.[externalRefreshMetadataKey] === "boolean"
+          ? { metadata: { [externalRefreshMetadataKey]: value.metadata[externalRefreshMetadataKey] } }
+          : {}),
       })
     : value
 

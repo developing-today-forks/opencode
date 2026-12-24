@@ -345,6 +345,22 @@ describe("Credential", () => {
         metadata: { externalRefresh: true },
       })
       expect(JSON.stringify(redacted)).not.toContain("fixture-cookie")
+      // Arbitrary metadata must not ride the generic read path: a secret stashed
+      // there is dropped, only the known-safe externalRefresh flag survives.
+      const laden = Credential.SessionCookie.make({
+        type: "session-cookie",
+        cookie: "fixture-cookie",
+        workspaceID: "wrk_fixture",
+        metadata: { externalRefresh: true, cookie: "fixture-cookie", note: "fixture-cookie" },
+      })
+      const ladenRedacted = Credential.redactedValue(laden)
+      expect(ladenRedacted).toEqual({
+        type: "session-cookie",
+        cookie: "",
+        workspaceID: "wrk_fixture",
+        metadata: { externalRefresh: true },
+      })
+      expect(JSON.stringify(ladenRedacted)).not.toContain("fixture-cookie")
       expect(Credential.isSessionCookie(value)).toBeTrue()
       expect(Credential.isSessionCookie(redacted)).toBeTrue()
 

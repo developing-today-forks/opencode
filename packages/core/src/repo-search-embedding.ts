@@ -313,7 +313,7 @@ async function prepare(
       if (!entry.real || !entry.identity) return [entry.name, null]
       const cached = digests.get(entry.real)
       if (cached?.identity === entry.identity) return [entry.name, cached.digest]
-      const digest = await sha256File(entry.real)
+      const digest = await sha256SnapshotFile(entry.real, entry.identity)
       digests.set(entry.real, { identity: entry.identity, digest })
       return [entry.name, digest]
     }),
@@ -329,14 +329,33 @@ async function prepare(
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex")
 
-const sha256File = (file: string) =>
-  new Promise<string>((resolve, reject) => {
+/**
+ * Hashes a snapshot file through an open descriptor pinned to the observed
+ * object (#3233): the path is opened once, the descriptor is fstat-checked
+ * against the observed identity before and after reading, and bytes come
+ * from that descriptor — a path swapped A->B->A while hashing can no longer
+ * poison the digest cache with B's bytes under A's identity, and an in-place
+ * mutation during the read (ctime moves even if mtime is restored) refuses
+ * instead of digesting a torn file.
+ */
+export async function sha256SnapshotFile(file: string, expectedIdentity: string): Promise<string> {
+  const handle = await fs.open(file, "r")
+  try {
+    const identity = async () => {
+      const stat = await handle.stat({ bigint: true })
+      return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+    }
+    if ((await identity()) !== expectedIdentity)
+      throw new Error(`${SNAPSHOT_CHANGED} while it was fingerprinted: ${file}`)
     const digest = createHash("sha256")
-    createReadStream(file)
-      .on("data", (piece) => digest.update(piece))
-      .on("error", reject)
-      .on("end", () => resolve(digest.digest("hex")))
-  })
+    for await (const piece of createReadStream(file, { fd: handle.fd, autoClose: false })) digest.update(piece)
+    if ((await identity()) !== expectedIdentity)
+      throw new Error(`${SNAPSHOT_CHANGED} while it was fingerprinted: ${file}`)
+    return digest.digest("hex")
+  } finally {
+    await handle.close()
+  }
+}
 
 class UnsupportedExternalLayout extends Error {}
 
