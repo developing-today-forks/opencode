@@ -239,6 +239,15 @@ const layer = Layer.effect(
             // A failed publication retains no fleet context for the rejected ID (#2899's rule).
             Effect.onError(() => Effect.sync(() => SessionFleetContext.end(sessionID))),
           )
+        // A session exported with a staged revert keeps it (#3156): replay the
+        // staged-revert event so the projector restores the row's revert state
+        // exactly as a live staging would.
+        if (input.data.info.revert)
+          yield* bus.publish(
+            SessionEvent.RevertEvent.Staged,
+            { sessionID, revert: input.data.info.revert },
+            { location: input.location },
+          )
         return yield* sessions.get(sessionID).pipe(Effect.orDie)
       }),
     })
