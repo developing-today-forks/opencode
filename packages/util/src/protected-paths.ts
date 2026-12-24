@@ -194,11 +194,31 @@ export function realAccountHome(): string {
 
 const MAX_SYMLINK_HOPS = 40
 
+/** Probe-error policy (#3259): only ENOENT/ENOTDIR mean "the component
+ * does not exist". Every other filesystem probe error (EACCES, ELOOP,
+ * ENAMETOOLONG, …) is ambiguous — the component may be a symlink, a
+ * hardlink alias, or a protected target the probe could not inspect —
+ * so probes in this module fail closed with ProtectedPathError instead
+ * of silently treating the path as unprotected. */
+function isMissingPathError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR")
+  )
+}
+
+function probeFailure(target: string, operation: string, error: unknown): ProtectedPathError {
+  const code = error instanceof Error && "code" in error ? String(error.code) : "unknown error"
+  return new ProtectedPathError(target, `cannot ${operation} (${code}); failing closed`)
+}
+
 function nativeRealpath(existing: string): string {
   try {
     return typeof realpathSync.native === "function" ? realpathSync.native(existing) : realpathSync(existing)
-  } catch {
-    return existing
+  } catch (error) {
+    if (isMissingPathError(error)) return existing
+    throw probeFailure(existing, "resolve the existing path prefix", error)
   }
 }
 
@@ -222,9 +242,12 @@ export function canonical(file: string): string {
       let info
       try {
         info = lstatSync(next)
-      } catch {
-        // Component does not exist yet: recover native on-disk casing for the existing prefix
-        // and append the remaining lexical segments.
+      } catch (error) {
+        // Only a missing component means "does not exist yet": recover native on-disk
+        // casing for the existing prefix and append the remaining lexical segments.
+        // Any other probe error fails closed (#3259) — the component could be a
+        // symlink this probe never expanded.
+        if (!isMissingPathError(error)) throw probeFailure(file, `inspect path component ${next}`, error)
         return path.join(nativeRealpath(prefix), ...segments.slice(index))
       }
       if (info.isSymbolicLink()) {
@@ -340,22 +363,31 @@ function collectAncestors(target: string, stopRoots: ReadonlySet<string>): strin
 function directSymlinkTargets(directory: string): string[] {
   const targets: string[] = []
   if (!existsSync(directory)) return targets
-  try {
-    for (const entry of readdirSync(directory)) {
-      const full = path.join(directory, entry)
-      try {
-        const info = lstatSync(full)
-        if (!info.isSymbolicLink()) continue
-        const resolved = canonical(full)
-        // Always protect the exact canonical symlink target (even under ~/.config/nix)
-        // without ever denying its unrelated parent repository.
-        if (resolved !== full) targets.push(resolved)
-      } catch {
-        // Ignore unreadable entries.
-      }
+  // An unreadable directory fails closed (#3259): a config symlink inside
+  // it would otherwise contribute no denied target at all. An entry that
+  // vanishes mid-scan (ENOENT) is the only benign skip.
+  const entries = (() => {
+    try {
+      return readdirSync(directory)
+    } catch (error) {
+      if (isMissingPathError(error)) return []
+      throw probeFailure(directory, "list the config directory", error)
     }
-  } catch {
-    // Ignore unreadable directories.
+  })()
+  for (const entry of entries) {
+    const full = path.join(directory, entry)
+    let info
+    try {
+      info = lstatSync(full)
+    } catch (error) {
+      if (isMissingPathError(error)) continue
+      throw probeFailure(full, "inspect the config entry", error)
+    }
+    if (!info.isSymbolicLink()) continue
+    const resolved = canonical(full)
+    // Always protect the exact canonical symlink target (even under ~/.config/nix)
+    // without ever denying its unrelated parent repository.
+    if (resolved !== full) targets.push(resolved)
   }
   return targets
 }
@@ -409,8 +441,11 @@ export function activeDatabases(): ReadonlyArray<string> {
 function isLeafSymlink(file: string): boolean {
   try {
     return lstatSync(file).isSymbolicLink()
-  } catch {
-    return false
+  } catch (error) {
+    // Missing means "not a symlink"; any other probe error fails closed
+    // (#3259) instead of treating an uninspectable leaf as a plain file.
+    if (isMissingPathError(error)) return false
+    throw probeFailure(file, "inspect the path for a symlink", error)
   }
 }
 
@@ -427,7 +462,14 @@ function isSafeAllowedDir(
 ): boolean {
   const lexical = path.resolve(candidate)
   // Never allow a symlinked allowlist folder entry itself (prevents chats -> backup / data / ~ escape).
-  if (isLeafSymlink(lexical)) return false
+  // An uninspectable entry is not safe either: a probe failure denies the allowlist candidate.
+  let leafSymlink: boolean
+  try {
+    leafSymlink = isLeafSymlink(lexical)
+  } catch {
+    return false
+  }
+  if (leafSymlink) return false
   let canon: string
   try {
     canon = canonical(lexical)
@@ -685,8 +727,11 @@ function fileIdentity(file: string): string | undefined {
   try {
     const info = statSync(file)
     return `${info.dev}:${info.ino}`
-  } catch {
-    return undefined
+  } catch (error) {
+    // Missing means "no identity to match"; any other probe error fails
+    // closed (#3259) instead of skipping the inode-identity check.
+    if (isMissingPathError(error)) return undefined
+    throw probeFailure(file, "stat the path for its inode identity", error)
   }
 }
 
@@ -789,6 +834,8 @@ export function assertWritable(targetPath: string, policy: Policy): void {
   } catch (error) {
     if (error instanceof ProtectedPathError) throw error
     // ENOENT / ENOTDIR on new file creation is fine; lexical + dangling-symlink canonical + inode checks already passed.
+    // Any other stat error fails closed (#3259): the hardlink-alias check must not be skipped silently.
+    if (!isMissingPathError(error)) throw probeFailure(targetPath, "stat the path for the hardlink check", error)
   }
 }
 
