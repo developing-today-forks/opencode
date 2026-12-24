@@ -424,6 +424,8 @@ describe("MessagingTools", () => {
       const vars = yield* MessagingVars.Service
       const root = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
       const child = yield* sessions.create({ parentID: root.id })
+      let activeSessionID: Session.ID | undefined
+      const ancestorLookups = new Map<Session.ID, number>()
       const host = yield* PluginHost.make(plugins, "test")
       // Run the real reload or deletion after the hook reads the source, before it renders that session.
       let afterSourceLookup = Effect.void
@@ -434,7 +436,13 @@ describe("MessagingTools", () => {
           get: (input) =>
             host.session
               .get(input)
-              .pipe(Effect.tap(() => (input.sessionID === child.id ? afterSourceLookup : Effect.void))),
+              .pipe(
+                Effect.tap(() => {
+                  if (activeSessionID && input.sessionID !== activeSessionID)
+                    ancestorLookups.set(activeSessionID, (ancestorLookups.get(activeSessionID) ?? 0) + 1)
+                  return input.sessionID === child.id ? afterSourceLookup : Effect.void
+                }),
+              ),
         },
       })
       const responseModel = Model.ID.make("responses-model")
@@ -455,6 +463,7 @@ describe("MessagingTools", () => {
       yield* SessionInbox.promote(db, bus, child.id, "steer")
       const fork = yield* sessions.fork({ sessionID: child.id })
       const nested = yield* sessions.fork({ sessionID: fork.id })
+      const deeper = yield* sessions.fork({ sessionID: nested.id })
       const history = UserMessage.make({ role: "user", content: [TextPart.make("Inherited prefix")] })
       const prompt = UserMessage.make({ role: "user", content: [TextPart.make("New prompt")] })
       const reply = AssistantMessage.make({ role: "assistant", content: [TextPart.make("Reply")] })
@@ -463,8 +472,9 @@ describe("MessagingTools", () => {
         messages: SessionRequestMessage[] = [history, prompt],
         id = responseModel,
         hook: "context" | "compaction" | "generate" = "context",
-      ) =>
-        hooks.trigger("session", hook, {
+      ) => {
+        activeSessionID = sessionID
+        return hooks.trigger("session", hook, {
           sessionID,
           model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id }),
           agent: toolIdentity.agent,
@@ -473,17 +483,20 @@ describe("MessagingTools", () => {
           options: {},
           tools: {},
         })
+      }
 
       const source = yield* request(child.id)
       expect(source.system[1]?.text).toContain(`Session ID: ${child.id}.`)
       expect(source.messages).toEqual([history, prompt])
-      for (const current of [fork, nested]) {
+      for (const current of [fork, nested, deeper]) {
         const notice = UserMessage.make({
           id: ForkNoticePlugin.messageID(current.id),
           role: "user",
           content: [TextPart.make("Fork notice")],
         })
         const prepared = yield* request(current.id, [history, notice, prompt])
+        const lookupsAfterFirstRequest = ancestorLookups.get(current.id) ?? 0
+        expect(lookupsAfterFirstRequest).toBe(current.id === fork.id ? 1 : current.id === nested.id ? 2 : 3)
         expect(prepared.system).toEqual(source.system)
         expect(prepared.messages).toEqual([
           history,
@@ -495,6 +508,9 @@ describe("MessagingTools", () => {
           prompt,
         ])
         const continuation = yield* request(current.id, [history, notice, prompt, reply])
+        // The walk is bounded (#3308): a second request repeats at most the
+        // same capped number of ancestor lookups, never an unbounded chain.
+        expect(ancestorLookups.get(current.id) ?? 0).toBe(lookupsAfterFirstRequest * 2)
         expect(continuation.messages).toEqual([...prepared.messages, reply])
         const other = yield* request(current.id, [history, notice, prompt], chatModel)
         expect(other.system[1]?.text).toContain(`Session ID: ${current.id}.`)

@@ -222,6 +222,31 @@ export const Plugin = {
     // Every session starts with the session-start line (by default its creation date, time and
     // timezone). It is rendered from facts fixed at creation, so the system prompt stays cacheable,
     // and it is added to every request kind so warm-up requests share the same prefix.
+    // Bound the fork-ancestor walk (#3308): context hooks run on every turn, so a
+    // deeply forked session must not pay an unbounded chain of sequential session
+    // loads per request. Past the cap, fall back to the nearest resolved ancestor.
+    const maxForkDepth = 32
+    const forkRoot = (current: SessionSchema.Info) =>
+      Effect.gen(function* () {
+        let source = current
+        const seen = new Set([current.id])
+        let depth = 0
+        while (source.fork && depth < maxForkDepth && !seen.has(source.fork.sessionID)) {
+          const parent = yield* ctx.session
+            .get({ sessionID: source.fork.sessionID })
+            .pipe(Effect.orElseSucceed(() => undefined))
+          if (
+            !parent ||
+            parent.location.directory !== current.location.directory ||
+            parent.location.workspaceID !== current.location.workspaceID
+          )
+            break
+          seen.add(parent.id)
+          source = parent
+          depth++
+        }
+        return source
+      })
     const sessionStart = (event: SessionHooks["context"], inherit = false) =>
       Effect.gen(function* () {
         const noticeID =
@@ -248,22 +273,8 @@ export const Plugin = {
             event.system.push(SystemPart.make(text))
             return
           }
-          const seen = new Set([current.id])
-          let source = current
           // A fork inherits its source's prefix. Follow fork links only: a regular child starts its own prefix.
-          while (source.fork && !seen.has(source.fork.sessionID)) {
-            const parent = yield* ctx.session
-              .get({ sessionID: source.fork.sessionID })
-              .pipe(Effect.orElseSucceed(() => undefined))
-            if (
-              !parent ||
-              parent.location.directory !== current.location.directory ||
-              parent.location.workspaceID !== current.location.workspaceID
-            )
-              break
-            seen.add(parent.id)
-            source = parent
-          }
+          const source = yield* forkRoot(current)
           const inherited =
             source.id === current.id
               ? undefined
