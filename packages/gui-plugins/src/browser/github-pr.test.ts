@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { createGitHubPRCache, decodeGitHubPR, parseGitHubPR, type PullRequestRef } from "./github-pr"
+import {
+  createGitHubPRCache,
+  decodeGitHubPR,
+  fetchGitHubPR,
+  GITHUB_PR_RESPONSE_MAX_BYTES,
+  parseGitHubPR,
+  type PullRequestRef,
+} from "./github-pr"
 
 describe("parseGitHubPR", () => {
   test("parses valid GitHub PR URLs including subpaths", () => {
@@ -44,6 +51,93 @@ describe("decodeGitHubPR", () => {
       title: "Dropped",
     })
     expect(decodeGitHubPR(JSON.stringify({ message: "Not Found" }))).toBeUndefined()
+  })
+})
+
+describe("fetchGitHubPR", () => {
+  const ref: PullRequestRef = { owner: "anomalyco", repo: "opencode", number: 42, key: "anomalyco/opencode#42" }
+  const realFetch = globalThis.fetch
+
+  const stubFetch = (impl: typeof fetch, run: () => Promise<void>) => async () => {
+    globalThis.fetch = impl
+    try {
+      await run()
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  }
+
+  test("decodes a normal response and passes an abort signal to fetch", async () => {
+    let seenSignal: AbortSignal | null | undefined
+    await stubFetch(
+      async (_input, init) => {
+        seenSignal = init?.signal
+        return new Response(JSON.stringify({ state: "open", draft: false, merged: false, title: "Fix bug" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      },
+      async () => {
+        await expect(fetchGitHubPR(ref)).resolves.toEqual({ status: "open", title: "Fix bug" })
+        expect(seenSignal).toBeInstanceOf(AbortSignal)
+      },
+    )
+  })
+
+  test("settles as undefined when the body never settles, within the deadline", async () => {
+    let body: ReadableStream<Uint8Array> | null = null
+    let cancelled = false
+    await stubFetch(
+      async () => {
+        const response = new Response(
+          new ReadableStream<Uint8Array>({
+            start() {
+              // A stalled body: no chunk ever arrives and the stream never closes.
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { status: 200 },
+        ),
+        body = response.body
+        return response
+      },
+      async () => {
+        const started = Date.now()
+        await expect(fetchGitHubPR(ref, 25)).resolves.toBeUndefined()
+        expect(Date.now() - started).toBeLessThan(5_000)
+        expect(cancelled).toBe(true)
+        expect(body?.locked).toBe(false)
+      },
+    )
+  })
+
+  test("rejects a streamed over-cap body without reading it fully", async () => {
+    let pulls = 0
+    let cancelled = false
+    await stubFetch(
+      async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              pulls += 1
+              controller.enqueue(new Uint8Array(64 * 1024))
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+          { status: 200 },
+        ),
+      async () => {
+        await expect(fetchGitHubPR(ref)).resolves.toBeUndefined()
+        expect(cancelled).toBe(true)
+        // The cap is crossed after 17 chunks of 64 KiB; a full buffer-then-check
+        // read would keep pulling far beyond that.
+        expect(pulls).toBeLessThanOrEqual(GITHUB_PR_RESPONSE_MAX_BYTES / (64 * 1024) + 2)
+      },
+    )
   })
 })
 

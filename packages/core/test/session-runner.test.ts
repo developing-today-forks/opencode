@@ -97,6 +97,7 @@ import { Location } from "@opencode/core/location"
 import { Provider } from "@opencode/core/provider"
 import {
   Cause,
+  Clock,
   Context,
   DateTime,
   Deferred,
@@ -1638,6 +1639,197 @@ describe("SessionRunnerLLM", () => {
     expect(requestedModels(s).slice(0, 3)).toEqual(["fake-model", "fake-model", "replacement"])
     expect(JSON.stringify(requireAssistant(yield* s.messages))).toContain("recovered on the backup")
   })
+
+  const alternateOnFailure = Effect.fnUntraced(function* (s: Scenario) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    const backup = SessionRunnerModel.resolved(replacementModel, {
+      ...poolMemberOptions,
+      routing: { ...poolRouting("replacement", undefined, 2), autonomy: "fixed" },
+    })
+    // The fallback walk is finite. Retrying its last member reloads context, which selects the primary again.
+    s.routing = { ...poolRouting("fake-model", backup), autonomy: "fixed" }
+  })
+  const requestBodyTimeout = () =>
+    new AIError({
+      reason: new ProviderInternalError({
+        message: "Timed out reading request body",
+        http: new HttpContext({ url: "https://provider.test", status: 408, headers: {} }),
+      }),
+    })
+
+  scenario("caps attempts when request-body timeouts alternate between route members", function* (s) {
+    ModelRoute.resetHealth()
+    yield* alternateOnFailure(s)
+    yield* s.admit("Say something")
+    yield* s.llm.push(...Array.from({ length: 16 }, () => TestLLM.failAfter(requestBodyTimeout())))
+    yield* s.llm.always(TestLLM.text("unexpected request beyond the attempt limit", "sentinel"))
+    const result = yield* Effect.result(s.resume)
+
+    // Both targets stay eligible. The seventeenth request would succeed, so an unbounded walk fails this oracle
+    // without depending on Bun's timeout. The published terminal must agree with the runner's failure.
+    expect(requestedModels(s)).toEqual(Array.from({ length: 8 }, () => ["fake-model", "replacement"]).flat())
+    expect(result).toMatchObject({
+      _tag: "Failure",
+      failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("16 attempts") } },
+    })
+    expect((yield* s.context).at(-1)).toMatchObject({
+      type: "assistant",
+      finish: "error",
+      error: { type: "retry-budget-exhausted" },
+    })
+  })
+
+  scenario("caps attempts while preserving a content-filter finish on the last request", function* (s) {
+    ModelRoute.resetHealth()
+    yield* alternateOnFailure(s)
+    yield* s.admit("Say something")
+    yield* s.llm.push(
+      ...Array.from({ length: 15 }, () => TestLLM.failAfter(requestBodyTimeout())),
+      TestLLM.complete({ reason: "content-filter", detail: "Output flagged." }),
+    )
+    yield* s.llm.always(TestLLM.text("unexpected request beyond the attempt limit", "sentinel"))
+    const failure = yield* s.resume.pipe(Effect.flip)
+
+    expect(s.requests).toHaveLength(16)
+    const error = { type: "provider.content-filter", message: "Provider blocked the response: Output flagged." }
+    expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "content-filter", error })
+    expect(failure).toMatchObject({ error })
+  })
+
+  scenario("caps elapsed time across route members that time out reading the request body", function* (s) {
+    ModelRoute.resetHealth()
+    yield* alternateOnFailure(s)
+    const recorded: ModelRouteLog.Event[] = []
+    ModelRouteLog.setSink((event) => recorded.push(event))
+    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
+    yield* s.admit("Say something")
+    const slowFailure = Stream.fromEffect(Effect.sleep("8 minutes")).pipe(
+      Stream.flatMap(() => TestLLM.failAfter(requestBodyTimeout())),
+    )
+    const stopped = yield* Deferred.make<number>()
+    yield* s.llm.push(
+      slowFailure,
+      slowFailure.pipe(
+        Stream.ensuring(Clock.currentTimeMillis.pipe(Effect.flatMap((time) => Deferred.succeed(stopped, time)))),
+      ),
+      TestLLM.text("unexpected request after the deadline", "sentinel"),
+    )
+    const started = yield* Clock.currentTimeMillis
+    const run = yield* Effect.result(s.resume).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* s.llm.wait(1)
+    yield* TestClock.adjust("8 minutes")
+    yield* s.llm.wait(2)
+    yield* TestClock.adjust("7 minutes")
+    yield* TestClock.adjust("1 minute")
+    const result = yield* Fiber.join(run)
+
+    // At 15 minutes the second request is still in flight. Its 408 would arrive a minute later.
+    expect(requestedModels(s)).toEqual(["fake-model", "replacement"])
+    expect((yield* Deferred.await(stopped)) - started).toBe(15 * 60_000)
+    expect(recorded.flatMap((event) => event.kind === "attempt" ? [event.row.outcome] : [])).toEqual([
+      "failure",
+      "interrupted",
+    ])
+    expect(result).toMatchObject({
+      _tag: "Failure",
+      failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("15 minutes") } },
+    })
+  })
+
+  for (const kind of ["failover", "hedge"] as const) {
+    scenario(`caps elapsed time while preparing a ${kind} request`, function* (s) {
+      ModelRoute.resetHealth()
+      const backup = SessionRunnerModel.resolved(replacementModel, poolMemberOptions)
+      s.routing = {
+        ...poolRouting("fake-model", backup),
+        autonomy: "fixed",
+        ...(kind === "hedge" ? { hedgeAfterMs: 1 } : {}),
+      }
+      const preparing = yield* Deferred.make<void>()
+      const stopped = yield* Deferred.make<number>()
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "model.request", (event) =>
+        event.kind === "primary" && event.model.id === "replacement"
+          ? Deferred.succeed(preparing, undefined).pipe(
+              Effect.andThen(Effect.sleep("16 minutes")),
+              Effect.ensuring(Clock.currentTimeMillis.pipe(Effect.flatMap((time) => Deferred.succeed(stopped, time)))),
+            )
+          : Effect.void,
+      )
+      yield* s.admit("Say something")
+      yield* s.llm.push(
+        kind === "hedge" ? Stream.fromEffect(Effect.never) : TestLLM.failAfter(requestBodyTimeout()),
+        TestLLM.text("unsent backup", "sentinel"),
+      )
+      const started = yield* Clock.currentTimeMillis
+      const run = yield* Effect.result(s.resume).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* s.llm.wait(1)
+      if (kind === "hedge") yield* TestClock.adjust("1 millis")
+      yield* Deferred.await(preparing)
+      yield* TestClock.adjust("15 minutes")
+      yield* TestClock.adjust("2 minutes")
+      const result = yield* Fiber.join(run)
+
+      expect((yield* Deferred.await(stopped)) - started).toBe(15 * 60_000)
+      expect(requestedModels(s)).toEqual(["fake-model"])
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("15 minutes") } },
+      })
+    })
+  }
+
+  for (const kind of ["overflow", "automatic compaction after failover"] as const) {
+    scenario(`caps elapsed time during ${kind}`, function* (s) {
+      ModelRoute.resetHealth()
+      yield* setupOverflowRecovery(s)
+      const backup = SessionRunnerModel.resolved(compactModel, {
+        ...poolMemberOptions,
+        limit: { context: 4_000, output: 50 },
+      })
+      s.routing = { ...poolRouting("recovery", kind === "overflow" ? undefined : backup), autonomy: "fixed" }
+      const rejected =
+        kind === "overflow"
+          ? providerRejected({ message: "prompt too long", classification: "context-overflow" })
+          : requestBodyTimeout()
+      const stopped = yield* Deferred.make<number>()
+      yield* s.llm.push(
+        Stream.fromEffect(Effect.sleep("8 minutes")).pipe(Stream.flatMap(() => TestLLM.failAfter(rejected))),
+        Stream.fromEffect(Effect.sleep("8 minutes")).pipe(
+          Stream.flatMap(() => Stream.fromIterable(TestLLM.text("## Objective\n- Late summary", "summary"))),
+          Stream.ensuring(Clock.currentTimeMillis.pipe(Effect.flatMap((time) => Deferred.succeed(stopped, time)))),
+        ),
+        TestLLM.text("unexpected request after the deadline", "sentinel"),
+      )
+      yield* s.admit("Continue")
+      const started = yield* Clock.currentTimeMillis
+      const run = yield* Effect.result(s.resume).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* s.llm.wait(2)
+      yield* TestClock.adjust("8 minutes")
+      yield* s.llm.wait(3)
+      yield* TestClock.adjust("7 minutes")
+      yield* TestClock.adjust("1 minute")
+      const result = yield* Fiber.join(run)
+
+      // The summary would finish at minute 16. The routed deadline cancels it at minute 15
+      // and the compaction's interruption finalizer must still settle its message.
+      expect(s.requests).toHaveLength(2)
+      expect((yield* Deferred.await(stopped)) - started).toBe(15 * 60_000)
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { error: { type: "retry-budget-exhausted", message: expect.stringContaining("15 minutes") } },
+      })
+      expect((yield* s.context).find((message) => message.type === "compaction")).toMatchObject({
+        status: "failed",
+        error: { type: "compaction.interrupted" },
+      })
+    })
+  }
 
   // Oracle: #2991 — a deterministic rejection keeps failing without a retry, on
   // any leg. The per-leg budget must not turn a 400 into a retried request.

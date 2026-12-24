@@ -1,16 +1,19 @@
 export * as MessagingTools from "./messaging.js"
 
-import { SystemPart, ToolFailure } from "@opencode/ai/effect"
+import { SystemMessage, SystemPart, TextPart, ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import { Provider } from "@opencode/schema/provider"
 import { Effect, Ref, Schema, Stream } from "effect"
-import type { ConfigMessaging } from "@opencode/schema/config/messaging"
+import { ConfigMessaging } from "@opencode/schema/config/messaging"
 import { Config, reloadsSections } from "../../config.js"
+import { CopilotModels } from "../../github-copilot/models.js"
 import { Messaging } from "../../messaging.js"
 import { MessagingEmbedding } from "../../messaging/embedding.js"
 import { MessagingTemplate } from "../../messaging/template.js"
 import { MessagingVars } from "../../messaging/vars.js"
 import { Model } from "../../model.js"
+import { ForkNoticePlugin } from "../../plugin/fork-notice.js"
 import { SessionSchema } from "../../session/schema.js"
 
 const TOPIC =
@@ -219,14 +222,73 @@ export const Plugin = {
     // Every session starts with the session-start line (by default its creation date, time and
     // timezone). It is rendered from facts fixed at creation, so the system prompt stays cacheable,
     // and it is added to every request kind so warm-up requests share the same prefix.
-    const sessionStart = (event: SessionHooks["context"]) =>
-      vars.sessionStart(event.sessionID).pipe(
-        Effect.map((text) => {
-          if (text && text.trim() !== "") event.system.push(SystemPart.make(text))
-        }),
-        Effect.catchTag("Messaging.TemplateError", () => Effect.void),
-      )
-    yield* ctx.session.hook("context", sessionStart)
+    const sessionStart = (event: SessionHooks["context"], inherit = false) =>
+      Effect.gen(function* () {
+        const noticeID =
+          inherit && event.model.providerID === Provider.ID.githubCopilot
+            ? ForkNoticePlugin.messageID(event.sessionID)
+            : undefined
+        const notice = noticeID
+          ? event.messages.findIndex((message) => message.role === "user" && message.id === noticeID)
+          : -1
+        // Use the same config for both renders so a reload cannot introduce a custom source template mid-request.
+        const config =
+          notice >= 0 &&
+          (yield* models.get(event.model.providerID, event.model.id))?.package === CopilotModels.packages.responses
+            ? ((yield* vars.config(ctx.location.directory)) ?? new ConfigMessaging.Info({}))
+            : undefined
+        const text = yield* vars.sessionStart(event.sessionID, config)
+        if (!text?.trim()) return
+
+        if (config && config.session_start === undefined) {
+          const current = yield* ctx.session
+            .get({ sessionID: event.sessionID })
+            .pipe(Effect.orElseSucceed(() => undefined))
+          if (!current?.fork) {
+            event.system.push(SystemPart.make(text))
+            return
+          }
+          const seen = new Set([current.id])
+          let source = current
+          // A fork inherits its source's prefix. Follow fork links only: a regular child starts its own prefix.
+          while (source.fork && !seen.has(source.fork.sessionID)) {
+            const parent = yield* ctx.session
+              .get({ sessionID: source.fork.sessionID })
+              .pipe(Effect.orElseSucceed(() => undefined))
+            if (
+              !parent ||
+              parent.location.directory !== current.location.directory ||
+              parent.location.workspaceID !== current.location.workspaceID
+            )
+              break
+            seen.add(parent.id)
+            source = parent
+          }
+          const inherited =
+            source.id === current.id
+              ? undefined
+              : yield* vars
+                  .sessionStart(source.id, config)
+                  .pipe(Effect.catchTag("Messaging.TemplateError", () => Effect.undefined))
+          if (inherited?.trim()) {
+            event.system.push(SystemPart.make(inherited))
+            if (inherited !== text) {
+              // Keep the update next to the notice across steps, after inherited history and before fork activity.
+              event.messages.splice(
+                notice,
+                0,
+                SystemMessage.make({
+                  role: "system",
+                  content: [TextPart.make(`Current fork session (supersedes the source session above):\n${text}`)],
+                }),
+              )
+            }
+            return
+          }
+        }
+        event.system.push(SystemPart.make(text))
+      }).pipe(Effect.catchTag("Messaging.TemplateError", () => Effect.void))
+    yield* ctx.session.hook("context", (event) => sessionStart(event, true))
     yield* ctx.session.hook("compaction", sessionStart)
     yield* ctx.session.hook("generate", sessionStart)
 

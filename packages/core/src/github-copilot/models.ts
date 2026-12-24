@@ -255,7 +255,7 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
 
 type Endpoint = "messages" | "responses" | "chat"
 
-const PACKAGES = {
+export const packages = {
   messages: "@opencode/ai/providers/anthropic",
   responses: "@opencode/ai/providers/openai-compatible-responses",
   chat: "@opencode/ai/providers/openai-compatible",
@@ -266,7 +266,7 @@ export function routeFor(modelID: string, advertised: Endpoint | undefined, root
   const selected = advertised ?? fallbackEndpoint(modelID)
   return {
     endpoint: selected,
-    package: PACKAGES[selected],
+    package: packages[selected],
     // Copilot serves Anthropic Messages under /v1 and its OpenAI APIs at the root.
     baseURL: selected === "messages" ? `${root}/v1` : root,
   }

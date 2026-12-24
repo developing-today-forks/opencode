@@ -14,6 +14,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Form } from "@opencode/core/form"
 import { Generate } from "@opencode/core/generate"
+import { CopilotModels } from "@opencode/core/github-copilot/models"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -27,6 +28,7 @@ import { Model } from "@opencode/core/model"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { ForkNoticePlugin } from "@opencode/core/plugin/fork-notice"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
@@ -36,6 +38,7 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { PushWatcher } from "@opencode/core/push/watcher"
 import { Session } from "@opencode/core/session"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { Skill } from "@opencode/core/skill"
 import { SkillDiscovery } from "@opencode/core/skill/discovery"
 import { Tool } from "@opencode/core/tool"
@@ -51,8 +54,11 @@ import { Npm } from "@opencode/util/npm"
 import { Document, Event as ConfigEvent, Info } from "@opencode/schema/config"
 import { ConfigMessaging } from "@opencode/schema/config/messaging"
 import { AppProcess } from "@opencode/util/process"
+import { AssistantMessage, SystemPart, TextPart, UserMessage } from "@opencode/ai/effect"
+import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { tempLocationLayer } from "./fixture/location"
 import { emptyMcpLayer } from "./fixture/mcp"
+import { offlineModels } from "./fixture/models"
 import { App } from "@opencode/core/app"
 import { Artifact } from "@opencode/core/artifact"
 import { BlobStore } from "@opencode/core/blob-store"
@@ -86,6 +92,7 @@ const it = testEffect(
       InstructionEntry.node,
       Job.node,
       SessionStore.node,
+      SessionInbox.node,
       SharedCache.node,
       VideoGeneration.node,
       FileSystem.node,
@@ -149,6 +156,7 @@ const it = testEffect(
       ),
       Config.node.replace(config),
       Mcp.node.replace(emptyMcpLayer),
+      offlineModels,
       Generate.node.replace(
         Layer.succeed(Generate.Service, Generate.Service.of({
           text: () => Effect.succeed('["2", "1"]'),
@@ -401,6 +409,128 @@ describe("MessagingTools", () => {
       expect((yield* request(child.id)).system.map((part) => part.text)).toEqual([
         `Session started ${created} (${MessagingTemplate.timeZone()}). Session ID: ${child.id}. Parent session: ${root.id}. Root session: ${root.id}.`,
       ])
+    }),
+  )
+
+  it.effect("keeps inherited Copilot instructions ahead of fork-specific session details", () =>
+    Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      const sessions = yield* Session.Service
+      const db = (yield* Database.Service).db
+      const bus = yield* Bus.Service
+      const hooks = yield* PluginHooks.Service
+      const providers = yield* Provider.Service
+      const location = yield* Location.Service
+      const vars = yield* MessagingVars.Service
+      const root = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+      const child = yield* sessions.create({ parentID: root.id })
+      const host = yield* PluginHost.make(plugins, "test")
+      // Run the real reload or deletion after the hook reads the source, before it renders that session.
+      let afterSourceLookup = Effect.void
+      yield* MessagingTools.Plugin.effect({
+        ...host,
+        session: {
+          ...host.session,
+          get: (input) =>
+            host.session
+              .get(input)
+              .pipe(Effect.tap(() => (input.sessionID === child.id ? afterSourceLookup : Effect.void))),
+        },
+      })
+      const responseModel = Model.ID.make("responses-model")
+      const chatModel = Model.ID.make("chat-model")
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.empty(Provider.ID.githubCopilot),
+          models: [
+            {
+              ...Model.Info.default(Provider.ID.githubCopilot, responseModel),
+              package: CopilotModels.packages.responses,
+            },
+            { ...Model.Info.default(Provider.ID.githubCopilot, chatModel), package: CopilotModels.packages.chat },
+          ],
+        })
+      })
+      yield* sessions.prompt({ sessionID: child.id, text: "Inherited prefix", resume: false })
+      yield* SessionInbox.promote(db, bus, child.id, "steer")
+      const fork = yield* sessions.fork({ sessionID: child.id })
+      const nested = yield* sessions.fork({ sessionID: fork.id })
+      const history = UserMessage.make({ role: "user", content: [TextPart.make("Inherited prefix")] })
+      const prompt = UserMessage.make({ role: "user", content: [TextPart.make("New prompt")] })
+      const reply = AssistantMessage.make({ role: "assistant", content: [TextPart.make("Reply")] })
+      const request = (
+        sessionID: Session.ID,
+        messages: SessionRequestMessage[] = [history, prompt],
+        id = responseModel,
+        hook: "context" | "compaction" | "generate" = "context",
+      ) =>
+        hooks.trigger("session", hook, {
+          sessionID,
+          model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id }),
+          agent: toolIdentity.agent,
+          system: [SystemPart.make("Shared instructions")],
+          messages,
+          options: {},
+          tools: {},
+        })
+
+      const source = yield* request(child.id)
+      expect(source.system[1]?.text).toContain(`Session ID: ${child.id}.`)
+      expect(source.messages).toEqual([history, prompt])
+      for (const current of [fork, nested]) {
+        const notice = UserMessage.make({
+          id: ForkNoticePlugin.messageID(current.id),
+          role: "user",
+          content: [TextPart.make("Fork notice")],
+        })
+        const prepared = yield* request(current.id, [history, notice, prompt])
+        expect(prepared.system).toEqual(source.system)
+        expect(prepared.messages).toEqual([
+          history,
+          expect.objectContaining({
+            role: "system",
+            content: [expect.objectContaining({ text: expect.stringContaining(`Session ID: ${current.id}.`) })],
+          }),
+          notice,
+          prompt,
+        ])
+        const continuation = yield* request(current.id, [history, notice, prompt, reply])
+        expect(continuation.messages).toEqual([...prepared.messages, reply])
+        const other = yield* request(current.id, [history, notice, prompt], chatModel)
+        expect(other.system[1]?.text).toContain(`Session ID: ${current.id}.`)
+        expect(other.messages).toEqual([history, notice, prompt])
+        for (const hook of ["compaction", "generate"] as const) {
+          const auxiliary = yield* request(current.id, [history, notice, prompt], responseModel, hook)
+          expect(auxiliary.system).toEqual(other.system)
+          expect(auxiliary.messages).toEqual(other.messages)
+        }
+      }
+
+      const notice = UserMessage.make({
+        id: ForkNoticePlugin.messageID(fork.id),
+        role: "user",
+        content: prompt.content,
+      })
+      const beforeReload = yield* request(fork.id, [history, notice, prompt])
+      afterSourceLookup = vars.configure(
+        new ConfigMessaging.Info({ session_start: "Custom {session_id}" }),
+        location.directory,
+      )
+      const duringReload = yield* request(fork.id, [history, notice, prompt])
+      expect(duringReload.system).toEqual(beforeReload.system)
+      expect(duringReload.messages).toEqual(beforeReload.messages)
+
+      afterSourceLookup = Effect.void
+      const custom = yield* request(fork.id, [history, notice, prompt])
+      expect(custom.system[1]?.text).toBe(`Custom ${fork.id}`)
+      expect(custom.messages).toEqual([history, notice, prompt])
+
+      yield* vars.configure(undefined, location.directory)
+      const own = yield* request(fork.id, [history, notice, prompt], chatModel)
+      afterSourceLookup = sessions.remove(child.id).pipe(Effect.orDie)
+      const duringRemoval = yield* request(fork.id, [history, notice, prompt])
+      expect(duringRemoval.system).toEqual(own.system)
+      expect(duringRemoval.messages).toEqual(own.messages)
     }),
   )
 

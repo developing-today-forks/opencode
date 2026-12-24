@@ -31,7 +31,7 @@ describe("global", () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  test("building layerWith creates service directories and preserves an explicit tmp", async () => {
+  test("building layerWith creates required directories and preserves optional log and explicit tmp paths", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-global-layer-"))
     const directories = {
       data: path.join(root, "data"),
@@ -45,7 +45,14 @@ describe("global", () => {
 
     const context = await Effect.runPromise(Effect.scoped(Layer.build(Global.layerWith(directories))))
 
-    Object.values(directories).forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
+    Object.entries(directories).forEach((entry) => {
+      if (entry[0] === "log") {
+        expect(fs.existsSync(entry[1])).toBe(false)
+        return
+      }
+      expect(fs.statSync(entry[1]).isDirectory()).toBe(true)
+    })
+    expect(Context.get(context, Global.Service).log).toBe(directories.log)
     expect(Context.get(context, Global.Service).tmp).toBe(directories.tmp)
     fs.rmSync(root, { recursive: true, force: true })
   })
@@ -89,11 +96,11 @@ describe("global", () => {
       path.join(directories[1], "opencode", "bin"),
       path.join(directories[2], "opencode"),
       path.join(directories[3], "opencode"),
-      path.join(directories[0], "opencode", "log"),
       path.join(directories[0], "opencode", "repos"),
       path.join(directories[4], "opencode"),
     ]
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
+    expect(fs.existsSync(path.join(directories[0], "opencode", "log"))).toBe(false)
     fs.rmSync(root, { recursive: true, force: true })
   })
 })

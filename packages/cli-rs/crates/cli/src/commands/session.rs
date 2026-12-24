@@ -230,28 +230,104 @@ fn import(context: &Context, args: &SessionImportArgs) -> error::Result<()> {
     }
 }
 
+// 256 MiB, aligned with the TypeScript CLI's MAX_SESSION_TRANSFER_BYTES
+// (packages/cli/src/commands/handlers/session/import.ts), which was sized from
+// real session exports: 97.9% are under it, and a lower cap would reject
+// legitimate imports while an unbounded read fails opaquely near the string
+// ceiling just above it.
+pub const MAX_SESSION_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
+
+fn too_large_file(maximum: u64) -> error::Error {
+    err!("Session data too large: file exceeds the {maximum}-byte limit")
+}
+
+fn too_large_body(maximum: u64) -> error::Error {
+    err!("Session data too large: response body exceeds the {maximum}-byte limit")
+}
+
+// Accumulates a body in bounded pieces: the running total is checked as each
+// piece arrives, so an over-limit body fails as soon as it passes the cap
+// instead of after it has been buffered whole.
+struct BoundedBody {
+    maximum: u64,
+    bytes: Vec<u8>,
+}
+
+impl BoundedBody {
+    fn new(maximum: u64) -> Self {
+        Self { maximum, bytes: Vec::new() }
+    }
+
+    // A declared length over the cap fails before any bytes are read.
+    fn check_declared(&self, declared: Option<u64>) -> error::Result<()> {
+        if declared.is_some_and(|declared| declared > self.maximum) {
+            return Err(too_large_body(self.maximum));
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> error::Result<()> {
+        if (self.bytes.len() as u64) + (chunk.len() as u64) > self.maximum {
+            return Err(too_large_body(self.maximum));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn into_string(self) -> error::Result<String> {
+        Ok(String::from_utf8_lossy(&self.bytes).into_owned())
+    }
+}
+
+// Reads a local import file under the byte cap: the file's size is checked
+// before it is opened, and the read itself is capped so a file that grows
+// between the check and the read still cannot allocate past the limit.
+fn read_local(file: &str, maximum: u64) -> error::Result<String> {
+    use std::io::Read;
+    // Bun's wording for the common failures; others keep the OS message.
+    let metadata = std::fs::metadata(file).map_err(|error| map_read_error(file, error))?;
+    if metadata.len() > maximum {
+        return Err(too_large_file(maximum));
+    }
+    let mut body = BoundedBody::new(maximum);
+    let mut source = std::fs::File::open(file).map_err(|error| map_read_error(file, error))?;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        body.push(&buffer[..read]).map_err(|_| too_large_file(maximum))?;
+    }
+    body.into_string()
+}
+
+fn map_read_error(file: &str, error: std::io::Error) -> error::Error {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => err!("ENOENT: no such file or directory, open '{file}'"),
+        std::io::ErrorKind::PermissionDenied => err!("EACCES: permission denied, open '{file}'"),
+        _ => error.into(),
+    }
+}
+
 async fn read(file: &str) -> error::Result<String> {
     if !file.starts_with("http://") && !file.starts_with("https://") {
-        // Bun's wording for the common failures; others keep the OS message.
-        return std::fs::read_to_string(file).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => {
-                err!("ENOENT: no such file or directory, open '{file}'")
-            }
-            std::io::ErrorKind::PermissionDenied => {
-                err!("EACCES: permission denied, open '{file}'")
-            }
-            _ => error.into(),
-        });
+        return read_local(file, MAX_SESSION_IMPORT_BYTES);
     }
     // reqwest parses the URL too; other parse errors keep its wording.
     if let Err(error @ opencode_api::js::UrlError::NonAsciiHost(_)) = opencode_api::js::parse_url(file) {
         return Err(error.into());
     }
-    let response = opencode_api::transport::fetch(opencode_api::transport::http_client().get(file)).await?;
+    let mut response = opencode_api::transport::fetch(opencode_api::transport::http_client().get(file)).await?;
     if !response.status().is_success() {
         bail!("Failed to fetch session data: {}", response.status().canonical_reason().unwrap_or_default());
     }
-    Ok(response.text().await?)
+    let mut body = BoundedBody::new(MAX_SESSION_IMPORT_BYTES);
+    body.check_declared(response.content_length())?;
+    while let Some(chunk) = response.chunk().await? {
+        body.push(&chunk)?;
+    }
+    body.into_string()
 }
 
 fn text_of(value: &Value) -> error::Result<String> {
@@ -324,6 +400,41 @@ mod tests {
                 format!("{url}: a host name must be ASCII; write an international name in its punycode (xn--) form")
             );
         }
+    }
+
+    #[test]
+    fn import_rejects_a_local_file_over_the_limit_before_reading() {
+        let path = std::env::temp_dir().join(format!("opencode-import-too-large-{}", std::process::id()));
+        std::fs::write(&path, b"123456789").unwrap();
+        let error = read_local(path.to_str().unwrap(), 8).unwrap_err();
+        assert_eq!(error.to_string(), "Session data too large: file exceeds the 8-byte limit");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_reads_a_local_file_at_the_limit() {
+        let path = std::env::temp_dir().join(format!("opencode-import-at-limit-{}", std::process::id()));
+        std::fs::write(&path, b"{\"id\":1}").unwrap();
+        assert_eq!(read_local(path.to_str().unwrap(), 8).unwrap(), "{\"id\":1}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn import_rejects_a_declared_remote_length_over_the_limit() {
+        let body = BoundedBody::new(8);
+        let error = body.check_declared(Some(9)).unwrap_err();
+        assert_eq!(error.to_string(), "Session data too large: response body exceeds the 8-byte limit");
+        assert!(body.check_declared(Some(8)).is_ok());
+        assert!(body.check_declared(None).is_ok());
+    }
+
+    #[test]
+    fn import_rejects_a_streamed_remote_body_as_soon_as_it_passes_the_limit() {
+        let mut body = BoundedBody::new(8);
+        body.push(b"1234").unwrap();
+        body.push(b"5678").unwrap();
+        let error = body.push(b"9").unwrap_err();
+        assert_eq!(error.to_string(), "Session data too large: response body exceeds the 8-byte limit");
     }
 
     #[test]

@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { parse } from "jsonc-parser"
 import { writePluginConfig } from "../src/commands/handlers/plugin/add"
-import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
+import { removePluginConfig, removePluginConfigs } from "../src/commands/handlers/plugin/remove"
 
 async function mode(file: string) {
   return (await fs.stat(file)).mode & 0o777
@@ -108,6 +108,44 @@ describe("plugin config write", () => {
     const configObject = parse(await fs.readFile(target, "utf8")) as { plugins: unknown[] }
     expect(configObject.plugins).toEqual([])
     expect(await fs.readdir(path.dirname(target))).toEqual(["opencode.json"])
+  })
+
+  test("remove finds a plugin declared only in the second global config document", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-plugin-config-"))
+    const json = path.join(directory, "opencode.json")
+    const jsonc = path.join(directory, "opencode.jsonc")
+    await fs.writeFile(json, "{}\n")
+    await fs.writeFile(jsonc, '{ // keep me\n  "plugins": ["example-plugin"] }\n')
+
+    const changed = await run(removePluginConfigs(directory, "example-plugin"))
+
+    expect(changed).toEqual([jsonc])
+    expect(await fs.readFile(json, "utf8")).toBe("{}\n")
+    const text = await fs.readFile(jsonc, "utf8")
+    expect(text).toContain("// keep me")
+    expect((parse(text) as { plugins: unknown[] }).plugins).toEqual([])
+  })
+
+  test("remove clears declarations from both global config documents", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-plugin-config-"))
+    const json = path.join(directory, "opencode.json")
+    const jsonc = path.join(directory, "opencode.jsonc")
+    await fs.writeFile(json, JSON.stringify({ plugins: ["example-plugin", "other"] }) + "\n")
+    await fs.writeFile(jsonc, JSON.stringify({ plugins: ["example-plugin"] }) + "\n")
+
+    const changed = await run(removePluginConfigs(directory, "example-plugin"))
+
+    expect(changed).toEqual([json, jsonc])
+    expect((parse(await fs.readFile(json, "utf8")) as { plugins: unknown[] }).plugins).toEqual(["other"])
+    expect((parse(await fs.readFile(jsonc, "utf8")) as { plugins: unknown[] }).plugins).toEqual([])
+  })
+
+  test("remove reports no changed path when the plugin is in neither document", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-plugin-config-"))
+    await fs.writeFile(path.join(directory, "opencode.json"), "{}\n")
+    await fs.writeFile(path.join(directory, "opencode.jsonc"), "{}\n")
+
+    expect(await run(removePluginConfigs(directory, "example-plugin"))).toEqual([])
   })
 
   test("remove keeps a read-only existing config read-only", async () => {

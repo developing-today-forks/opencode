@@ -1,5 +1,5 @@
 import { castDraft, produce, type WritableDraft } from "immer"
-import { DateTime, Effect, Match, pipe, Schema } from "effect"
+import { Cause, DateTime, Effect, Match, pipe, Schema } from "effect"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 
@@ -129,10 +129,21 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           // throwing a defect out of the projection. The decode can also die, not just fail:
           // an out-of-range time inside a part passes Schema.Finite and then throws in
           // DateTime.makeUnsafe, which Effect does not convert into a schema issue, so the
-          // whole cause — not only the parse error — is caught here.
+          // whole cause — not only the parse error — is caught here. The skip is logged so a
+          // swallowed defect or failure leaves a trace (#3203), and interruption is never
+          // swallowed: it propagates to the caller.
           const parts: ReadonlyArray<SessionMessage.AssistantContent> | undefined = yield* decodeAssistantContent(
             event.data.content,
-          ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause)
+                ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
+                : Effect.logWarning("session message content update skipped: content could not be decoded", {
+                    messageID: event.data.messageID,
+                    cause,
+                  }).pipe(Effect.as(undefined)),
+            ),
+          )
           if (!parts) return
           yield* adapter.replaceAssistantParts(event.data.messageID, parts)
         }),

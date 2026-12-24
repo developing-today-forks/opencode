@@ -43,9 +43,11 @@ export const AnthropicPlugin = make(
   "append",
 )
 
-export const KimiPlugin = make("opencode.prompt.kimi", (model) =>
-  model.id.toLowerCase().includes("kimi") ? PROMPT_KIMI : undefined,
-)
+// There is deliberately no Kimi prompt plugin: the Kimi system prompt override was dropped
+// upstream (#66538), so Kimi models keep the base system prompt. The kimi.txt template stays
+// only as the generic family template the DeepSeek entry below serves (#1888). A merge with
+// upstream dev briefly resurrected this plugin while taking the upstream test expectation
+// (kimi-k2 -> base prompt), which is the inconsistency #3220 tracks.
 export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
   model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
 )
@@ -81,7 +83,7 @@ export const FallbackPlugin = make(
   "append",
 )
 
-export const Plugins = [OpenAIPlugin, AnthropicPlugin, KimiPlugin, ArceePlugin, MetaPlugin, DeepSeekPlugin, FallbackPlugin] as const
+export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin, DeepSeekPlugin, FallbackPlugin] as const
 
 const models = new WeakMap<SessionHooks["context"], Model.Info>()
 

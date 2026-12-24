@@ -270,4 +270,54 @@ describe("experimental.artifacts service and tools", () => {
       }).pipe(Effect.provide(buildLayer(true, dir)))
     }),
   )
+
+  it.live("readLocalFile serves small files and rejects a file grown past the view cap", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-view-cap-")).path
+      yield* Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        const created = yield* artifacts.create({
+          title: "Viewable",
+          files: { "index.html": "<h1>hi</h1>" },
+          provider: Artifact.LocalProviderID,
+        })
+        const small = yield* artifacts.readLocalFile(created.id)
+        expect(new TextDecoder().decode(small.bytes)).toBe("<h1>hi</h1>")
+        expect(small.mime).toContain("text/html")
+
+        // Grow the stored file past the cap after creation: the bounded
+        // reader must reject it instead of materializing it whole. The
+        // file is sparse, so the rejection can only come from counting
+        // streamed bytes, not from buffering the full contents.
+        const target = path.join(dir, ".data", "artifacts", created.id, "index.html")
+        yield* Effect.promise(() => fs.truncate(target, Artifact.MAX_LOCAL_VIEW_BYTES + 1))
+        const error = yield* artifacts.readLocalFile(created.id).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Artifact.InvalidError)
+        expect(error.message).toContain(`${Artifact.MAX_LOCAL_VIEW_BYTES}-byte limit`)
+      }).pipe(Effect.provide(buildLayer(true, dir)))
+    }),
+  )
+
+  it.live("readBoundedFile enforces the cap while reading, not from a pre-read stat", () =>
+    Effect.gen(function* () {
+      const dir = (yield* tmpdirScoped("opencode-artifact-bounded-read-")).path
+      const target = path.join(dir, "asset.bin")
+      yield* Effect.promise(() => fs.writeFile(target, Buffer.alloc(64, 1)))
+      const under = yield* Effect.promise(() => Artifact.readBoundedFile(target, 64))
+      expect(under.byteLength).toBe(64)
+
+      // The file passes a stat at 64 bytes, then grows before the read:
+      // the reader still rejects it once the streamed total passes 64.
+      const before = yield* Effect.promise(() => fs.stat(target))
+      expect(before.size).toBe(64)
+      yield* Effect.promise(() => fs.appendFile(target, Buffer.alloc(64, 2)))
+      const error = yield* Effect.promise(() =>
+        Artifact.readBoundedFile(target, 64).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        ),
+      )
+      expect(error).toBeInstanceOf(Artifact.ViewFileTooLargeError)
+    }),
+  )
 })

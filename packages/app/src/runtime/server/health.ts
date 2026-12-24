@@ -12,6 +12,7 @@ import {
   type ServerProbeResult,
 } from "./health-machine"
 import { endpointCredentials } from "./machine"
+import { createHealthProbeCache, probeHealthCached } from "./health-cache"
 import { ClientError, isUnauthorizedError, OpenCode } from "@opencode/client"
 import { Accessor, batch, createComputed, createSignal, onCleanup, untrack } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
@@ -29,13 +30,7 @@ const defaultRetryCount = 2
 
 const defaultRetryDelayMs = 100
 
-const cacheMs = 750
-
-// `at` is when the probe started, then when it answered: a probe that hangs is shared only briefly.
-const healthCache = new Map<
-  string,
-  { at: number; fetch: typeof globalThis.fetch; promise: Promise<ServerProbeResult> }
->()
+const healthCache = createHealthProbeCache()
 
 /** A signal that aborts after a timeout, and how to stop its timer early when one runs. */
 type Timeout = { readonly signal: AbortSignal; readonly clear?: () => void }
@@ -146,21 +141,8 @@ export function useCheckServerHealth() {
   const platform = usePlatform()
   const fetcher = platform.fetch ?? globalThis.fetch
 
-  return (http: ServerConnection.HttpBase) => {
-    const key = endpointCredentials(http)
-    const hit = healthCache.get(key)
-    const now = Date.now()
-
-    if (hit && hit.fetch === fetcher && now - hit.at < cacheMs) return hit.promise
-
-    const promise = checkServerHealth(http, fetcher).finally(() => {
-      if (healthCache.get(key)?.promise === promise) healthCache.set(key, { at: Date.now(), fetch: fetcher, promise })
-    })
-
-    healthCache.set(key, { at: now, fetch: fetcher, promise })
-
-    return promise
-  }
+  return (http: ServerConnection.HttpBase) =>
+    probeHealthCached(healthCache, endpointCredentials(http), fetcher, () => checkServerHealth(http, fetcher))
 }
 
 export const useServerHealth = (servers: Accessor<ServerConnection.Any[]>, onProbe?: (probe: ServerProbe) => void) => {

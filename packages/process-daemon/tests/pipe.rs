@@ -37,6 +37,7 @@ fn pipe(script: &str, output: &Path) -> CreatePipe {
         group_id: "pipe".to_string(),
         output_path: output.to_path_buf(),
         metadata: PipeMetadata::new(),
+        request_id: None,
     }
 }
 

@@ -600,6 +600,7 @@ fn pipe_processes_survive_handoff_and_stay_out_of_pty_lists() {
         group_id: "ownership".into(),
         output_path: output_file.clone(),
         metadata: Default::default(),
+        request_id: None,
     }) else {
         panic!("create pipe");
     };
@@ -671,6 +672,7 @@ fn pipe_processes_do_not_inherit_the_daemons_blocked_signals() {
             group_id: "ownership".into(),
             output_path: daemon.root.join(format!("{name}.out")),
             metadata: Default::default(),
+            request_id: None,
         }) else {
             panic!("create pipe");
         };
