@@ -94,7 +94,19 @@ describe("SessionStopTree", () => {
     expect(interrupted.filter((entry) => entry !== parent)).toEqual(childIDs)
   })
 
-  test("surfaces a missing cursor on a full page instead of returning partial children", async () => {
+  test("stops every child when the final page is exactly pageSize (#3302)", async () => {
+    const parent = id("parent")
+    const childIDs = Array.from({ length: 200 }, (_, index) => id(`child-${index}`))
+    const interrupted: SessionSchema.ID[] = []
+
+    await Effect.runPromise(
+      SessionStopTree.make(fakeSessions(new Map([[parent, childIDs]]), interrupted), fakeJobs).stopTree(parent),
+    )
+
+    expect(interrupted.filter((entry) => entry !== parent)).toEqual(childIDs)
+  })
+
+  test("surfaces a missing cursor on a full page as a typed error, not partial children", async () => {
     const parent = id("parent")
     const interrupted: SessionSchema.ID[] = []
 
@@ -103,6 +115,11 @@ describe("SessionStopTree", () => {
         SessionStopTree.make(fullPageSessions(() => undefined, interrupted), fakeJobs).stopTree(parent),
       ),
     ).rejects.toThrow("did not advance")
+    const failure = await Effect.runPromise(
+      Effect.flip(SessionStopTree.make(fullPageSessions(() => undefined, []), fakeJobs).stopTree(parent)),
+    )
+    expect(failure).toBeInstanceOf(SessionStopTree.PaginationError)
+    expect(failure.reason).toBe("missing")
     // The incomplete traversal is not treated as a completed stop.
     expect(interrupted).toEqual([])
   })

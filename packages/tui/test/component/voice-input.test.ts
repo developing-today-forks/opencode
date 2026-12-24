@@ -100,6 +100,27 @@ describe("/voice-file loading (§5.1/§5.2 pre-read cap check)", () => {
     expect("bytes" in loaded && loaded.bytes).toEqual(new Uint8Array([1, 2, 3, 4]))
   })
 
+  test("a file that grows past the cap between stat and read is rejected (#3303)", async () => {
+    const loaded = await loadVoiceFile(registration, "/recordings/clip.wav", "clip.wav", {
+      stat: async () => ({ size: 4 }),
+      read: async () => new Uint8Array(registration.maxUploadBytes + 1),
+    })
+    expect("problem" in loaded && loaded.problem).toContain("25 MiB")
+  })
+
+  test("an exact-cap file is accepted and cap+1 rejected (#3303)", async () => {
+    const atCap = await loadVoiceFile(registration, "/recordings/clip.wav", "clip.wav", {
+      stat: async () => ({ size: registration.maxUploadBytes }),
+      read: async () => new Uint8Array(registration.maxUploadBytes),
+    })
+    expect("bytes" in atCap && atCap.bytes.length).toBe(registration.maxUploadBytes)
+    const overCap = await loadVoiceFile(registration, "/recordings/clip.wav", "clip.wav", {
+      stat: async () => ({ size: registration.maxUploadBytes + 1 }),
+      read: async () => new Uint8Array(registration.maxUploadBytes + 1),
+    })
+    expect("problem" in overCap && overCap.problem).toContain("25 MiB")
+  })
+
   test("an unstatable file reports the unreadable-path problem without reading", async () => {
     let reads = 0
     const loaded = await loadVoiceFile(registration, "/recordings/gone.wav", "gone.wav", {
@@ -146,6 +167,14 @@ describe("stopped-recording loading (§6.1 pre-read cap check, #3111)", () => {
       source: "recording",
     })
     expect(snapshot.state).toBe("reviewing")
+  })
+
+  test("a recording that grows past the cap between stat and read is rejected (#3303)", async () => {
+    const loaded = await readVoiceRecording(registration, "/tmp/recording.wav", {
+      stat: async () => ({ size: 48 }),
+      read: async () => new Uint8Array(registration.maxUploadBytes + 1),
+    })
+    expect("problem" in loaded && loaded.problem).toContain("25 MiB")
   })
 
   test("a header-sized or missing recording is pending, never read", async () => {

@@ -11,6 +11,22 @@ import type { SessionSchema } from "./schema.js"
 // single page silently truncates a session with more direct children than that.
 const pageSize = 200
 
+// Typed so callers can handle a traversal anomaly as a recoverable stop
+// failure instead of an untyped defect (#3302).
+export class PaginationError extends Error {
+  readonly _tag = "SessionStopTree.PaginationError"
+  constructor(
+    readonly sessionID: SessionSchema.ID,
+    readonly reason: "missing" | "repeated",
+    readonly childrenSeen: number,
+  ) {
+    super(
+      `session child pagination did not advance for ${sessionID}: ${reason} cursor after ${childrenSeen} children; refusing a partial stop-tree traversal`,
+    )
+    this.name = "SessionStopTree.PaginationError"
+  }
+}
+
 export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
   const cancelPendingInbox = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
@@ -22,10 +38,13 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
       )
     })
 
-  // Every direct child, following the list cursor until a short or empty page proves the end. A
-  // full page must hand back a fresh cursor: a missing or repeated cursor means the walk cannot
-  // prove it saw every child, so it dies loudly instead of returning a partial traversal that
-  // looks complete — children on the untraversed pages would keep running after a reported stop.
+  // Every direct child, following the list cursor until a short or empty page proves the end.
+  // The list contract always returns a next cursor for a non-empty page (Session.list anchors it
+  // on the last row), so a legitimate exactly-pageSize final page still hands back a cursor and
+  // the following empty page proves the end. A missing or repeated cursor therefore means a
+  // broken list implementation: the walk cannot prove it saw every child, so it fails with a
+  // typed PaginationError instead of returning a partial traversal that looks complete —
+  // children on the untraversed pages would keep running after a reported stop (#3302).
   const listChildren = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
       const children: SessionSchema.Info[] = []
@@ -37,11 +56,7 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
         if (page.data.length < pageSize) return children
         const next = page.cursor.next
         if (!next || seen.has(next))
-          return yield* Effect.die(
-            new Error(
-              `session child pagination did not advance for ${sessionID}: ${next ? "repeated" : "missing"} cursor after ${children.length} children; refusing a partial stop-tree traversal`,
-            ),
-          )
+          return yield* Effect.fail(new PaginationError(sessionID, next ? "repeated" : "missing", children.length))
         seen.add(next)
         cursor = next
       }
@@ -50,7 +65,7 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
   // Stops and joins everything a worker owns: queued inbox items, background jobs, its active execution, and any
   // descendants. Marks children stopping before cancelling their jobs so no late settlement reports to a parent, and
   // cancels jobs quietly so a notifier that runs after the marks are gone still sends nothing.
-  const stopTree = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
+  const stopTree = (sessionID: SessionSchema.ID): Effect.Effect<void, PaginationError> =>
     Effect.gen(function* () {
       CodeModeAgents.markStopping(sessionID)
       return yield* Effect.gen(function* () {

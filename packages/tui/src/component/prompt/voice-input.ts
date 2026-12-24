@@ -135,6 +135,10 @@ export async function loadVoiceFile(
   if (problem) return { problem }
   const bytes = await io.read(file).catch(() => undefined)
   if (!bytes) return unreadable
+  // The file may have grown between stat and read; the cap must bound the
+  // bytes actually held, not only the size observed before reading (#3303).
+  const grown = validateVoiceAudio(registration, { name, mediaType: voiceMediaType(name), size: bytes.length })
+  if (grown) return { problem: grown }
   return { bytes }
 }
 
@@ -163,6 +167,14 @@ export async function readVoiceRecording(
   if (problem) return { problem }
   const bytes = await io.read(file).catch(() => undefined)
   if (!bytes || bytes.length <= 44) return { pending: true }
+  // Recheck against the bytes actually read: a recording still being
+  // finalized can grow past the cap between stat and read (#3303).
+  const grown = validateVoiceAudio(registration, {
+    name: "microphone recording (wav)",
+    mediaType: "audio/wav",
+    size: bytes.length,
+  })
+  if (grown) return { problem: grown }
   return { bytes }
 }
 

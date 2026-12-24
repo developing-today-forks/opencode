@@ -160,6 +160,45 @@ describe("RepositoryCache", () => {
     ),
   )
 
+  it.live("branchless refresh surfaces a non-symref remote HEAD instead of staying stale (#3294)", () =>
+    withRemote((fixture) =>
+      Effect.gen(function* () {
+        const cache = yield* RepositoryCache.Service
+        const initial = yield* cache.ensure({ reference: fixture.reference, refresh: "daily" })
+        expect(initial.status).toBe("cloned")
+        const origin = path.join(fixture.root, "origin.git")
+        const head = yield* Effect.promise(() => fs.readFile(path.join(origin, "refs", "heads", "main"), "utf8"))
+        yield* Effect.promise(() => git(fixture.root, "--git-dir", origin, "update-ref", "--no-deref", "HEAD", head.trim()))
+        const error = yield* Effect.flip(cache.ensure({ reference: fixture.reference, refresh: true }))
+        expect(error).toBeInstanceOf(RepositoryCache.FetchFailedError)
+        expect(error.message).toContain("not a symbolic ref")
+        expect(yield* read(path.join(initial.localPath, "README.md"))).toBe("one\n")
+      }).pipe(Effect.provide(cacheLayer(fixture.root))),
+    ),
+  )
+
+  it.live("branchless refresh rejects a dash-leading remote default branch (#3294)", () =>
+    withRemote((fixture) =>
+      Effect.gen(function* () {
+        const cache = yield* RepositoryCache.Service
+        const initial = yield* cache.ensure({ reference: fixture.reference, refresh: "daily" })
+        expect(initial.status).toBe("cloned")
+        const origin = path.join(fixture.root, "origin.git")
+        const head = yield* Effect.promise(() => fs.readFile(path.join(origin, "refs", "heads", "main"), "utf8"))
+        yield* Effect.promise(() =>
+          git(fixture.root, "--git-dir", origin, "update-ref", "refs/heads/-evil", head.trim()),
+        )
+        yield* Effect.promise(() =>
+          git(fixture.root, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/-evil"),
+        )
+        const error = yield* Effect.flip(cache.ensure({ reference: fixture.reference, refresh: true }))
+        expect(error).toBeInstanceOf(RepositoryCache.FetchFailedError)
+        expect(error.message).toContain("not a safe branch name")
+        expect(yield* read(path.join(initial.localPath, "README.md"))).toBe("one\n")
+      }).pipe(Effect.provide(cacheLayer(fixture.root))),
+    ),
+  )
+
   it.live("replaces a stale cache directory before cloning", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {
