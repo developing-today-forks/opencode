@@ -91,6 +91,7 @@ export const run = Effect.fn("SessionOperation.run")(function* (input: {
         session: input.session,
         id: operation.id,
         command: operation.payload.command,
+        origin: operation.payload.origin,
         bus: input.bus,
         notify: input.notify,
       })

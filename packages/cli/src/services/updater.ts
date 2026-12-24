@@ -567,7 +567,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Other OpenCode processes may be installing at the same time. Wait longer than the
         // slowest install (curl runs two 5-minute commands).
-        yield* flock.acquire("cli-upgrade", undefined, { timeoutMs: Duration.toMillis("15 minutes") })
+        yield* flock.acquire("cli-upgrade", undefined, { timeoutMs: Duration.toMillis("15 minutes"), liveness: "process" })
         if (method === "bun") {
           // Bun does not prune old versions from its shared package cache.
           yield* fs.makeDirectory(global.cache, { recursive: true })

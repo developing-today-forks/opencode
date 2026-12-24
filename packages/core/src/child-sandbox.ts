@@ -32,10 +32,14 @@ export type LaunchOrigin = ProtectedPaths.LaunchOrigin
  *   hygiene, and all in-process write guards still apply to user-origin launches.
  *
  * Known residual (developing-today-forks/opencode#3227):
- * User terminals are decided by the route that created them. The sandbox blocks writes, not
- * network, so an agent can get an unsandboxed shell by calling a user-terminal route over
- * the local API (Code Mode is already authenticated in-process, and agent children inherit
- * `OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD`). The `pty` tool path is closed: it
+ * User terminals are decided by the route that created them, unless the operator sets
+ * OPENCODE_INTERACTIVE_TOKEN: then all four routes above grant user origin only to a
+ * request presenting the token (session.shell records the decided origin in its admitted
+ * payload), and a tokenless call is sandboxed as agent origin. Without the token set, the
+ * sandbox blocks writes, not network, so an agent can get an unsandboxed shell by calling
+ * a user-terminal route over the local API (Code Mode is already authenticated in-process,
+ * and agent children inherit `OPENCODE_PASSWORD` / `OPENCODE_SERVER_PASSWORD`). The `pty`
+ * tool path is closed: it
  * refuses to write to or kill any terminal whose recorded origin is not "agent" (unknown
  * origin fails closed). Env stripping still
  * removes `OPENCODE_DB` and data-dir variables, but the in-process write guards cover only

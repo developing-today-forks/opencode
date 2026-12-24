@@ -192,7 +192,7 @@ const layer = Layer.effect(
           // The global scope owns the operation, not the first Session or Location waiting for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
-            flock.withLock(`credential-refresh:${id}`),
+            flock.withLock(`credential-refresh:${id}`, undefined, { liveness: "process" }),
             Effect.ensuring(Effect.sync(() => pending.delete(id))),
             Effect.forkIn(scope),
           )

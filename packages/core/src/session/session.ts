@@ -296,7 +296,7 @@ export const make = Effect.fn("Session.make")(function* () {
 
   const shell = Effect.fn("Session.shell")(function* (
     sessionID: SessionSchema.ID,
-    input: { id?: SessionMessage.ID; command: string; delivery?: SessionInbox.Delivery },
+    input: { id?: SessionMessage.ID; command: string; delivery?: SessionInbox.Delivery; origin?: "user" | "agent" },
   ) {
     const session = yield* get(sessionID)
     yield* requireOpen(session)
@@ -329,7 +329,7 @@ export const make = Effect.fn("Session.make")(function* () {
           sessionID,
           item: {
             type: "shell",
-            payload: SessionInbox.ShellPayload.make({ command: input.command }),
+            payload: SessionInbox.ShellPayload.make({ command: input.command, origin: input.origin }),
             delivery,
           },
         })

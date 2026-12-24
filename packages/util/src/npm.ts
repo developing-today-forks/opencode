@@ -292,7 +292,7 @@ const layer = Layer.effect(
       dir: string,
       update: boolean,
     ) {
-      yield* flock.acquire(`npm-install:${dir}`)
+      yield* flock.acquire(`npm-install:${dir}`, undefined, { liveness: "process" })
       const active = yield* current(dir)
       const name = yield* installedName(pkg, active ?? dir, target)
       if (active && !update && (yield* afs.existsSafe(path.join(active, "node_modules", name)))) {
@@ -467,7 +467,7 @@ const layer = Layer.effect(
     const reject = Effect.fn("Npm.reject")(function* (pkg: string, version: string) {
       const target = yield* Effect.promise(() => parse(pkg))
       const dir = directory(pkg, target)
-      yield* flock.acquire(`npm-install:${dir}`)
+      yield* flock.acquire(`npm-install:${dir}`, undefined, { liveness: "process" })
       const completed = yield* generations(dir)
       const newest = completed.at(-1)
       if (completed.length < 2 || !newest) return false

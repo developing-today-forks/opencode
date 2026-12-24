@@ -49,6 +49,9 @@ export const MovePayload = Schema.Struct({
 export interface ShellPayload extends Schema.Schema.Type<typeof ShellPayload> {}
 export const ShellPayload = Schema.Struct({
   command: Schema.String,
+  // Launch origin decided at admission (#3227): "agent" runs sandboxed.
+  // Absent on rows admitted before origin plumbing; those keep user origin.
+  origin: Schema.Literals(["user", "agent"]).pipe(optional),
 }).annotate({ identifier: "Session.Inbox.ShellPayload" })
 
 export interface CommandPayload extends Schema.Schema.Type<typeof CommandPayload> {}

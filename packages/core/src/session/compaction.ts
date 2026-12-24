@@ -16,6 +16,7 @@ import {
 import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
+import { Money } from "@opencode/schema/money"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
@@ -1012,9 +1013,11 @@ export const layer = Layer.effect(
 
     /** A request hook supplied the summary itself, so no model call happens. */
     const fromHook = (context: SessionContext.Loaded, supplied: SessionCompactionResult, background?: Background) => {
+      const priced = supplied.tokens && SessionUsage.knownCost(context.model.cost, supplied.tokens)
       const usage = supplied.tokens && {
         tokens: supplied.tokens,
-        cost: SessionUsage.calculateCost(context.model.cost, supplied.tokens),
+        cost: priced || Money.USD.zero,
+        costKnown: priced !== undefined,
       }
       return spend(context.session.id, usage, background?.usage).pipe(
         Effect.as<Result>({
