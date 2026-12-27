@@ -13,6 +13,7 @@ import { ModelRouteAutonomy } from "./model-route-autonomy.js"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ModelRouteOverrides } from "./model-route-overrides.js"
 import { ModelRouteSchedule } from "./model-route-schedule.js"
+import { ModelRouteGranularity } from "./model-route-granularity.js"
 import { QuotaSnapshot } from "./quota-snapshot.js"
 import { QuotaCurrent } from "./quota-current.js"
 import { optional, PositiveInt } from "@opencode/schema/schema"
@@ -673,6 +674,19 @@ export const networkSuspect = (now = Date.now(), location?: string) =>
       .map((failure) => failure.provider),
   ).size >= currentConstants(location).network.providers
 
+/** Learned bench granularity (code#10367 points 3-4): the tracker the
+ * traffic benches consult before planting and the simultaneity rule below
+ * consults before judging. Fed by `failed` (traffic-class failures) and by
+ * `completed` (successes - the demotion counterexample); its state is
+ * reported by `granularityState`. The window is the network correlation
+ * window: the span this layer already treats as "at the same time". */
+const granularity = ModelRouteGranularity.create({ windowMs: NETWORK_WINDOW_MS })
+
+/** The granularity a target's traffic bench plants at: "model" when the
+ * learner has promoted the (provider, model) key, "effort" otherwise. */
+const learnedGranularity = (target: Model.Ref, now: number) =>
+  granularity.modelLevel(target.providerID as string, target.id as string, now)
+
 const providerCooldownUntil = (providerID: string, now: number, location?: string) => {
   const prefix = `${providerID}/`
   // The corroboration count is per MODEL: a model cooling at several efforts is
@@ -691,7 +705,13 @@ const providerCooldownUntil = (providerID: string, now: number, location?: strin
     models.add(id.slice(0, id.lastIndexOf("@")))
     until = Math.max(until, state.cooldownUntil)
   }
-  return models.size >= currentConstants(location).network.providerModels ? until : 0
+  // A provider the learner has promoted to provider granularity
+  // (code#10367 point 3) needs no corroboration: over its evidence sample
+  // its failures were never model-discordant, so one cooling model benches
+  // the provider. Unpromoted providers keep the global threshold.
+  const threshold =
+    granularity.providerLevel(providerID, now) === "provider" ? 1 : currentConstants(location).network.providerModels
+  return models.size >= threshold ? until : 0
 }
 
 export const coolingDown = (target: Model.Ref, now = Date.now(), location?: string, variant?: string) =>
@@ -1861,6 +1881,13 @@ export const activeBenches = (now = Date.now()): ActiveBench[] => {
   return benches.toSorted((left, right) => left.until - right.until)
 }
 
+/** The learned bench granularity in force (code#10367 points 3-4): per
+ * (provider, model) and per provider, the level earned and the evidence
+ * behind it, plus every demotion a counterexample has forced. Reading it
+ * changes nothing beyond closing windows the clock has already ended -
+ * the same lazy evaluation the learner's own reads perform. */
+export const granularityState = (now = Date.now()) => granularity.snapshot(now)
+
 /** The availability classes of #1828: why a provider/credential/target is stopped, in the
  * vocabulary of the resume rule that frees it. */
 export type AvailabilityClass = "quota" | "balance" | "rate-limit" | "auth" | "unknown" | "infra" | "slow"
@@ -2227,6 +2254,21 @@ export const failed = (
     }
     return
   }
+  // Learned granularity (code#10367 point 3): traffic-class failures are
+  // the learner's evidence - quota and plan-wall failures seed at model
+  // scope by class and say nothing about whether a door's efforts fail
+  // together. Credential attempts feed the same evidence (the door's
+  // effort behaviour is the door's), but a per-credential bench is never
+  // widened by it (point 5): the widening below is the credential-free
+  // path's alone.
+  if (!wallScope)
+    granularity.observe({
+      providerID: target.providerID as string,
+      model: target.id as string,
+      ...(variant ? { variant } : {}),
+      outcome: "failure",
+      time: now,
+    })
   // With a credential dimension the failure belongs to the credential that served the attempt:
   // benching the target as well would bench every other credential behind the provider too (#6).
   // The scope within that rule follows the signal: a quota failure benches the pool scope
@@ -2264,18 +2306,24 @@ export const failed = (
     }
     return
   }
+  // A model the learner has promoted (code#10367 point 3) benches at model
+  // granularity: the failure plants on the pool scope, holding every effort
+  // out exactly as a quota bench does. bench() records the outcome on the
+  // state it is given, so a widened bench lands the outcome on the pool
+  // ledger itself and the mirror below must not push it a second time.
+  const widened = !wallScope && learnedGranularity(target, now) === "model"
   bench(
     target,
-    wallScope ? entry(target) : trafficEntry(target, variant),
+    wallScope || widened ? entry(target) : trafficEntry(target, variant),
     policy,
     now,
     hint,
     undefined,
     statedQuotaResetAt(target, undefined, now, location, hint),
     location,
-    wallScope ? undefined : variant,
+    wallScope || widened ? undefined : variant,
   )
-  if (!wallScope) {
+  if (!wallScope && !widened) {
     const pool = entry(target)
     pool.outcomes = pushOutcome(pool.outcomes, false)
   }
@@ -3590,6 +3638,17 @@ export const completed = (
   probeClaim?: ProbeClaim,
   variant?: string,
 ) => {
+  // A success is the granularity learner's counterexample (code#10367
+  // point 4): any success at a finer granularity while a learned coarser
+  // level stands demotes that key instantly, before the bench accounting
+  // below settles this attempt's own scopes.
+  granularity.observe({
+    providerID: target.providerID as string,
+    model: target.id as string,
+    ...(variant ? { variant } : {}),
+    outcome: "success",
+    time: now,
+  })
   // A success clears the serving credential's failure count and bench (#6); the target-level
   // accounting below is unchanged, since the target did serve the request.
   if (credentialID) {
@@ -3677,6 +3736,7 @@ export const resetHealth = () => {
   credentialHealth.clear()
   trafficHealth.clear()
   trafficCredentialHealth.clear()
+  granularity.reset()
   infraHolds.clear()
   credentialQuota.clear()
   providerQuota.clear()

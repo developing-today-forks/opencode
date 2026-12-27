@@ -117,6 +117,10 @@ export const collect = (input: Input, source: Source = NO_SOURCE) =>
       // balance holds, rate-limit windows, infra holds) with its class and resume rule.
       // Absence of a provider here means it is available.
       availability: ModelRoute.availability(now),
+      // The learned bench granularity (code#10367 points 3-4): which keys
+      // have earned a coarser bench, on what evidence, and every demotion
+      // a counterexample has forced.
+      granularity: ModelRoute.granularityState(now),
       targets,
       hedges,
       predictions,
