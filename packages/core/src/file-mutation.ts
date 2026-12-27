@@ -200,4 +200,7 @@ export const node = makeLocationNode({ service: Service, layer, deps: [FileAcces
 // TODO: Notify LSP and collect diagnostics after LSP runtime exists.
 // TODO: Design multi-file transactions / rollback if patch needs atomic edits.
 // Until then, edits are sequential and report partial application.
-// TODO: Define crash recovery and idempotency for side effects between Tool.Called and durable settlement.
+// Crash recovery and idempotency for side effects between Tool.Called and durable settlement are defined
+// by the restart sweep (session/execution/restart.ts), which settles interrupted mutation calls from the
+// durable history and the filesystem and never re-executes them. This layer stays crash-agnostic on
+// purpose: a settlement decision needs the session history, which only the sweep owns.
