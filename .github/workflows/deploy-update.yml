@@ -26,7 +26,8 @@ jobs:
   update-build:
     timeout-minutes: 30
     if: github.repository == 'anomalyco/opencode' && github.ref_name == 'production'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # blacksmith (kept, disabled 2026-12-28): runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:
@@ -62,7 +63,8 @@ jobs:
     timeout-minutes: 30
     needs: update-build
     if: github.repository == 'anomalyco/opencode' && github.ref_name == 'production'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # blacksmith (kept, disabled 2026-12-28): runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     environment: production
     permissions:
       contents: read
