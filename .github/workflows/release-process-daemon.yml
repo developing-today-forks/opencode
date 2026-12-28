@@ -89,7 +89,8 @@ jobs:
             musl: true
           - runner: macos-15-intel
             target: x86_64-apple-darwin
-          - runner: blacksmith-6vcpu-macos-15
+          # blacksmith (kept, disabled 2026-12-28): - runner: blacksmith-6vcpu-macos-15
+          - runner: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
