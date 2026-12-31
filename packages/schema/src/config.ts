@@ -11,6 +11,7 @@ import { ConfigCompaction } from "./config/compaction.js"
 import { ConfigCommand } from "./config/command.js"
 import { ConfigExperimental } from "./config/experimental.js"
 import { ConfigFormatter } from "./config/formatter.js"
+import { ConfigIdentity } from "./config/identity.js"
 import { ConfigLSP } from "./config/lsp.js"
 import { ConfigMCP } from "./config/mcp.js"
 import { ConfigMessaging } from "./config/messaging.js"
@@ -39,12 +40,16 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   default_agent: Schema.String.annotate({
     description: "Default primary agent to use when no session agent is selected",
   }).pipe(optional),
-  update: Schema.Literals(["disable", "notify", "auto"]).annotate({
-    description: "Disable updates, notify when one is available, or install updates automatically",
-  }).pipe(optional),
-  share: Schema.Literals(["manual", "auto", "disabled"]).annotate({
-    description: "Control whether sessions may be shared manually, automatically, or not at all",
-  }).pipe(optional),
+  update: Schema.Literals(["disable", "notify", "auto"])
+    .annotate({
+      description: "Disable updates, notify when one is available, or install updates automatically",
+    })
+    .pipe(optional),
+  share: Schema.Literals(["manual", "auto", "disabled"])
+    .annotate({
+      description: "Control whether sessions may be shared manually, automatically, or not at all",
+    })
+    .pipe(optional),
   enterprise: Schema.Struct({
     url: Schema.String.pipe(optional),
   })
@@ -70,9 +75,11 @@ export class Info extends Schema.Class<Info>("Config.Info")({
       description: "Ordered policies controlling access to providers, tools, and integrations",
     })
     .pipe(optional),
-  agents: Schema.Record(Schema.String, ConfigAgent.Info).annotate({
-    description: "Named built-in agent overrides and custom agent definitions",
-  }).pipe(optional),
+  agents: Schema.Record(Schema.String, ConfigAgent.Info)
+    .annotate({
+      description: "Named built-in agent overrides and custom agent definitions",
+    })
+    .pipe(optional),
   snapshots: Schema.Boolean.annotate({
     description: "Enable snapshots used for undo and revert behavior",
   }).pipe(optional),
@@ -102,9 +109,11 @@ export class Info extends Schema.Class<Info>("Config.Info")({
       description: "Additional paths or URLs to discover skills from",
     })
     .pipe(optional),
-  commands: Schema.Record(Schema.String, ConfigCommand.Info).annotate({
-    description: "Named slash command definitions",
-  }).pipe(optional),
+  commands: Schema.Record(Schema.String, ConfigCommand.Info)
+    .annotate({
+      description: "Named slash command definitions",
+    })
+    .pipe(optional),
   instructions: Schema.Array(Schema.String)
     .annotate({
       description: "Additional paths or URLs supplying ambient instructions",
@@ -126,7 +135,8 @@ export class Info extends Schema.Class<Info>("Config.Info")({
     description: "Keep recently active sessions warm with transient model requests (default: false)",
   }).pipe(optional),
   messaging: ConfigMessaging.Info.annotate({
-    description: "Inter-session messaging: topic presets, template variables, delivery, search, and the local embedding model",
+    description:
+      "Inter-session messaging: topic presets, template variables, delivery, search, and the local embedding model",
   }).pipe(optional),
   providers: Schema.Record(Schema.String, ConfigProvider.Info).pipe(optional),
   model_designations: ConfigModelRoutes.ModelDesignations.annotate({
@@ -136,6 +146,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   aliases: ConfigAlias.Info.annotate({
     description: "Configured aliases for providers, models, and effort levels/variants",
   }).pipe(optional),
+  identities: Schema.Record(Schema.String, ConfigIdentity.Info).pipe(optional).annotate({
+    description:
+      "Named ways to get a token from a company identity provider, which providers and remote MCP servers name in `identity`.",
+  }),
   experimental: ConfigExperimental.Info.pipe(optional),
 }) {}
 
@@ -164,13 +178,17 @@ export const ProviderPatch = Schema.Struct({
 }).annotate({ identifier: "Config.ProviderPatch" })
 export interface ProviderPatch extends Schema.Schema.Type<typeof ProviderPatch> {}
 
+const AgentPatch = Schema.Struct({
+  model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+})
+
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
   providers: Schema.Record(Schema.String, Schema.NullOr(ProviderPatch)).pipe(optional),
-  agents: Schema.Struct({
-    title: Schema.Struct({
-      model: Schema.NullOr(ConfigModel.Short).pipe(optional),
-    }).pipe(optional),
+  agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
+  experimental: Schema.Struct({
+    mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
+    remote_gui_plugins: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}

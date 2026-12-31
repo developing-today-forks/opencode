@@ -110,6 +110,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
     )
     expect(event.status).toBe(200)
     expect(event.headers.get("content-encoding")).toBeNull()
+    expect(event.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
     const body = event.body
     if (!body) return yield* Effect.die(new Error("Event response has no body"))
     const reader = body.getReader()
@@ -119,6 +120,47 @@ it.live("authenticates API requests behind the frontend transform while allowing
     yield* server.updated("2.0.0")
     yield* Effect.promise(() => readUntil(reader, "installation.updated"))
     yield* Effect.promise(() => reader.cancel())
+
+    const eventGzip = yield* Effect.promise(() =>
+      fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+        headers: {
+          "accept-encoding": "gzip",
+          authorization: `Basic ${btoa("opencode:secret")}`,
+        },
+      }),
+    )
+    expect(eventGzip.status).toBe(200)
+    expect(eventGzip.headers.get("content-encoding")).toBe("gzip")
+    expect(eventGzip.headers.get("cache-control")?.toLowerCase()).toContain("no-transform")
+    expect(eventGzip.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+    const gzipBody = eventGzip.body
+    if (!gzipBody) return yield* Effect.die(new Error("Gzip event response has no body"))
+    const gzipReader = gzipBody.getReader()
+    yield* Effect.promise(() => readUntil(gzipReader, "server.connected"))
+    yield* server.updateAvailable("2.0.1")
+    yield* Effect.promise(() => readUntil(gzipReader, "installation.update-available"))
+    yield* Effect.promise(() => gzipReader.cancel())
+
+    yield* Effect.forEach(["gzip;q=0", "*"], (acceptEncoding) =>
+      Effect.gen(function* () {
+        const plainEvent = yield* Effect.promise(() =>
+          fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+            headers: {
+              "accept-encoding": acceptEncoding,
+              authorization: `Basic ${btoa("opencode:secret")}`,
+            },
+          }),
+        )
+        expect(plainEvent.status).toBe(200)
+        expect(plainEvent.headers.get("content-encoding")).toBeNull()
+        expect(plainEvent.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+        const plainBody = plainEvent.body
+        if (!plainBody) return yield* Effect.die(new Error("Plain event response has no body"))
+        const plainReader = plainBody.getReader()
+        yield* Effect.promise(() => readUntil(plainReader, "server.connected"))
+        yield* Effect.promise(() => plainReader.cancel())
+      }),
+    )
 
     const missing = yield* Effect.promise(() =>
       fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
@@ -177,7 +219,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
   }),
 )
 
-it.live("pairing links sign in browsers with a cookie and API clients with a token", () =>
+it.live("pairing links sign in browsers through the web app and API clients with a token", () =>
   Effect.gen(function* () {
     const server = yield* ServerProcess.start<never, never>({
       hostname: "127.0.0.1",
@@ -185,6 +227,8 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
       password: "secret",
       app: { version: "test-version" },
       database: { path: ":memory:" },
+      // Pairing reads managed policy, which loads config.
+      models: { fetch: false },
     })
     const base = HttpServer.formatAddress(server.address)
     const request = (pathname: string, init?: RequestInit) =>
@@ -216,34 +260,38 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     expect(yield* Effect.promise(() => preview.text())).toContain("Pair this browser")
     const landing = yield* request(connectUrl, { headers: { accept: "text/html" } })
     expect(landing.status).toBe(200)
-    // The intended browser redeems with the explicit confirmation POST.
+    // The explicit confirmation POST hands the browser to the web app, with the code in the URL fragment.
     const redirect = yield* request(connectUrl, { method: "POST", headers: { accept: "text/html" } })
     expect(redirect.status).toBe(302)
-    expect(redirect.headers.get("location")).toBe("/")
-    const setCookie = redirect.headers.get("set-cookie") ?? ""
-    expect(setCookie).toContain("opencode_session_" + new URL(base).port + "=")
-    expect(setCookie).toContain("HttpOnly")
-    expect(setCookie).toContain("SameSite=Lax")
-    const cookie = setCookie.split(";")[0]
+    expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(browser.code)}`)
+    expect(redirect.headers.get("cache-control")).toBe("no-store")
+    expect(redirect.headers.get("set-cookie")).toBeNull()
 
-    // Redemption stays single-use: neither a POST replay nor a GET
+    // The web app redeems the code explicitly via JSON and authenticates with HTTP Basic token credentials.
+    const browserRedeemed = yield* request(`/auth/connect/${browser.code}`, {
+      headers: { accept: "application/json" },
+    })
+    expect(browserRedeemed.status).toBe(200)
+    const browserSession = (yield* Effect.promise(() => browserRedeemed.json())) as { token: string }
+    expect(
+      (yield* request("/api/info", {
+        headers: { authorization: `Basic ${btoa(`opencode:${browserSession.token}`)}` },
+      })).status,
+    ).toBe(200)
+    // Legacy session cookies are never accepted.
+    const legacyCookie = `opencode_session_${new URL(base).port}=${browserSession.token}`
+    expect((yield* request("/api/info", { headers: { cookie: legacyCookie } })).status).toBe(401)
+    expect((yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
+
+    // Redemption stays single-use: neither a confirmation replay nor a GET
     // of the spent link signs anyone in again.
     const replayed = yield* request(connectUrl, { method: "POST", headers: { accept: "text/html" } })
     expect(replayed.status).toBe(401)
     const reused = yield* request(connectUrl, { headers: { accept: "text/html" } })
     expect(reused.status).toBe(401)
     expect(yield* Effect.promise(() => reused.text())).toContain("opencode pair")
-
-    expect((yield* request("/api/info", { headers: { cookie } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: base } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: "http://127.0.0.1:1" } })).status).toBe(401)
-    const httpsOrigin = `https://${new URL(base).host}`
-    expect((yield* request("/api/info", { headers: { cookie, origin: httpsOrigin } })).status).toBe(401)
-    expect(
-      (yield* request("/api/info", { headers: { cookie, origin: httpsOrigin, "x-forwarded-proto": "https" } }))
-        .status,
-    ).toBe(401)
-    expect((yield* request("/api/info", { headers: { cookie: `${cookie}x` } })).status).toBe(401)
 
     // Concurrent redemption attempts still redeem exactly once:
     // single-use must hold under races, not just sequentially.
@@ -253,16 +301,16 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
         fetch(new URL("/auth/connect/" + raced.code, base), {
           method: "POST",
           redirect: "manual",
-          headers: { accept: "text/html" },
+          headers: { accept: "application/json" },
         }),
         fetch(new URL("/auth/connect/" + raced.code, base), {
           method: "POST",
           redirect: "manual",
-          headers: { accept: "text/html" },
+          headers: { accept: "application/json" },
         }),
       ]),
     )
-    expect(attempts.map((attempt) => attempt.status).sort()).toEqual([302, 401])
+    expect(attempts.map((attempt) => attempt.status).sort()).toEqual([200, 401])
     yield* Effect.promise(() => Promise.all(attempts.map((attempt) => attempt.arrayBuffer())))
 
     const client = yield* pair
@@ -311,9 +359,9 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     })
     expect(caseInsensitive.status).toBe(200)
     expect(yield* Effect.promise(() => caseInsensitive.json())).toHaveProperty("token")
-    expect(
-      (yield* request(`/auth/connect/${client.code}`, { headers: { accept: "application/json" } })).status,
-    ).toBe(401)
+    expect((yield* request(`/auth/connect/${client.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
     const apiClient = yield* pair
     const redeemed = yield* request(`/auth/connect/${apiClient.code}`, { headers: { accept: "application/json" } })
     expect(redeemed.status).toBe(200)
@@ -322,9 +370,9 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
       (yield* request("/api/info", { headers: { authorization: `Basic ${btoa(`opencode:${session.token}`)}` } }))
         .status,
     ).toBe(200)
-    expect(
-      (yield* request(`/auth/connect/${client.code}`, { headers: { accept: "application/json" } })).status,
-    ).toBe(401)
+    expect((yield* request(`/auth/connect/${client.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
     expect((yield* request("/auth/connect/unknown", { headers: { accept: "application/json" } })).status).toBe(401)
 
     const postClient = yield* pair
@@ -506,5 +554,96 @@ livePty("closes an open PTY websocket deliberately during shutdown instead of wa
     expect(state.code).toBe(1001)
     expect(trackedPtySocketCount()).toBe(0)
     expect(elapsed).toBeLessThan(15_000)
+  }),
+)
+
+function rawHttpStatus(port: number, rawTarget: string, extraHeaders = "") {
+  return new Promise<number>((resolve, reject) => {
+    const socket = createConnection({ host: "127.0.0.1", port })
+    let data = ""
+    socket.on("connect", () => {
+      socket.write(`GET ${rawTarget} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${extraHeaders}Connection: close\r\n\r\n`)
+    })
+    socket.on("data", (chunk) => {
+      data += chunk.toString("utf8")
+    })
+    socket.on("end", () => {
+      const match = /^HTTP\/1\.1 (\d{3})/.exec(data)
+      if (!match) return reject(new Error(`Unexpected HTTP response: ${JSON.stringify(data.slice(0, 200))}`))
+      resolve(Number(match[1]))
+    })
+    socket.on("error", reject)
+  })
+}
+
+it.live("rejects raw path-traversal ticket smuggling, //api cross-site bypass, and malformed //host URLs cleanly", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      database: { path: ":memory:" },
+    })
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port)
+    const auth = `Authorization: Basic ${btoa("opencode:secret")}\r\n`
+
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(port, "/api/experimental/machine/file/read;path=gpu%3A%2Fetc%2Fpasswd&a=/../read?ticket=1"),
+      ),
+    ).toBe(401)
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(port, "/x/%2e%2e/api/experimental/machine/file/read?path=gpu%3A%2Fetc%2Fpasswd&ticket=1"),
+      ),
+    ).toBe(401)
+    expect(yield* Effect.promise(() => rawHttpStatus(port, "//a:b/api/info"))).toBe(401)
+    expect(yield* Effect.promise(() => rawHttpStatus(port, "//a:b/api/info", auth))).toBe(404)
+    expect(
+      yield* Effect.promise(() =>
+        rawHttpStatus(port, "//api/info", `${auth}Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n`),
+      ),
+    ).toBe(403)
+  }),
+)
+
+it.live("advertises a 60 s HTTP/1.1 Keep-Alive timeout", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      database: { path: ":memory:" },
+    })
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port)
+    const auth = `Basic ${btoa("opencode:secret")}`
+    const head = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const socket = createConnection({ host: "127.0.0.1", port })
+          let data = ""
+          let settled = false
+          const done = (fn: () => void) => {
+            if (settled) return
+            settled = true
+            socket.destroy()
+            fn()
+          }
+          socket.on("connect", () => {
+            socket.write(`GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: ${auth}\r\n\r\n`)
+          })
+          socket.on("data", (chunk) => {
+            data += chunk.toString("utf8")
+            const end = data.indexOf("\r\n\r\n")
+            if (end !== -1) done(() => resolve(data.slice(0, end)))
+          })
+          socket.on("end", () => done(() => reject(new Error(`Unexpected EOF: ${JSON.stringify(data.slice(0, 200))}`))))
+          socket.on("error", (err) => done(() => reject(err)))
+        }),
+    )
+
+    expect(head).toMatch(/^HTTP\/1\.1 200\b/)
+    expect(head).toMatch(/\r\nconnection:\s*keep-alive\b/i)
+    expect(head).toMatch(/\r\nkeep-alive:\s*timeout=60\b/i)
   }),
 )

@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { AIError, StreamEvent, ProviderInternalError } from "@opencode/ai/effect"
+import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { SessionHedge } from "@opencode/core/session/runner/hedge"
 import { Effect, Option, Stream } from "effect"
 import { it } from "./lib/effect"
@@ -9,7 +9,7 @@ const answer = (id: string) => [
   StreamEvent.textStart({ id }),
   StreamEvent.textDelta({ id, text: id }),
 ]
-const failure = new AIError({ reason: new ProviderInternalError({ message: "down" }) })
+const failure = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "down" }) })
 
 /** A stream that stays silent for `delay` and then emits `events`, or fails. */
 const after = (delay: number, events: readonly StreamEvent[], error?: AIError) =>
@@ -123,7 +123,7 @@ describe("SessionHedge.race", () => {
         })
         expect(result.winner).toBe("primary")
         const error = yield* result.stream.pipe(Stream.runCollect, Effect.flip)
-        expect(error.reason).toBeInstanceOf(ProviderInternalError)
+        expect(error.reason).toBeInstanceOf(AIError.Provider)
         expect(error.reason.message).toContain("buffered more than 8 events")
       }),
     ),
@@ -165,7 +165,7 @@ describe("SessionHedge.race", () => {
         // The consumer arrives late: the producer has long since tripped the bound.
         yield* Effect.sleep(100)
         const error = yield* result.stream.pipe(Stream.runCollect, Effect.flip)
-        expect(error.reason).toBeInstanceOf(ProviderInternalError)
+        expect(error.reason).toBeInstanceOf(AIError.Provider)
         expect(error.reason.message).toContain("buffered more than 8 events")
       }),
     ),

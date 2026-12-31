@@ -1,5 +1,20 @@
 import { describe, expect, test, spyOn } from "bun:test"
-import { catalogIdentity } from "./catalog-identity"
+import { catalogIdentity, publicZenModels } from "./catalog-identity"
+
+describe("public Zen models", () => {
+  test("keeps exact offering IDs independently of lab attribution", () => {
+    expect(publicZenModels({ data: [{ id: "model-a:global" }, { id: "model-b-free" }] })).toEqual([
+      "model-a:global",
+      "model-b-free",
+    ])
+  })
+
+  test("rejects empty or partially invalid listings", () => {
+    expect(() => publicZenModels({ data: [] })).toThrow()
+    expect(() => publicZenModels({ data: [{ id: "model-a" }, { id: " " }] })).toThrow()
+    expect(() => publicZenModels({ data: [{ id: 1 }] })).toThrow()
+  })
+})
 
 describe("stats catalog identity", () => {
   test("resolves OpenCode offerings to canonical labs", () => {
@@ -57,6 +72,10 @@ describe("catalog identity fetch", () => {
     const timeout = spyOn(AbortSignal, "timeout")
     const fetcher = spyOn(globalThis, "fetch")
     const { loadCatalogIdentity } = await import(`./catalog-identity.ts?fetch=${Date.now()}-${Math.random()}`)
+    // Each load also fetches the public Zen listing; only the catalog response varies here.
+    const respond = (catalog: Response) =>
+      fetcher.mockImplementation((async (url) =>
+        String(url).endsWith("/zen/v1/models") ? Response.json({ data: [{ id: "model" }] }) : catalog) as typeof fetch)
     try {
       let readStarted!: () => void
       const bodyReadStarted = new Promise<void>((resolve) => {
@@ -64,7 +83,7 @@ describe("catalog identity fetch", () => {
       })
       const controller = new AbortController()
       timeout.mockReturnValue(controller.signal)
-      fetcher.mockResolvedValue(
+      respond(
         new Response(
           new ReadableStream(
             {
@@ -84,21 +103,29 @@ describe("catalog identity fetch", () => {
       timeout.mockRestore()
       let pulls = 0
       let cancelled = false
-      fetcher.mockResolvedValue(new Response(new ReadableStream({
-        pull(stream) {
-          pulls++
-          stream.enqueue(new Uint8Array(1024 * 1024))
-        },
-        cancel() { cancelled = true },
-      })))
+      respond(
+        new Response(
+          new ReadableStream({
+            pull(stream) {
+              pulls++
+              stream.enqueue(new Uint8Array(1024 * 1024))
+            },
+            cancel() {
+              cancelled = true
+            },
+          }),
+        ),
+      )
       expect((await loadCatalogIdentity()).stale).toBe(true)
       expect(cancelled).toBe(true)
       expect(pulls).toBeLessThan(40)
 
-      fetcher.mockResolvedValue(Response.json({
-        models: { "lab/model": {} },
-        providers: { opencode: { models: { model: { canonical_model_id: "lab/model" } } } },
-      }))
+      respond(
+        Response.json({
+          models: { "lab/model": {} },
+          providers: { opencode: { models: { model: { canonical_model_id: "lab/model" } } } },
+        }),
+      )
       const result = await loadCatalogIdentity()
       expect(result.stale).toBe(false)
       expect(result.catalog?.offerings.get("opencode/model")).toBe("lab")

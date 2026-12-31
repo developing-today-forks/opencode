@@ -1,3 +1,5 @@
+import { shutdownDeadline, shutdownLogFlush } from "./service.js"
+
 export type EnsureTiming = {
   readonly pollInterval: number
   readonly requestTimeout: number
@@ -20,7 +22,8 @@ export const defaultEnsureTiming: EnsureTiming = {
   maxSpawnDelay: 30_000,
   promiseTimeout: 120_000,
   stopPollInterval: 50,
-  stopTimeout: serverShutdownGrace() + 5_000,
+  // Outwait the server's session drain and then its whole teardown deadline before SIGKILL cuts it short.
+  stopTimeout: serverShutdownGrace() + shutdownDeadline + shutdownLogFlush,
 }
 
 // A server drains running sessions for OPENCODE_SHUTDOWN_GRACE_MS before it exits; the stop path

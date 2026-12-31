@@ -1,13 +1,14 @@
 import { hostname } from "node:os"
-import { Duration, Effect } from "effect"
+import { Effect } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { PersistentPty } from "@opencode/core/persistent-pty"
-import { UnauthorizedError } from "@opencode/protocol/errors"
+import { ForbiddenError, UnauthorizedError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { ServerInfo } from "../server-info"
 import { ServerPairing } from "../pairing"
+import { RemoteAccess } from "../remote-access"
 
 const EXPIRED = "This pairing link expired or was already used. Run `opencode pair` to get a new one."
 
@@ -36,23 +37,16 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
   Effect.gen(function* () {
     const pairing = yield* ServerPairing.Service
     const auth = yield* ServerAuth.Config
+    const denied = yield* RemoteAccess.make
+    const allowed = Effect.gen(function* () {
+      const message = yield* denied
+      if (message !== undefined) return yield* new ForbiddenError({ message })
+    })
 
-    const redeem = Effect.fn(function* (code: string, browser: boolean) {
-      const request = yield* HttpServerRequest.HttpServerRequest
+    const redeem = Effect.fn(function* (code: string) {
       const token = (yield* pairing.consume(code)) ? ServerAuth.issueSession(auth) : undefined
-      if (token === undefined) {
-        if (!browser) return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
-        return HttpServerResponse.text(EXPIRED, { status: 401 })
-      }
-      if (!browser) return { token }
-      return HttpServerResponse.redirect("/").pipe(
-        HttpServerResponse.setCookieUnsafe(ServerAuth.sessionCookieName(request.headers.host), token, {
-          path: "/",
-          httpOnly: true,
-          sameSite: "lax",
-          maxAge: Duration.seconds(ServerAuth.SESSION_TTL_SECONDS),
-        }),
-      )
+      if (token === undefined) return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
+      return { token }
     })
 
     return handlers
@@ -69,23 +63,22 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           }
         }),
       )
-      .handle("server.pair", () => pairing.issue())
+      .handle("server.pair", () => allowed.pipe(Effect.andThen(pairing.issue())))
       .handle(
         "server.connect",
         Effect.fnUntraced(function* (ctx) {
+          yield* allowed
           const request = yield* HttpServerRequest.HttpServerRequest
-          const accept = request.headers.accept ?? ""
+          const accept = request.headers.accept
           // A GET must not redeem the one-time code unless the caller
           // explicitly asks for the API representation (#2307): link
           // previews and security scanners fetch pairing URLs with a
           // plain GET (Accept: text/html, */*, or none), and consuming
           // on fetch strands the intended user. Unclassified GETs get
-          // the confirmation landing page and redeem with the
-          // explicit POST (server.redeem); API clients signal intent
-          // with Accept: application/json (the public SDK sets this for
-          // server.connect) and keep redeeming on GET, as before.
+          // the confirmation landing page; API clients, the web app
+          // included, signal intent with Accept: application/json.
           const api = acceptsMediaType(accept, "application/json") && !acceptsMediaType(accept, "text/html")
-          if (api) return yield* redeem(ctx.params.code, false)
+          if (api) return yield* redeem(ctx.params.code)
           if (!(yield* pairing.peek(ctx.params.code))) return HttpServerResponse.text(EXPIRED, { status: 401 })
           return HttpServerResponse.html(LANDING)
         }),
@@ -93,9 +86,17 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
       .handle(
         "server.redeem",
         Effect.fn(function* (ctx) {
+          const message = yield* denied
+          if (message !== undefined)
+            return HttpServerResponse.jsonUnsafe({ _tag: "ForbiddenError", message }, { status: 403 })
           const request = yield* HttpServerRequest.HttpServerRequest
-          const browser = acceptsMediaType(request.headers.accept, "text/html")
-          return yield* redeem(ctx.params.code, browser)
+          if (!acceptsMediaType(request.headers.accept, "text/html")) return yield* redeem(ctx.params.code)
+          // A confirmed browser goes to the web app with the still-unused code in the URL fragment; the app redeems it
+          // as an API client and stores the token itself, so no cookie is set and no token appears in a URL.
+          if (!(yield* pairing.peek(ctx.params.code))) return HttpServerResponse.text(EXPIRED, { status: 401 })
+          return HttpServerResponse.redirect(`/#pair=${encodeURIComponent(ctx.params.code)}`).pipe(
+            HttpServerResponse.setHeader("cache-control", "no-store"),
+          )
         }),
       )
   }),

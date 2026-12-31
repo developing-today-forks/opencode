@@ -24,7 +24,7 @@
 // stored credential.
 import { Effect } from "effect"
 import { Headers } from "effect/http"
-import { AIError, AuthenticationError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
 
 export const API_KEY_ENV_VARS = ["COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY"] as const
@@ -127,7 +127,7 @@ export const commandCodeAuth = (input: {
     Effect.gen(function* () {
       const apiKey = yield* Effect.promise(() => resolveApiKey(sources))
       if (apiKey === undefined)
-        return yield* new AIError({ reason: new AuthenticationError({ message: NOT_SIGNED_IN_MESSAGE }) })
+        return yield* new AIError({ reason: new AIError.Authentication({ message: NOT_SIGNED_IN_MESSAGE }) })
       return Headers.setAll(authInput.headers, cliHeaders(apiKey, input.cliVersion))
     }),
   )

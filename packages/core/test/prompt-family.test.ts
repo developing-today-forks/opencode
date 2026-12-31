@@ -7,14 +7,14 @@ import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
-import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
+import PROMPT_DEEPSEEK from "../src/plugin/system-prompt/deepseek.txt"
 import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
 import PROMPT_TRINITY from "../src/plugin/system-prompt/trinity.txt"
 
 const families = {
   gpt: PROMPT_GPT,
   "gpt-astra": PROMPT_ASTRA,
-  kimi: PROMPT_KIMI,
+  deepseek: PROMPT_DEEPSEEK,
   meta: PROMPT_META,
   trinity: PROMPT_TRINITY,
   anthropic: PROMPT_ANTHROPIC,
@@ -28,6 +28,13 @@ describe("family prompt delegation stance (#1888)", () => {
     expect(DELEGATION_GUIDANCE).toContain(
       "Do not spawn subagents unless the user or applicable AGENTS.md/skill instructions explicitly ask",
     )
+  })
+
+  test("the default system prompt renders the shared delegation guidance", () => {
+    const prompt = SessionSystemPrompt.make(["edit", "read", "shell"])
+    expect(prompt).not.toContain("${OPENCODE_DELEGATION_GUIDANCE}")
+    expect(prompt).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+    expect(prompt).toContain(DELEGATION_GUIDANCE)
   })
 
   test("shared guidance covers the subsession behavior", () => {

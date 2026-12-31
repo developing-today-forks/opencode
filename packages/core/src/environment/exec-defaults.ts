@@ -1,10 +1,20 @@
 import { collectStream } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { Effect, Result, Stream } from "effect"
+import { Effect, PlatformError, Result, Stream } from "effect"
+import path from "node:path"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
-import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, MAX_WHOLE_FILE_BYTES, NotFound, WrongKind } from "./files.js"
+import {
+  Failed,
+  type FileInfo,
+  type Files,
+  type FilesImpl,
+  type FileType,
+  MAX_WHOLE_FILE_BYTES,
+  NotFound,
+  WrongKind,
+} from "./files.js"
 
 /**
  * Files derived from spawning processes: one process per intent, "$1" is
@@ -123,7 +133,7 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
         ),
       ),
     write: (path, bytes) =>
-      run(path, `mkdir -p "$(dirname "$1")" && cat > "$1"`, [], bytes).pipe(
+      run(path, `mkdir -p -- "$(dirname -- "$1")" && cat > "$1"`, [], bytes).pipe(
         Effect.flatMap((result) => complete(path, result)),
       ),
     list: (path) => run(path, listScript).pipe(Effect.flatMap((result) => classify(path, result, parseList))),
@@ -141,16 +151,28 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
 const spawnToFileScript = `
 out=$1
 shift
-mkdir -p -- "$(dirname -- "$out")" || exit 1
-(umask 077 && : >"$out") || exit 1
-exec "$@" >"$out" 2>&1
+(umask 077 && command -p mkdir -p -- "$(command -p dirname -- "$out")") || exit 1
+mask=$(umask); umask 077; set -C
+exec >"$out" 2>&1
+set +C; umask "$mask"
+exec "$@"
 `
 
-/** The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file. */
+/**
+ * The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file.
+ * `paths` is the target's path rules, which say whether its process starts detached.
+ */
 export const execSpawnToFile =
-  (spawner: ChildProcessSpawner["Service"]): NonNullable<Driver["spawnToFile"]> =>
+  (spawner: ChildProcessSpawner["Service"], paths: path.PlatformPath): NonNullable<Driver["spawnToFile"]> =>
   (input) =>
     Effect.gen(function* () {
+      // The wrapper hands the command to `exec`, which reads a name starting with "-" as an option, so it never runs.
+      if (input.command.startsWith("-"))
+        return yield* PlatformError.badArgument({
+          module: "Environment",
+          method: "spawnToFile",
+          description: `${JSON.stringify(input.command)} is not a command: it starts with "-"`,
+        })
       const handle = yield* spawner.spawn(
         ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
           cwd: input.cwd,
@@ -158,7 +180,7 @@ export const execSpawnToFile =
           extendEnv: true,
           stdin: "ignore",
           stdout: "ignore",
-          detached: process.platform !== "win32",
+          detached: paths.sep !== "\\",
           forceKillAfter: input.forceKillAfter,
         }),
       )

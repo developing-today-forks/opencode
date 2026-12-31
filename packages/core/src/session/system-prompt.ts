@@ -1,5 +1,8 @@
 export * as SessionSystemPrompt from "./system-prompt.js"
 
+import { Effect, Schema } from "effect"
+import { Instructions } from "../instructions/index.js"
+import type { Tool } from "../tool.js"
 import PROMPT from "./runner/prompt/system.txt"
 import DELEGATION_PROMPT from "./runner/prompt/delegation.txt"
 
@@ -19,11 +22,53 @@ export function withModelSwitchGuidance(prompt: string) {
 export const REPO_SEARCH_GUIDANCE =
   "- Use repo_search to find docs or code by meaning or keywords when you do not know exact names; it ranks file and line snippets across a whole directory and reports how complete its index is. Use grep for exact text and glob for file names, and confirm what repo_search finds with read or grep before relying on it."
 
-export function make(tools: string[]) {
-  return render(PROMPT, tools)
+/** Fills the shared guidance placeholders of a base or family prompt. General tool guidance lives in `instructions`. */
+export function render(prompt: string, tools: readonly string[] = []) {
+  return withModelSwitchGuidance(
+    prompt
+      .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
+      .replace("${OPENCODE_TOOL_GUIDANCE}", tools.includes("repo_search") ? REPO_SEARCH_GUIDANCE : ""),
+  )
 }
 
-export function render(prompt: string, tools: string[]) {
+export const BASE_PROMPT = render(PROMPT)
+
+/** The default system prompt as a session offering `tools` sends it. */
+export function make(tools: readonly string[]) {
+  return withToolGuidance(BASE_PROMPT, tools)
+}
+
+/**
+ * Adds tool guidance a final system prompt lacks: prompt families without the tool guidance placeholder and
+ * custom agent prompts (such as Explore's) never pass through `render`. Unchanged when the tool is not offered.
+ */
+export function withToolGuidance(prompt: string, tools: readonly string[]) {
+  if (!tools.includes("repo_search") || prompt.includes(REPO_SEARCH_GUIDANCE)) return prompt
+  return `${prompt}\n\n${REPO_SEARCH_GUIDANCE}`
+}
+
+export const PARALLEL_TOOLS_LINE =
+  "- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other."
+
+export const CODEMODE_PARALLEL_LINE = [
+  "- Call `# Code Mode` entries only inside `execute` as `await tools.<name>(input)`; direct calls fail.",
+  "- Never run a single-call `execute` script when you already know another call you need. Combine independent calls in one `Promise.allSettled` (all tool calls run concurrently; one failure won't cancel the rest), and put all ready edits plus their check command in the same script. Do not make speculative extra calls, and do not emit parallel `execute` calls in one turn:",
+  "  ```js",
+  "  const [a, b] = await Promise.allSettled([readOneThing(), searchAnother()])",
+  "  return [a, b]",
+  "  ```",
+].join("\n")
+
+const key = Instructions.Key.make("core/tool-guidance")
+const codec = Schema.toCodecJson(Schema.String)
+
+/** Guidance for the built-in tools a session offers, directly or inside Code Mode. None without a snapshot. */
+export const instructions = (snapshot?: Pick<Tool.Snapshot, "definitions" | "codeModeCatalog">): Instructions.List => {
+  const tools = snapshot
+    ? [...snapshot.definitions, ...(snapshot.codeModeCatalog?.tools ?? [])].flatMap((tool) =>
+        tool.type === "tool" ? [tool.name] : [],
+      )
+    : []
   const instructions: string[] = []
   if (tools.includes("shell")) {
     instructions.push(
@@ -41,19 +86,14 @@ export function render(prompt: string, tools: string[]) {
       "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
     )
   }
-  if (tools.includes("repo_search")) instructions.push(REPO_SEARCH_GUIDANCE)
-  return withModelSwitchGuidance(
-    prompt
-      .replace("${OPENCODE_DELEGATION_GUIDANCE}", DELEGATION_PROMPT.trim())
-      .replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n")),
-  )
-}
-
-/**
- * Adds tool guidance a final system prompt lacks: prompt families without the tool guidance placeholder and
- * custom agent prompts (such as Explore's) never pass through `render`. Unchanged when the tool is not offered.
- */
-export function withToolGuidance(prompt: string, tools: readonly string[]) {
-  if (!tools.includes("repo_search") || prompt.includes(REPO_SEARCH_GUIDANCE)) return prompt
-  return `${prompt}\n\n${REPO_SEARCH_GUIDANCE}`
+  return Instructions.make({
+    key,
+    codec,
+    read: Effect.succeed(instructions.length > 0 ? instructions.join("\n") : Instructions.removed),
+    render: {
+      initial: (text) => `# Tool guidance\n${text}`,
+      changed: (_, current) => `These tool guidelines replace the previous ones:\n${current}`,
+      removed: () => "The previous tool guidelines no longer apply.",
+    },
+  })
 }

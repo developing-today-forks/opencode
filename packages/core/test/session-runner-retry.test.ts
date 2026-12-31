@@ -1,14 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import {
-  AIError,
-  AuthenticationError,
-  HttpContext,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  TransportError,
-  UnknownProviderError,
-} from "@opencode/ai/effect"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { ModelRetry } from "@opencode/core/model-retry"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
@@ -21,11 +12,11 @@ import { TestClock } from "effect/testing"
 import { it } from "./lib/effect"
 
 const timeout = new AIError({
-  reason: new TransportError({ message: "Timed out", transport: "http", operation: "request", code: "Timeout" }),
+  reason: new AIError.Timeout({ message: "Timed out", operation: "request" }),
 })
-const internal = new AIError({ reason: new ProviderInternalError({ message: "internal" }) })
+const internal = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "internal" }) })
 const dnsFailure = new AIError({
-  reason: new TransportError({
+  reason: new AIError.Network({
     message: "getaddrinfo ENOTFOUND opencode.ai",
     transport: "http",
     operation: "request",
@@ -34,11 +25,19 @@ const dnsFailure = new AIError({
   }),
 })
 const refused = new AIError({
-  reason: new TransportError({
+  reason: new AIError.Network({
     message: "Unable to connect",
     transport: "http",
     operation: "request",
     code: "ECONNREFUSED",
+  }),
+})
+const certificate = new AIError({
+  reason: new AIError.Network({
+    message: "DEPTH_ZERO_SELF_SIGNED_CERT: self signed certificate",
+    transport: "http",
+    operation: "request",
+    code: "DEPTH_ZERO_SELF_SIGNED_CERT",
   }),
 })
 
@@ -71,9 +70,11 @@ describe("SessionRunnerRetry.policy", () => {
       yield* TestClock.adjust(Duration.minutes(15))
       let admitted = false
       const result = yield* Effect.result(
-        budget.within(Effect.sync(() => {
-          admitted = true
-        })),
+        budget.within(
+          Effect.sync(() => {
+            admitted = true
+          }),
+        ),
       )
       expect(admitted).toBe(false)
       expect(Result.isFailure(result) && result.failure).toMatchObject({
@@ -90,11 +91,7 @@ describe("SessionRunnerRetry.policy", () => {
       yield* budget.start
       let admitted = false
       const fiber = yield* Effect.result(
-        budget.within(
-          Effect.sleep(Duration.minutes(16)).pipe(
-            Effect.tap(() => Effect.sync(() => (admitted = true))),
-          ),
-        ),
+        budget.within(Effect.sleep(Duration.minutes(16)).pipe(Effect.tap(() => Effect.sync(() => (admitted = true))))),
       ).pipe(Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust(Duration.minutes(15))
       const prepared = yield* Fiber.join(fiber)
@@ -148,7 +145,7 @@ describe("SessionRunnerRetry.policy", () => {
   it.effect("never retries an authentication refusal, even when a retry is proposed", () =>
     Effect.gen(function* () {
       const auth = new AIError({
-        reason: new AuthenticationError({
+        reason: new AIError.Authentication({
           message: "Claude Code is not signed in on this machine",
           http: new HttpContext({ url: "https://example.invalid", status: 403, headers: {} }),
         }),
@@ -163,7 +160,8 @@ describe("SessionRunnerRetry.policy", () => {
   it.effect("never retries an account-disabled refusal stated in the error text", () =>
     Effect.gen(function* () {
       const disabled = new AIError({
-        reason: new UnknownProviderError({
+        reason: new AIError.Provider({
+          problem: "unknown",
           message:
             "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
         }),
@@ -177,9 +175,10 @@ describe("SessionRunnerRetry.policy", () => {
   // arrives as a tag or stated in the provider's own words.
   it.effect("never retries a quota exhaustion, tagged or stated", () =>
     Effect.gen(function* () {
-      const tagged = new AIError({ reason: new QuotaExceededError({ message: "quota exceeded" }) })
+      const tagged = new AIError({ reason: new AIError.QuotaExceeded({ message: "quota exceeded" }) })
       const stated = new AIError({
-        reason: new UnknownProviderError({
+        reason: new AIError.Provider({
+          problem: "unknown",
           message: "Individual quota reached. Please upgrade your subscription to increase your limits.",
         }),
       })
@@ -196,10 +195,12 @@ describe("SessionRunnerRetry.policy", () => {
   it.effect("keeps stated retry-afters inside the cumulative wait budget", () =>
     Effect.gen(function* () {
       const longWait = new AIError({
-        reason: new RateLimitError({ message: "rate limited", retryAfterMs: 400_000 }),
+        reason: new AIError.RateLimit({ message: "rate limited", retryAfterMs: 400_000 }),
       })
       expect(yield* decisions(longWait, 4)).toEqual([true, true, false, false])
-      const anHour = new AIError({ reason: new RateLimitError({ message: "rate limited", retryAfterMs: 3_600_000 }) })
+      const anHour = new AIError({
+        reason: new AIError.RateLimit({ message: "rate limited", retryAfterMs: 3_600_000 }),
+      })
       expect(yield* decisions(anHour, 2)).toEqual([true, false])
     }),
   )
@@ -230,6 +231,14 @@ describe("SessionRunnerRetry.policy", () => {
     }),
   )
 
+  it.effect("doesn't retry a certificate failure even when the transport marks it retryable", () =>
+    Effect.gen(function* () {
+      expect(certificate.isRetryable).toBe(false)
+      const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
+      expect((yield* policy({ ...input(certificate), retry: true })).retry).toBe(false)
+    }),
+  )
+
   it.effect("doesn't spend the general allowance on an unreachable host", () =>
     Effect.gen(function* () {
       const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
@@ -246,7 +255,7 @@ describe("ModelRetry.retryOneShot", () => {
     Effect.gen(function* () {
       let calls = 0
       const cutOff = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "Network is down",
           transport: "http",
           operation: "read",
@@ -262,7 +271,7 @@ describe("ModelRetry.retryOneShot", () => {
     Effect.gen(function* () {
       let calls = 0
       const cutOff = new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: "Connection lost while reading the response: ECONNRESET",
           transport: "http",
           operation: "read",
@@ -283,5 +292,9 @@ describe("toSessionError", () => {
       message: "Can't reach opencode.ai. Check the network connection. (getaddrinfo ENOTFOUND opencode.ai)",
     })
     expect(toSessionError(refused)).toEqual({ type: "provider.transport", message: "Unable to connect" })
+  })
+
+  test("explains the stale trust store on a certificate failure", () => {
+    expect(toSessionError(certificate).message).toContain("opencode service restart")
   })
 })

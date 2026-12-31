@@ -119,7 +119,6 @@ export const PERMISSION_WRITE_EXCEPTIONS: Record<string, ReadonlySet<string>> = 
   "check-test.yml": new Set(["checks"]),
   "jules-daily-upstream-sync.yml": new Set(["pull-requests", "issues"]),
   "main-broken.yml": new Set(["issues"]),
-  "nightly-beta.yml": new Set(["actions"]),
   "repo-sweeper.yml": new Set(["issues", "pull-requests"]),
 }
 
@@ -161,24 +160,34 @@ export const JOB_PERMISSION_EXCEPTIONS: JobPermissionExceptions = {
   "release-process-daemon.yml": {
     release: { contents: "write", "id-token": "write", attestations: "write" },
   },
+  "release-ai-rs.yml": {
+    publish: { contents: "read", "id-token": "write" },
+  },
   "release.yml": {
-    plan: { contents: "read" },
     verify: { contents: "read", checks: "write" },
+    "verify-cli-rs": { contents: "read" },
+    "verify-nix-hashes": { contents: "read" },
     tag: { contents: "read", "id-token": "write" },
-    "build-desktop": { contents: "read" },
+    "sign-windows-helpers": { contents: "read", "id-token": "write" },
     "sign-macos": { contents: "read", "id-token": "write" },
     "sign-windows": { contents: "read", "id-token": "write" },
-    "sign-desktop-windows-installer": { contents: "read", "id-token": "write" },
-    "publish-attestations": { contents: "read", "id-token": "write", attestations: "write" },
-    "publish-npm": { contents: "read", "id-token": "write", attestations: "read" },
-    "publish-cli": { contents: "read", "id-token": "write" },
-    "publish-desktop": { contents: "read", "id-token": "write" },
+    "sign-engines-macos": { contents: "read", "id-token": "write" },
+    "sign-engines-windows": { contents: "read", "id-token": "write" },
+    "sign-desktop-macos": { contents: "read", "id-token": "write" },
+    "sign-desktop-windows-app": { contents: "read", "id-token": "write" },
+    "sign-desktop-windows": { contents: "read", "id-token": "write" },
     "publish-docker": { contents: "read", packages: "write" },
+    "publish-cli": { contents: "read", "id-token": "write", attestations: "write" },
+    "publish-engines": { contents: "read", "id-token": "write" },
+    "publish-desktop": { contents: "read", "id-token": "write" },
     "publish-homebrew": { contents: "read", "id-token": "write" },
     "publish-aur": { contents: "read", "id-token": "write" },
     "publish-github-release": { contents: "write" },
     "publish-discord": { contents: "read", "id-token": "write" },
     "publish-version-pr": { contents: "write", "pull-requests": "write" },
+    "revoke-engine": { contents: "read", "id-token": "write" },
+    "revoke-desktop": { contents: "read", "id-token": "write" },
+    "set-staging": { contents: "read", "id-token": "write" },
   },
   "review.yml": {
     "check-guidelines": { contents: "read", "pull-requests": "write" },
@@ -250,7 +259,8 @@ export function workflowViolations(file: string, workflow: Parsed): Violation[] 
         detail: `triggers on ${trigger}; workflows run on push, schedule, or dispatch, never on pull requests (#1401)`,
       })
   }
-  if (!triggers.includes(REQUIRED_TRIGGER))
+  // A workflow_call-only workflow is a building block: its callers own how it is started.
+  if (!triggers.includes(REQUIRED_TRIGGER) && !(triggers.length === 1 && triggers[0] === "workflow_call"))
     violations.push({
       file,
       rule: "require-workflow-dispatch",

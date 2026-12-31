@@ -195,11 +195,13 @@ describe("QuestionTool", () => {
 
       expect(snapshot.definitions.map((tool) => tool.name)).toEqual(["execute"])
       expect(
-        yield* snapshot.execute({
-          sessionID,
-          ...toolIdentity,
-          call: { type: "tool-call", id: "call-question-disabled", name: QuestionTool.name, input: questionInput },
-        }).pipe(Effect.flip),
+        yield* snapshot
+          .execute({
+            sessionID,
+            ...toolIdentity,
+            call: { type: "tool-call", id: "call-question-disabled", name: QuestionTool.name, input: questionInput },
+          })
+          .pipe(Effect.flip),
       ).toMatchObject({ message: Permission.DETACHED_QUESTION_MESSAGE })
     }),
   )
@@ -362,6 +364,25 @@ describe("QuestionTool", () => {
         expect(error).toBeInstanceOf(QuestionTool.CancelledError)
         expect(error).toHaveProperty("message", "The user dismissed this question")
       }
+    }),
+  )
+
+  it.effect("anchors question form metadata to the execute call ID inside Code Mode", () =>
+    Effect.gen(function* () {
+      captured = undefined
+      reject = false
+      deny = false
+      const code = `return await tools.question(${JSON.stringify(questionInput)})`
+      const result = yield* executeTool(yield* Tool.Service, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-ex-q", name: "execute", input: { code } },
+      })
+      expect(capturedInput()?.metadata).toEqual({
+        kind: "question",
+        tool: { messageID: toolIdentity.messageID, id: "call-ex-q" },
+      })
+      expect(result).toMatchObject({ output: { output: '{"answers":[["Build"]]}' } })
     }),
   )
 })

@@ -1,8 +1,9 @@
 import { Effect } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { MediaInput } from "./utils/media-input.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -25,7 +26,7 @@ export type DeepgramSpeechOptions = {
   readonly tag?: string
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<DeepgramSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", DeepgramSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 4. Parser state
@@ -71,11 +72,7 @@ const fromRequest = Effect.fn("DeepgramSpeech.fromRequest")(function* (request: 
   // Not in `unsupported`: that list would also reject `timestamps: false`, which asks for nothing.
   if (request.timestamps === true)
     return yield* route.unsupported("media.timestamps", `${route.name} does not return timestamps`)
-  if (
-    request.format !== undefined &&
-    !Object.hasOwn(FORMATS, request.format) &&
-    request.native?.encoding === undefined
-  )
+  if (request.format !== undefined && !Object.hasOwn(FORMATS, request.format) && request.native?.encoding === undefined)
     return yield* route.unsupported(
       "media.format",
       `${route.name} has no encoding for format "${request.format}"; pass native.encoding`,
@@ -104,7 +101,9 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   const mediaType = headers["content-type"]
   const format = audioFormat(context.request)
   const headerlessKey = format.encoding ?? ""
-  const headerless = Object.hasOwn(HEADERLESS_ENCODINGS, headerlessKey) ? HEADERLESS_ENCODINGS[headerlessKey] : undefined
+  const headerless = Object.hasOwn(HEADERLESS_ENCODINGS, headerlessKey)
+    ? HEADERLESS_ENCODINGS[headerlessKey]
+    : undefined
   const container = format.container ?? (headerless === undefined ? undefined : "wav")
   const requestID = headers["dg-request-id"]
   const modelName = headers["dg-model-name"]
@@ -118,7 +117,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
       : // Deepgram's default encoding is MP3; WAV is a container around any encoding.
         { mediaType, info: { format: container === "wav" ? "wav" : (format.encoding ?? "mp3") } }),
     usage: SpeechStream.headerUsage("inputCharacters", headers["dg-char-count"]),
-    providerMetadata:
+    native:
       requestID === undefined && modelName === undefined
         ? undefined
         : { deepgram: { requestId: requestID, modelName } },

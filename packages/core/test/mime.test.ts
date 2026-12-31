@@ -8,6 +8,7 @@ describe("Mime.detect", () => {
     [Uint8Array.of(65), "text/plain"],
     [Uint8Array.of(0xff), "application/octet-stream"],
     [Uint8Array.of(0xe2, 0x82), "text/plain"], // A sample may end inside a UTF-8 character.
+    [Uint8Array.of(0xff, 0xfe, 0x61, 0x00), "application/octet-stream"], // A UTF-16LE byte order mark is not MPEG audio.
   ] as const)("leaves samples without media headers to the text fallback: %j", (bytes, mime) => {
     expect(Mime.detectMedia(bytes)).toBeUndefined()
     expect(Mime.detect(bytes)).toBe(mime)
@@ -67,6 +68,20 @@ describe("Mime.detect", () => {
       expect(Mime.detectMedia(Buffer.from(text, "latin1"))).toBeUndefined()
   })
 
+  test.each([
+    ["ID3\x04\0\0\0\0\0\0", "audio/mpeg"],
+    ["\xff\xfb\x90\x64", "audio/mpeg"],
+    ["RIFF\0\0\0\0WAVEfmt ", "audio/wav"],
+    ["\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm", "video/webm"],
+    ["\x1a\x45\xdf\xa3\xa3\x42\x86\x81\x01\x42\x82\x88matroska", "video/x-matroska"],
+    ["OggS\0\x02", "audio/ogg"],
+    ["fLaC\0\0\0\x22", "audio/flac"],
+    ["\xff\xf1\x50\x80", "audio/aac"],
+    ["FORM\0\0\0\0AIFFCOMM", "audio/aiff"],
+  ] as const)("detects audio and video containers: %j", (header, mime) => {
+    expect(Mime.detect(Buffer.from(header, "latin1"))).toBe(mime)
+  })
+
   test("tells ISO-BMFF brands apart", () => {
     expect(Mime.detect(ftyp("000000206674797061766966000000004d695072617669666d6961666d696631"))).toBe("image/avif")
     expect(Mime.detect(ftyp("000000186674797061766973000000006d73663161766973"))).toBe("image/avif")
@@ -120,7 +135,8 @@ const bmp = () => {
 }
 
 // The classic 1x1 transparent GIF89a.
-const gif = () => Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"), (c) => c.charCodeAt(0))
+const gif = () =>
+  Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"), (c) => c.charCodeAt(0))
 
 describe("Mime.detect (#2149)", () => {
   test("plain text starting with BM is text, not a bitmap", () => {
@@ -164,6 +180,12 @@ describe("Mime.detect (#2149)", () => {
 
   test("a real binary GIF is image/gif", () => {
     expect(Mime.detect(gif())).toBe("image/gif")
+  })
+
+  test("a base64 GIF with a 256-color table is image/gif", () => {
+    const bytes = new Uint8Array(13 + 768 + 64)
+    bytes.set([...text("GIF89a"), 1, 0, 1, 0, 0xf7], 0)
+    expect(Mime.detectMediaFromBase64(Buffer.from(bytes).toString("base64"))).toBe("image/gif")
   })
 
   test("other signatures and plain text are unchanged", () => {

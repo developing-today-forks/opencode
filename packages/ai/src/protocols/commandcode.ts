@@ -99,10 +99,10 @@ import {
   StreamEvent,
   Usage,
   type FinishReason,
-  type LLMRequest,
   type MediaPart,
-  type ProviderMetadata,
+  type NativeMetadata,
   type NativeOptions,
+  type TextRequest,
   type ToolDefinition,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
@@ -141,6 +141,7 @@ const Options = Schema.Struct({
   ),
 })
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
+export const nativeKeys = Object.keys(Options.fields)
 
 // =============================================================================
 // Request body schema (the bundle's postStream body, field for field)
@@ -276,7 +277,7 @@ interface ParserState {
 }
 
 // =============================================================================
-// Request lowering (the bundle's createModelClient body, over LLMRequest)
+// Request lowering (the bundle's createModelClient body, over TextRequest)
 // =============================================================================
 const lowerTool = (tool: ToolDefinition): typeof WireTool.Type => ({
   name: tool.name,
@@ -286,7 +287,7 @@ const lowerTool = (tool: ToolDefinition): typeof WireTool.Type => ({
 
 const lowerMediaPart = Effect.fnUntraced(function* (part: MediaPart) {
   const inline = yield* ProviderShared.requireInlineMedia("Command Code", part.media)
-  return { type: "image" as const, image: inline.dataUrl, mimeType: inline.mime }
+  return { type: "image" as const, image: inline.dataUrl, mimeType: inline.mediaType }
 })
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -322,9 +323,11 @@ export const buildServerConfig = (): typeof ServerConfig.Type => {
   }
 }
 
-const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLMRequest) {
-  const flattened = ProviderShared.flattenToolRequest(request)
-  const lowered = flattened.request
+const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (
+  request: TextRequest,
+): Effect.fn.Return<CommandCodeBody, AIError> {
+  // `Protocol.make` has already flattened tool namespaces in `request`; this only narrows the entry type.
+  const tools = ProviderShared.flattenTools(request.tools)
   const options = yield* decodeOptions(request.native ?? {})
 
   // Fail closed on a forced tool choice: the wire has no tool_choice
@@ -351,7 +354,7 @@ const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLM
     .map((part) => ({ type: "text" as const, text: part.text }))
 
   const messages: Array<typeof WireMessage.Type> = []
-  for (const message of lowered.messages) {
+  for (const message of request.messages) {
     if (message.role === "system") {
       const part = yield* ProviderShared.wrappedSystemUpdate("Command Code", message)
       systemParts.push({ type: "text", text: part.text })
@@ -427,7 +430,7 @@ const fromRequest = Effect.fn("CommandCode.fromRequest")(function* (request: LLM
     params: {
       model: String(request.model.id),
       messages,
-      tools: toolsSuppressed || flattened.tools.length === 0 ? undefined : flattened.tools.map(lowerTool),
+      tools: toolsSuppressed || tools.length === 0 ? undefined : tools.map(lowerTool),
       // The bundle's toWireSystem: every system section but the last
       // carries a trailing newline.
       system:
@@ -462,7 +465,7 @@ const mapUsage = (usage: typeof WireUsage.Type | undefined, metadataKey: string)
     cacheWriteInputTokens: cacheWrite,
     reasoningTokens: usage.reasoningTokens ?? undefined,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, usage.totalTokens ?? undefined),
-    providerMetadata: { [metadataKey]: { ...usage } } as ProviderMetadata,
+    native: { [metadataKey]: { ...usage } } as NativeMetadata,
   })
 }
 
@@ -729,12 +732,13 @@ const onHalt = (state: ParserState) => {
 
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
+  nativeKeys,
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      providerMetadataKey: Api.record(request.model.api).metadataKey ?? String(request.model.provider),
+      providerMetadataKey: request.model.api.metadataKey ?? String(request.model.provider),
       lifecycle: Lifecycle.initial(),
       nextTextId: 0,
       nextReasoningId: 0,

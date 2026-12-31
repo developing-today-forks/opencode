@@ -19,6 +19,14 @@ export class AlreadyExistsError extends Schema.TaggedError<AlreadyExistsError>()
   }
 }
 
+export class FolderNotFoundError extends Schema.TaggedError<FolderNotFoundError>()("Session.FolderNotFoundError", {
+  directory: Schema.String,
+}) {
+  override get message() {
+    return `Session folder ${this.directory} no longer exists. Move this session to an existing folder with session.move or recreate it, then retry.`
+  }
+}
+
 export class InvalidListCursorError extends Schema.TaggedError<InvalidListCursorError>()(
   "Session.InvalidListCursorError",
   {},
@@ -98,13 +106,10 @@ export class ShellConflictError extends Schema.TaggedError<ShellConflictError>()
   inputID: SessionMessage.ID,
 }) {}
 
-export class CommandConflictError extends Schema.TaggedError<CommandConflictError>()(
-  "Session.CommandConflictError",
-  {
-    sessionID: SessionSchema.ID,
-    inputID: SessionMessage.ID,
-  },
-) {}
+export class CommandConflictError extends Schema.TaggedError<CommandConflictError>()("Session.CommandConflictError", {
+  sessionID: SessionSchema.ID,
+  inputID: SessionMessage.ID,
+}) {}
 
 /** Experimental: a requested session cwd that cannot be used, such as a missing directory or an unknown machine. */
 export class CwdError extends Schema.TaggedError<CwdError>()("Session.CwdError", {

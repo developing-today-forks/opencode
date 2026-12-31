@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { BedrockConverse } from "../../src/protocols/bedrock-converse.js"
@@ -21,9 +21,7 @@ for (const model of [
   it.effect(`preserves distinct call/result pairs and history for ${model}`, () =>
     Effect.gen(function* () {
       const request = ai.request({ model: bedrock.model(model), messages: history(["a"]), cache: "none" })
-      const first = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(
-        (yield* compileRequest(request)).body,
-      )
+      const first = (yield* compileRequest(request)).body as BedrockConverse.BedrockConverseBody
       const reserved = first.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
       )[0]
@@ -48,7 +46,7 @@ for (const model of [
       const before = structuredClone(messages)
       const input = ai.request({ model: bedrock.model(model), messages, cache: "none" })
       const prepared = yield* compileRequest(input)
-      const body = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(prepared.body)
+      const body = prepared.body as BedrockConverse.BedrockConverseBody
       const calls = body.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
       )
@@ -77,7 +75,7 @@ it.effect("leaves non-Mistral Bedrock IDs unchanged", () =>
         cache: "none",
       }),
     )
-    const body = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(prepared.body)
+    const body = prepared.body as BedrockConverse.BedrockConverseBody
     expect(
       body.messages.flatMap((message) =>
         message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
@@ -97,7 +95,7 @@ it.effect("keeps long-ID projections stable and distinct across sequential reque
     const project = (ids: string[]) =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(ai.request({ model, messages: history(ids), cache: "none" }))
-        const body = Schema.decodeUnknownSync(BedrockConverse.protocol.body.schema)(prepared.body)
+        const body = prepared.body as BedrockConverse.BedrockConverseBody
         return body.messages.flatMap((message) =>
           message.content.flatMap((part) => ("toolUse" in part ? [part.toolUse.toolUseId] : [])),
         )

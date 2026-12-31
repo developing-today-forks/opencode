@@ -239,9 +239,9 @@ describe("Patch", () => {
     expect(() =>
       Patch.derive("update.txt", [{ oldLines: [], newLines: ["inserted"], changeContext: "fn c" }], original),
     ).toThrow("Failed to find context 'fn c'")
-    expect(
-      Patch.derive("update.txt", [{ oldLines: [], newLines: ["tail"], endOfFile: true }], original).content,
-    ).toBe("fn a\nx\nfn b\ny\ntail\n")
+    expect(Patch.derive("update.txt", [{ oldLines: [], newLines: ["tail"], endOfFile: true }], original).content).toBe(
+      "fn a\nx\nfn b\ny\ntail\n",
+    )
   })
 
   test("appends a pure-addition chunk to a nonempty file", () => {
@@ -313,6 +313,15 @@ describe("Patch", () => {
       Patch.derive("unicode.txt", [{ oldLines: ['He said "hello"'], newLines: ['He said "hi"'] }], "He said “hello”\n")
         .content,
     ).toBe('He said "hi"\n')
+  })
+
+  test("matches canonically equivalent context and old lines without rewriting the rest of the file", () => {
+    const result = Patch.derive(
+      "coffee.txt",
+      [{ changeContext: "café", oldLines: ["the\u0301"], newLines: ["tea"] }],
+      "cafe\u0301\nthé\n",
+    )
+    expect(result.content).toBe("cafe\u0301\ntea\n")
   })
 
   test("matches Unicode minus signs and spaces", () => {

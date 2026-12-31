@@ -35,7 +35,7 @@ const rawSnapshot = (json: Uint8Array, bytes = Uint8Array.of(1)) => {
   return content
 }
 
-const header = (runID: string): CodeModeSnapshotFile.Header => ({
+const header = (runID: string): CodeModeSnapshots.Header => ({
   fingerprint: "build-fingerprint",
   runID,
   sessionID: "ses_test",
@@ -162,7 +162,7 @@ describe("CodeModeSnapshotFile", () => {
         yield* Effect.promise(() => utimes(snapshot(root, "run_expired"), expired, expired))
         yield* Effect.promise(() => utimes(partial, oldTemporary, oldTemporary))
 
-        yield* store.sweep({ keep: (runID) => runID !== "run_drop" })
+        yield* store.sweep({ keep: Effect.succeed(new Set(["run_keep"])) })
 
         expect(yield* exists(snapshot(root, "run_keep"))).toBe(true)
         expect(yield* exists(snapshot(root, "run_drop"))).toBe(false)
@@ -262,7 +262,7 @@ describe("CodeModeSnapshotFile", () => {
     withStore((store, root) =>
       Effect.gen(function* () {
         yield* store.write("run_fresh", header("run_fresh"), Uint8Array.of(1))
-        yield* store.sweep({ keep: () => false })
+        yield* store.sweep({ keep: Effect.succeed(new Set()) })
         expect(yield* exists(snapshot(root, "run_fresh"))).toBe(true)
       }),
     ),
@@ -274,10 +274,57 @@ describe("CodeModeSnapshotFile", () => {
         yield* store.write("run_hour", header("run_hour"), Uint8Array.of(1))
         const old = new Date(Date.now() - Duration.toMillis(Duration.hours(2)))
         yield* Effect.promise(() => utimes(snapshot(root, "run_hour"), old, old))
-        yield* store.sweep({ keep: () => true, maxAge: Duration.hours(3) })
+        yield* store.sweep({ keep: Effect.succeed(new Set(["run_hour"])), maxAge: Duration.hours(3) })
         expect(yield* exists(snapshot(root, "run_hour"))).toBe(true)
-        yield* store.sweep({ keep: () => true, maxAge: Duration.hours(1) })
+        yield* store.sweep({ keep: Effect.succeed(new Set(["run_hour"])), maxAge: Duration.hours(1) })
         expect(yield* exists(snapshot(root, "run_hour"))).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("does not evaluate keep when there is no snapshot or temporary file", () =>
+    withStore((store, root) =>
+      Effect.gen(function* () {
+        yield* store.sweep({ keep: Effect.die("keep should not run") })
+        yield* Effect.promise(() => mkdir(root, { recursive: true }))
+        yield* Effect.promise(() => writeFile(path.join(root, "notes.txt"), "not a snapshot"))
+        yield* store.sweep({ keep: Effect.die("keep should not run") })
+      }),
+    ),
+  )
+
+  it.live("evaluates keep only for snapshots whose age leaves them undecided", () =>
+    withStore((store, root) =>
+      Effect.gen(function* () {
+        const now = Date.now()
+        const expired = new Date(now - Duration.toMillis(Duration.days(8)))
+        const aged = new Date(now - Duration.toMillis(Duration.hours(2)))
+        const partial = path.join(root, "run_partial.tmp")
+        yield* store.write("run_fresh", header("run_fresh"), Uint8Array.of(1))
+        yield* store.write("run_expired", header("run_expired"), Uint8Array.of(1))
+        yield* Effect.promise(() => writeFile(partial, "partial"))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_expired"), expired, expired))
+        yield* Effect.promise(() => utimes(partial, aged, aged))
+
+        yield* store.sweep({ keep: Effect.die("keep should not run") })
+        expect(yield* Effect.promise(() => readdir(root))).toEqual(["run_fresh.snapshot"])
+
+        yield* store.write("run_a", header("run_a"), Uint8Array.of(1))
+        yield* store.write("run_b", header("run_b"), Uint8Array.of(1))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_a"), aged, aged))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_b"), aged, aged))
+        let lookups = 0
+        yield* store.sweep({
+          keep: Effect.sync(() => {
+            lookups++
+            return new Set(["run_a"])
+          }),
+        })
+        expect(lookups).toBe(1)
+        expect((yield* Effect.promise(() => readdir(root))).toSorted()).toEqual([
+          "run_a.snapshot",
+          "run_fresh.snapshot",
+        ])
       }),
     ),
   )
@@ -285,7 +332,7 @@ describe("CodeModeSnapshotFile", () => {
   it.live("sweeps before the directory exists", () =>
     withStore((store, root) =>
       Effect.gen(function* () {
-        yield* store.sweep({ keep: () => false })
+        yield* store.sweep({ keep: Effect.succeed(new Set()) })
         expect(yield* exists(root)).toBe(false)
       }),
     ),
@@ -296,7 +343,7 @@ describe("CodeModeSnapshotFile", () => {
       Effect.gen(function* () {
         yield* store.write("run_clock", header("run_clock"), Uint8Array.of(1))
         yield* TestClock.setTime(Date.now() + Duration.toMillis(Duration.days(8)))
-        yield* store.sweep({ keep: () => true })
+        yield* store.sweep({ keep: Effect.succeed(new Set(["run_clock"])) })
         expect(yield* exists(snapshot(root, "run_clock"))).toBe(false)
       }),
     ),

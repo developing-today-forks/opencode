@@ -1,10 +1,14 @@
 import path from "path"
-import { onMount } from "solid-js"
-import { createStore, produce, unwrap } from "solid-js/store"
+import { isDeepStrictEqual } from "node:util"
+import { Flock } from "@opencode/util/flock"
+import { createSignal, onCleanup, onMount, useContext } from "solid-js"
+import { unwrap } from "solid-js/store"
+import { ClientContext } from "../context/client"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
-import { parsePromptInfo, type PromptInfo } from "./history"
-import { createJsonlFile, mergeLoadedEntries } from "./jsonl"
+import { safeWatch } from "../util/watch"
+import { readText, writeText } from "../util/persistence"
+import { parsePromptInfo, persistablePrompt, promptServer, prunePromptMedia, type PromptInfo } from "./history"
 
 export type StashEntry = {
   prompt: PromptInfo
@@ -37,86 +41,80 @@ export const { use: usePromptStash, provider: PromptStashProvider } = createSimp
   name: "PromptStash",
   init: () => {
     const paths = useTuiPaths()
+    const client = useContext(ClientContext)
     const stashPath = path.join(paths.state, "prompt-stash.jsonl")
-    const file = createJsonlFile<StashEntry>({
-      file: stashPath,
-      locks: path.join(paths.state, "locks"),
-      parse: parsePromptStash,
-      serialize: (entries) => (entries.length > 0 ? entries.map((line) => JSON.stringify(line)).join("\n") + "\n" : ""),
-    })
+    const [list, setList] = createSignal<StashEntry[]>([], { equals: isDeepStrictEqual })
+    const locks = path.join(paths.state, "locks")
+    let pending = Promise.resolve()
 
-    const [store, setStore] = createStore({ entries: [] as StashEntry[] })
+    function read() {
+      return readText(stashPath).catch((error) => {
+        if (error.code === "ENOENT") return ""
+        throw error
+      })
+    }
 
-    onMount(async () => {
-      // Rewrite valid retained entries to self-heal corruption and enforce
-      // the limit, re-reading under the file lock so entries another TUI
-      // pushed after this instance started are preserved.
-      // A failed startup read leaves the disk untouched (update refuses the
-      // rewrite) and falls back to empty loaded state; entries recorded in
-      // memory while the load was in flight are preserved by the merge below.
-      const lines = await file
-        .update((current) => (current.length > 0 ? current : undefined))
-        .catch(() => file.read().catch(() => []))
-      // Merge rather than replace: pushes recorded while the load was in
-      // flight are already in the store and must not be wiped by it.
-      setStore(
-        "entries",
-        mergeLoadedEntries(lines, [...store.entries], (entry) => JSON.stringify(entry), MAX_STASH_ENTRIES),
+    // Use the same file key and lock directory as the Rust TUI. Never write a terminal's cached list back.
+    function update<T>(edit: (entries: StashEntry[]) => T) {
+      const result = pending.then(() =>
+        Flock.withLock(
+          stashPath,
+          async () => {
+            const text = await read()
+            const entries = parsePromptStash(text)
+            const value = edit(entries)
+            const kept = entries.slice(-MAX_STASH_ENTRIES)
+            const next = kept.map((line) => JSON.stringify(line) + "\n").join("")
+            if (next !== text) await writeText(stashPath, next)
+            // Compare selections with what JSONL retains, including omitted optional fields.
+            setList(parsePromptStash(next))
+            return value
+          },
+          { dir: locks },
+        ),
       )
+      pending = result.then(
+        () => undefined,
+        () => undefined,
+      )
+      return result
+    }
+
+    const loaded = update(() => undefined)
+      .then(() => prunePromptMedia(paths.state))
+      .catch(console.error)
+    onMount(() => {
+      const watcher = safeWatch(paths.state, (_, file) => {
+        if (file && file !== path.basename(stashPath)) return
+        pending = pending
+          .then(async () => {
+            setList(parsePromptStash(await read()))
+          })
+          .catch(console.error)
+      })
+      onCleanup(() => watcher?.close())
     })
 
     return {
-      list() {
-        return store.entries
-      },
-      push(entry: Omit<StashEntry, "timestamp">) {
-        const stash = structuredClone(unwrap({ ...entry, timestamp: Date.now() }))
-        setStore(
-          produce((draft) => {
-            draft.entries.push(stash)
-            if (draft.entries.length > MAX_STASH_ENTRIES) {
-              draft.entries = draft.entries.slice(-MAX_STASH_ENTRIES)
-            }
-          }),
-        )
-
-        file.update((current) => [...current, stash].slice(-MAX_STASH_ENTRIES)).catch(() => {})
+      loaded,
+      list,
+      async push(entry: Omit<StashEntry, "timestamp">) {
+        const stash = structuredClone({
+          prompt: persistablePrompt(unwrap(entry.prompt), paths.state, promptServer(client?.url)),
+          timestamp: Date.now(),
+        })
+        const trimmed = await update((entries) => entries.push(stash) > MAX_STASH_ENTRIES)
+        if (trimmed) await prunePromptMedia(paths.state)
       },
       pop() {
-        if (store.entries.length === 0) return undefined
-        const entry = store.entries[store.entries.length - 1]
-        setStore(produce((draft) => void draft.entries.pop()))
-        // Remove the popped entry from the fresh on-disk state, keeping any
-        // entries another TUI pushed in the meantime.
-        file
-          .update((current) => {
-            const serialized = current.map((line) => JSON.stringify(line))
-            const at = serialized.lastIndexOf(JSON.stringify(entry))
-            if (at === -1) return undefined
-            return current.filter((_, index) => index !== at)
-          })
-          .catch(() => {})
-        return entry
+        return update((entries) => entries.pop())
       },
-      remove(index: number) {
-        if (index < 0 || index >= store.entries.length) return
-        const entry = store.entries[index]
-        // Position of the target among equal entries in this instance's
-        // snapshot, so the matching occurrence is removed from disk even if
-        // another TUI changed the file since the snapshot was taken.
-        const ordinal = store.entries
-          .slice(0, index)
-          .filter((candidate) => JSON.stringify(candidate) === JSON.stringify(entry)).length
-        setStore(produce((draft) => void draft.entries.splice(index, 1)))
-        file
-          .update((current) => {
-            const serialized = current.map((line) => JSON.stringify(line))
-            const matches = serialized.flatMap((line, at) => (line === JSON.stringify(entry) ? [at] : []))
-            if (matches.length === 0) return undefined
-            const at = matches[Math.min(ordinal, matches.length - 1)]!
-            return current.filter((_, candidate) => candidate !== at)
-          })
-          .catch(() => {})
+      remove(entry: StashEntry) {
+        // Another terminal may have moved or removed this row since the dialog opened.
+        return update((entries) => {
+          const index = entries.findLastIndex((item) => isDeepStrictEqual(item, entry))
+          if (index !== -1) return entries.splice(index, 1)[0]
+        })
       },
     }
   },

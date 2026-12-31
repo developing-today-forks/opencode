@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { App } from "@opencode/core/app"
+import { noIdentities } from "./fixture/identity"
+import { FetchHttpClient, HttpClient } from "effect/http"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { languageModel } from "../../ai/test/lib/model"
 import {
-  LanguageModel,
   Message,
   ReasoningPart,
   StreamEvent,
@@ -11,11 +15,24 @@ import {
   type TextResponse,
   type UsageInput,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { OpenAIChat } from "@opencode/ai/protocols"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { AISDK } from "@opencode/core/aisdk"
-import { ChatStreamTranslator, MessagesStreamTranslator, ResponsesStreamTranslator, completionBody, errorFrame, messagesBody, messagesErrorBody, messagesErrorFrame, chainResponsesInput, parseChatRequest, parseMessagesRequest, parseResponsesRequest, responsesBody } from "@opencode/core/completions"
+import {
+  ChatStreamTranslator,
+  MessagesStreamTranslator,
+  ResponsesStreamTranslator,
+  completionBody,
+  errorFrame,
+  messagesBody,
+  messagesErrorBody,
+  messagesErrorFrame,
+  chainResponsesInput,
+  parseChatRequest,
+  parseMessagesRequest,
+  parseResponsesRequest,
+  responsesBody,
+} from "@opencode/core/completions"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -83,7 +100,7 @@ testEffect(Layer.empty).effect("translates tools, tool calls, and tool results",
           role: "assistant",
           content: null,
           tool_calls: [
-            { id: "call_1", type: "function", function: { name: "lookup", arguments: "{\"city\":\"Austin\"}" } },
+            { id: "call_1", type: "function", function: { name: "lookup", arguments: '{"city":"Austin"}' } },
           ],
         },
         { role: "tool", tool_call_id: "call_1", content: "sunny" },
@@ -113,10 +130,15 @@ testEffect(Layer.empty).effect("translates tools, tool calls, and tool results",
 
 testEffect(Layer.empty).effect("rejects unsupported wire features loudly", () =>
   Effect.sync(() => {
-    expect(parseChatRequest({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }] }).ok).toBe(false)
+    expect(
+      parseChatRequest({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }] }).ok,
+    ).toBe(false)
     expect(parseChatRequest({ messages: [{ role: "developer", content: "hi" }] }).ok).toBe(false)
     expect(parseChatRequest({ messages: "nope" }).ok).toBe(false)
-    expect(parseChatRequest({ model: "workhorse", messages: [{ role: "user", content: "hi" }], tools: [{ type: "web" }] }).ok).toBe(false)
+    expect(
+      parseChatRequest({ model: "workhorse", messages: [{ role: "user", content: "hi" }], tools: [{ type: "web" }] })
+        .ok,
+    ).toBe(false)
   }),
 )
 
@@ -187,7 +209,7 @@ testEffect(Layer.empty).effect("renders tool calls with JSON arguments and a too
       }>
     }
     expect(body.choices[0]?.message.content).toBeNull()
-    expect(body.choices[0]?.message.tool_calls[0]?.function).toEqual({ name: "lookup", arguments: "{\"city\":\"Austin\"}" })
+    expect(body.choices[0]?.message.tool_calls[0]?.function).toEqual({ name: "lookup", arguments: '{"city":"Austin"}' })
     expect(body.choices[0]?.finish_reason).toBe("tool_calls")
   }),
 )
@@ -214,7 +236,7 @@ const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", api: OpenAIChat.api })
+const runtime = languageModel({ id: "gemini", provider: "test-provider", api: OpenAIChat.api })
 
 const providers = Layer.mock(Provider.Service, {
   get: () => Effect.undefined,
@@ -256,10 +278,24 @@ const aisdk = Layer.mock(AISDK.Service, {
   },
   model: () => Effect.succeed(runtime),
 })
-const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
+const client = TestLLM.layer({ fallback: TestLLM.text("OK", "generate") })
 
-const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer))))
+const resolver = ModelResolver.layer.pipe(
+  Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk, noIdentities)),
+)
+const it = testEffect(
+  Generate.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        App.layer(),
+        resolver,
+        client,
+        Layer.mock(Model.Service, {}),
+        Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(FetchHttpClient.layer)),
+      ),
+    ),
+  ),
+)
 
 it.effect("complete runs a stateless chat completion through the resolver", () =>
   Effect.gen(function* () {
@@ -391,7 +427,12 @@ describe("responses door translation", () => {
     const items = translator.outputItems()
     expect(items[0]).toMatchObject({ type: "message", role: "assistant" })
     expect(JSON.stringify(items[0])).toContain("Hello")
-    expect(items[1]).toMatchObject({ type: "function_call", call_id: "call_1", name: "lookup", arguments: "{\"city\":\"Austin\"}" })
+    expect(items[1]).toMatchObject({
+      type: "function_call",
+      call_id: "call_1",
+      name: "lookup",
+      arguments: '{"city":"Austin"}',
+    })
   })
 
   test("responses body carries message output and usage", () => {
@@ -415,7 +456,15 @@ describe("responses door translation", () => {
       frame
         .split("\n\n")
         .filter(Boolean)
-        .map((chunk) => JSON.parse(chunk.split("\n").find((l) => l.startsWith("data: "))!.slice(6)) as Record<string, unknown>),
+        .map(
+          (chunk) =>
+            JSON.parse(
+              chunk
+                .split("\n")
+                .find((l) => l.startsWith("data: "))!
+                .slice(6),
+            ) as Record<string, unknown>,
+        ),
     )
 
   test("responses stream translator emits the full §5 sequence with monotonic sequence numbers (§1442)", () => {
@@ -530,7 +579,12 @@ describe("responses door translation", () => {
     expect(parsed.map((data) => data.sequence_number)).toEqual(parsed.map((_, index) => index))
     const completed = parsed.at(-1)?.response as Record<string, unknown>
     expect(completed.output).toEqual([
-      { type: "reasoning", id: "rs_resp_s", status: "completed", summary: [{ type: "summary_text", text: "thinking" }] },
+      {
+        type: "reasoning",
+        id: "rs_resp_s",
+        status: "completed",
+        summary: [{ type: "summary_text", text: "thinking" }],
+      },
       {
         type: "message",
         id: "msg_resp_s",
@@ -565,7 +619,12 @@ describe("responses door translation", () => {
     })
     if (!parsed.ok) throw new Error(parsed.error)
     const chained = chainResponsesInput(parsed.value, [
-      { type: "reasoning", id: "rs_resp_1", status: "completed", summary: [{ type: "summary_text", text: "thinking" }] },
+      {
+        type: "reasoning",
+        id: "rs_resp_1",
+        status: "completed",
+        summary: [{ type: "summary_text", text: "thinking" }],
+      },
       { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Hello" }] },
     ])
     if (!chained.ok) throw new Error(chained.error)
@@ -598,7 +657,10 @@ describe("messages door translation", () => {
     const value = parsedMessages({
       model: "workhorse",
       max_tokens: 256,
-      system: [{ type: "text", text: "Be terse." }, { type: "text", text: "Be kind." }],
+      system: [
+        { type: "text", text: "Be terse." },
+        { type: "text", text: "Be kind." },
+      ],
       messages: [{ role: "user", content: "hi" }],
       temperature: 0.5,
       top_p: 0.9,
@@ -676,10 +738,25 @@ describe("messages door translation", () => {
   test("unsupported shapes fail loudly, naming the shape", () => {
     const base = { model: "workhorse", max_tokens: 64, messages: [{ role: "user", content: "hi" }] }
     expect(parseMessagesRequest({ messages: base.messages }).ok).toBe(false) // max_tokens is required
-    expect(parseMessagesRequest({ ...base, messages: [{ role: "user", content: [{ type: "document", source: { type: "text", data: "x" } }] }] })).toMatchObject({ ok: false, error: expect.stringContaining("document") })
-    expect(parseMessagesRequest({ ...base, messages: [{ role: "assistant", content: [{ type: "thinking", thinking: "hmm", signature: "s" }] }] })).toMatchObject({ ok: false, error: expect.stringContaining("thinking") })
-    expect(parseMessagesRequest({ ...base, tools: [{ type: "web_search_20250305", name: "web_search" }] })).toMatchObject({ ok: false, error: expect.stringContaining("web_search_20250305") })
-    expect(parseMessagesRequest({ ...base, thinking: { type: "enabled", budget_tokens: 1024 } })).toMatchObject({ ok: false, error: expect.stringContaining("thinking") })
+    expect(
+      parseMessagesRequest({
+        ...base,
+        messages: [{ role: "user", content: [{ type: "document", source: { type: "text", data: "x" } }] }],
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("document") })
+    expect(
+      parseMessagesRequest({
+        ...base,
+        messages: [{ role: "assistant", content: [{ type: "thinking", thinking: "hmm", signature: "s" }] }],
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("thinking") })
+    expect(
+      parseMessagesRequest({ ...base, tools: [{ type: "web_search_20250305", name: "web_search" }] }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("web_search_20250305") })
+    expect(parseMessagesRequest({ ...base, thinking: { type: "enabled", budget_tokens: 1024 } })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("thinking"),
+    })
     expect(parseMessagesRequest({ ...base, messages: [{ role: "system", content: "hi" }] }).ok).toBe(false)
   })
 

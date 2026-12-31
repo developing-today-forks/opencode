@@ -159,10 +159,10 @@ test("stash pop keeps the other writer's push", async () => {
     const both = await waitForFile(file, (text) => text.includes("b-entry"))
     expect(parsePromptStash(both).map((item) => item.prompt.text)).toEqual(["a-entry", "b-entry"])
 
-    // A's snapshot only holds a-entry; popping it must not drop b-entry.
-    expect(a.pop()?.prompt.text).toBe("a-entry")
-    const text = await waitForFile(file, (value) => !value.includes("a-entry"))
-    expect(parsePromptStash(text).map((item) => item.prompt.text)).toEqual(["b-entry"])
+    // A's snapshot only holds a-entry; its pop takes the newest entry on disk and keeps the rest.
+    expect((await a.pop())?.prompt.text).toBe("b-entry")
+    const text = await waitForFile(file, (value) => !value.includes("b-entry"))
+    expect(parsePromptStash(text).map((item) => item.prompt.text)).toEqual(["a-entry"])
   } finally {
     app.renderer.destroy()
   }

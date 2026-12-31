@@ -35,7 +35,10 @@ const selectCost = (costs: Model.Info["cost"], usage: TokenUsage.Info, contextTo
     // negative size would select the tier for every context, however small.
     .filter(
       (cost) =>
-        cost.tier?.type === "context" && Number.isFinite(cost.tier.size) && cost.tier.size >= 0 && context > cost.tier.size,
+        cost.tier?.type === "context" &&
+        Number.isFinite(cost.tier.size) &&
+        cost.tier.size >= 0 &&
+        context > cost.tier.size,
     )
     .toSorted((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0]
   return tier ?? costs.find((cost) => cost.tier === undefined)
@@ -109,13 +112,15 @@ export type Recorded = {
 }
 
 /**
- * A reported cost is authoritative only when it is finite and non-negative, mirroring the
- * `billedAmount` rule on network ingress. `Usage.cost` is a plain `Schema.Number`, so it can
- * carry NaN/±Infinity (which `Money.USD.make` throws on) or a negative amount; callers fall
- * back — to catalog pricing in `record`, to omitting the cost on the decision path — instead.
+ * A reported cost is authoritative only when the provider charged it (not an estimate) and it is finite and
+ * non-negative, mirroring the `billedAmount` rule on network ingress. `Usage.cost.usd` is a plain `Schema.Number`,
+ * so it can carry NaN/±Infinity (which `Money.USD.make` throws on) or a negative amount; callers fall back — to
+ * catalog pricing in `record`, to omitting the cost on the decision path — instead.
  */
-export const reportedCost = (usage: { readonly cost?: number | undefined } | undefined): Money.USD | undefined =>
-  usage?.cost !== undefined && Number.isFinite(usage.cost) && usage.cost >= 0 ? Money.USD.make(usage.cost) : undefined
+export const reportedCost = (usage: Pick<Usage, "cost"> | undefined): Money.USD | undefined =>
+  usage?.cost?.source === "provider" && Number.isFinite(usage.cost.usd) && usage.cost.usd >= 0
+    ? Money.USD.make(usage.cost.usd)
+    : undefined
 
 const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | undefined): TokenUsage.Info => {
   const prompt = billed.input + billed.cache.read + billed.cache.write

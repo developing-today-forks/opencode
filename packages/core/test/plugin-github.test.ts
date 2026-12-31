@@ -147,8 +147,7 @@ const activate = (operations: ConfigPluginSource.Operation[]) =>
         denied: codeModeListings(
           (yield* registry.snapshot(
             PermissionPolicy.fromRules([{ action: "github_pr_merge", resource: "*", effect: "deny" }]),
-          ))
-            .codeModeCatalog ?? { tools: [] },
+          )).codeModeCatalog ?? { tools: [] },
         )
           .map((entry) => entry.path)
           .filter((entry) => entry.startsWith("github.")),
@@ -244,10 +243,10 @@ describe("github plugin through the plugin host", () => {
       expect(yield* listed).toEqual(TOOLS.toSorted())
 
       // Nothing is pinned: with no inline budget the namespace line is all a session pays for until it searches.
-      const bare = CodeModeCatalog.summarize((yield* registry.snapshot()).codeModeCatalog ?? { tools: [] }, {
-        budget: 0,
-      })
-      expect(bare.namespaces.find((namespace) => namespace.name === "github")?.entries).toEqual([])
+      const bare = CodeModeCatalog.build((yield* registry.snapshot()).codeModeCatalog ?? { tools: [] })
+      expect(
+        bare.blocks.filter((block) => "path" in block && block.path[0] === "github").map((block) => block._tag),
+      ).toEqual(["namespace"])
 
       const enabled = yield* execute(`return await tools.github.toolset({ enable: ["secret*", "dependabot"] })`)
       expect(enabled.changed.toSorted()).toEqual([

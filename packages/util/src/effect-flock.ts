@@ -119,13 +119,18 @@ export namespace EffectFlock {
   // Layer
   // ---------------------------------------------------------------------------
 
+  // Lock file mtimes come from the system clock, so staleness must be measured against it too. The monotonic
+  // performance clock can lag it by hours (it stops while the machine sleeps), which made stale locks look fresh.
   function wall() {
-    return performance.timeOrigin + performance.now()
+    return Date.now()
   }
 
   const mtimeMs = (info: FileSystem.File.Info) => Option.getOrElse(info.mtime, () => new Date(0)).getTime()
 
   const isPathGone = (e: PlatformError) => e.reason._tag === "NotFound" || e.reason._tag === "Unknown"
+
+  // Windows answers EPERM for a path whose deletion hasn't finished, where other systems say it exists or is gone.
+  const isDeleting = (e: PlatformError) => process.platform === "win32" && FSUtil.isAccessDenied(e)
 
   const layer: Layer.Layer<Service, never, Global.Service | FSUtil.Service> = Layer.effect(
     Service,
@@ -140,7 +145,10 @@ export namespace EffectFlock {
 
       const safeStat = (file: string) =>
         fs.stat(file).pipe(
-          Effect.catchIf(isPathGone, () => Effect.void),
+          Effect.catchIf(
+            (e) => isPathGone(e) || isDeleting(e),
+            () => Effect.void,
+          ),
           Effect.orDie,
         )
 
@@ -149,6 +157,9 @@ export namespace EffectFlock {
       /** Atomic mkdir — returns true if created, false if already exists, dies on other errors. */
       const atomicMkdir = (dir: string) =>
         fs.makeDirectory(dir, { mode: 0o700 }).pipe(
+          // Waits out the previous owner's deletion, up to 2.5 seconds. A lock root that can't be written also answers
+          // EPERM on Windows, so this can't wait for as long as a held lock does.
+          Effect.retry({ while: isDeleting, schedule: Schedule.exponential(10), times: 8 }),
           Effect.as(true),
           Effect.catchIf(
             (e) => e.reason._tag === "AlreadyExists",
@@ -266,8 +277,7 @@ export namespace EffectFlock {
           const created = yield* atomicMkdir(lockDir)
 
           if (!created) {
-            if (!(yield* canBreak(lockDir, heartbeatPath, metaPath, staleMs, liveness)))
-              return yield* new NotAcquired()
+            if (!(yield* canBreak(lockDir, heartbeatPath, metaPath, staleMs, liveness))) return yield* new NotAcquired()
 
             // Stale — race for breaker ownership
             const breakerPath = lockDir + ".breaker"
@@ -278,7 +288,10 @@ export namespace EffectFlock {
                 (e) => e.reason._tag === "AlreadyExists",
                 () => cleanStaleBreaker(breakerPath, staleMs),
               ),
-              Effect.catchIf(isPathGone, () => Effect.succeed(false)),
+              Effect.catchIf(
+                (e) => isPathGone(e) || isDeleting(e),
+                () => Effect.succeed(false),
+              ),
               Effect.orDie,
             )
 

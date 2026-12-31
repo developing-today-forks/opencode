@@ -2,7 +2,16 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { collect, parseAllowlist, SCAN_ROOTS, scanSource, staleEntries, unlistedHits, unscannedSrcTrees, type Hit } from "./check-proto-reads"
+import {
+  collect,
+  parseAllowlist,
+  SCAN_ROOTS,
+  scanSource,
+  staleEntries,
+  unlistedHits,
+  unscannedSrcTrees,
+  type Hit,
+} from "./check-proto-reads"
 
 describe("scanSource", () => {
   test("flags the P-A uppercase-table shape and the P-C ?? shape", () => {
@@ -17,11 +26,9 @@ describe("scanSource", () => {
   test("flags computed-key reads with a ?? fallback (P-D, #1086)", () => {
     const hits = scanSource(
       "f.ts",
-      [
-        "const a = values[key.trim()] ?? 1",
-        "const b = TABLE[key.trim()] ?? 1",
-        "const c = values[key.trim()]",
-      ].join("\n"),
+      ["const a = values[key.trim()] ?? 1", "const b = TABLE[key.trim()] ?? 1", "const c = values[key.trim()]"].join(
+        "\n",
+      ),
     )
     expect(hits.map((hit) => hit.line)).toEqual([1, 2])
   })
@@ -44,24 +51,21 @@ describe("scan roots", () => {
 
   test("scans every remaining production tree (#1369)", () => {
     for (const root of [
-      "packages/app/src",
       "packages/client/src",
       "packages/cli/src",
       "packages/codemode/src",
       "packages/data/app/src",
-      "packages/desktop/src",
       "packages/http-recorder/src",
       "packages/httpapi-codegen/src",
       "packages/latex/src",
+      "packages/locale/src",
       "packages/merman/src",
       "packages/plugin/src",
-      "packages/plugin-browser/src",
       "packages/protocol/src",
       "packages/schema/src",
       "packages/script/src",
       "packages/sdk/src",
       "packages/server/src",
-      "packages/session-ui/src",
       "packages/simulation/src",
       "packages/data/app/src",
       "packages/data/core/src",

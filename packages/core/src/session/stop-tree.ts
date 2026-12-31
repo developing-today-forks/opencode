@@ -77,7 +77,9 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
           yield* Effect.gen(function* () {
             yield* jobs.cancelSession(sessionID, { quiet: true })
             yield* sessions.interrupt(sessionID)
-            yield* sessions.wait(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+            yield* sessions
+              .wait(sessionID, { executionOnly: true })
+              .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
             yield* jobs.cancelSession(sessionID, { quiet: true })
             const children = yield* listChildren(sessionID)
             for (const item of children) {

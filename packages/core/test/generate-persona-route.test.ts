@@ -12,10 +12,13 @@
  * endpoint, as in generate-passthrough.test.ts); the fake endpoint
  * fails the first leaf it is asked for and answers the second.
  */
+import { App } from "@opencode/core/app"
+import { noIdentities } from "./fixture/identity"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { languageModel } from "../../ai/test/lib/model"
 import { expect } from "bun:test"
-import { AI, LanguageModel, Message } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { AI, Message } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
 import { Integration } from "@opencode/core/integration"
@@ -56,9 +59,7 @@ const route = Info.make({
   },
 })
 
-const catalog = new Map(
-  [route, leafA, leafB].map((info) => [`${info.providerID}/${info.id}`, info] as const),
-)
+const catalog = new Map([route, leafA, leafB].map((info) => [`${info.providerID}/${info.id}`, info] as const))
 
 const providers = Layer.mock(Provider.Service, {
   get: (providerID) =>
@@ -83,7 +84,7 @@ const aisdk = Layer.mock(AISDK.Service, {
   hook: { sdk: () => Effect.die("unused"), language: () => Effect.die("unused") },
   model: (info: Info) =>
     Effect.succeed(
-      LanguageModel.make({
+      languageModel({
         id: String(info.modelID ?? info.id),
         provider: String(info.providerID),
         api: OpenAIChat.api.with({ baseURL: "https://example.test/v1" }),
@@ -133,9 +134,23 @@ const setup = () => {
       }),
     ),
   )
-  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
-  const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-  const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer))))
+  const native = AI.layer.pipe(Layer.provide(http))
+  const resolver = ModelResolver.layer.pipe(
+    Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk, noIdentities)),
+  )
+  const it = testEffect(
+    Generate.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          App.layer(),
+          resolver,
+          native,
+          Layer.mock(Model.Service, {}),
+          Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http)),
+        ),
+      ),
+    ),
+  )
   return { it, bodies }
 }
 

@@ -32,7 +32,7 @@ export interface Options {
     isClosing: () => boolean,
   ) => Effect.Effect<unknown, CodeModeAgents.CallError>
   readonly listJobs: () => Effect.Effect<ReadonlyArray<CodeModeAgents.WorkerJob>, CodeModeAgents.CallError>
-  readonly onStop: () => Effect.Effect<void>
+  readonly onStop: () => Effect.Effect<void, CodeModeAgents.CallError>
   readonly onClose: () => Effect.Effect<void>
   readonly callError: (error: unknown) => CodeModeAgents.CallError
 }
@@ -82,8 +82,8 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
           continue
         }
         failActive = (error) => Deferred.doneUnsafe(command.done, Exit.fail(error))
-        yield* options.onStop()
-        Deferred.doneUnsafe(command.done, Exit.void)
+        const stopped = yield* Effect.result(options.onStop())
+        Deferred.doneUnsafe(command.done, Result.isSuccess(stopped) ? Exit.void : Exit.fail(stopped.failure))
         failActive = undefined
         continue
       }

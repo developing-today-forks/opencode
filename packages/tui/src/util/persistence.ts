@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 import path from "path"
-import { appendFile, chmod, mkdir, open, readFile, readlink, realpath, rename, rm, stat, writeFile } from "fs/promises"
+import { appendFile, chmod, mkdir, open, readFile, readlink, realpath, rename, rm, stat } from "fs/promises"
 
 export function readText(filePath: string) {
   return readFile(filePath, "utf8")
@@ -10,9 +10,9 @@ export async function readJson<T>(filePath: string) {
   return JSON.parse(await readFile(filePath, "utf8")) as T
 }
 
-export async function writeText(filePath: string, content: string) {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  await writeFile(filePath, content)
+// Written to a temporary file and renamed into place, so a reader sees the old or the new content, never part of it.
+export function writeText(filePath: string, content: string) {
+  return serialized(filePath, () => writeTextAtomic(filePath, content))
 }
 
 // Exclusive owner-only create for sensitive payloads staged into shared
@@ -29,9 +29,22 @@ export async function writeTextExclusive(filePath: string, content: string) {
   }
 }
 
-export async function appendText(filePath: string, content: string) {
-  await mkdir(path.dirname(filePath), { recursive: true })
-  await appendFile(filePath, content)
+export function appendText(filePath: string, content: string) {
+  return serialized(filePath, async () => {
+    await mkdir(path.dirname(filePath), { recursive: true })
+    await appendFile(filePath, content)
+  })
+}
+
+const writes = new Map<string, Promise<void>>()
+
+// Writes to one path run one at a time, in call order. An append made during a rewrite would otherwise go to the file
+// the rename replaces, and be lost.
+function serialized(filePath: string, write: () => Promise<void>) {
+  const result = (writes.get(filePath) ?? Promise.resolve()).then(write)
+  const tail = result.catch(() => undefined)
+  writes.set(filePath, tail)
+  return result
 }
 
 const transientRenameCodes = new Set(["EPERM", "EACCES", "EBUSY"])
@@ -60,12 +73,12 @@ export async function renameWithRetry(
   }
 }
 
-export async function writeJsonAtomic(
+export function writeJsonAtomic(
   filePath: string,
   value: unknown,
   renameFile: (source: string, destination: string) => Promise<void> = rename,
 ) {
-  return writeTextAtomic(filePath, JSON.stringify(value), renameFile)
+  return serialized(filePath, () => writeTextAtomic(filePath, JSON.stringify(value), renameFile))
 }
 
 export async function writeTextAtomic(

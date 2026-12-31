@@ -106,6 +106,7 @@ export function migrateMcp(info: ConfigMCPV1.Info) {
       disabled,
       codemode: info.codemode,
       timeout: info.timeout === undefined ? undefined : migrateMcpTimeout(info.timeout),
+      protocol: info.protocol,
     }
   return {
     type: info.type,
@@ -121,6 +122,7 @@ export function migrateMcp(info: ConfigMCPV1.Info) {
     disabled,
     codemode: info.codemode,
     timeout: info.timeout === undefined ? undefined : migrateMcpTimeout(info.timeout),
+    protocol: info.protocol,
   }
 }
 
@@ -131,8 +133,9 @@ export function migrateProvider(sourceID: string, info: ConfigProviderV1.Info) {
 }
 
 function migrateStandardProvider(info: ConfigProviderV1.Info) {
-  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider; it is not a provider package setting.
-  const { setCacheKey, ...rest } = info.options ?? {}
+  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider, and `enterpriseUrl` configured Copilot sign-in,
+  // which now keeps it with the credential. Neither is a provider package setting.
+  const { setCacheKey, enterpriseUrl: _, ...rest } = info.options ?? {}
   const options = ConfigProviderOptionsV1.provider(rest)
   return {
     instanceOf: info.instanceOf,
@@ -261,12 +264,13 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     capabilities,
     headers: info.headers,
     body: migrated?.body,
+    // V1 `disabled` hid a variant from the picker; it is not a provider option.
     variants:
       info.variants &&
-      Object.entries(info.variants).map(([id, options]) => {
-        const { options: bag, ...rest } = options
+      Object.entries(info.variants).map(([id, { disabled: _, ...variant }]) => {
+        const { options: bag, ...rest } = variant
         const restRecord = rest as Record<string, unknown>
-        let value: typeof options
+        let value: typeof variant
         if (typeof bag === "object" && bag !== null && !Array.isArray(bag)) {
           const nested = bag as Record<string, unknown>
           // Keep nativeSettings' effort precedence (top-level camel, top-level
@@ -280,10 +284,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
           ].find((candidate): candidate is string => typeof candidate === "string" && candidate !== "")
           value =
             effort === undefined
-              ? ({ ...rest, ...bag } as typeof options)
-              : ({ ...rest, ...bag, reasoningEffort: effort } as typeof options)
+              ? ({ ...rest, ...bag } as typeof variant)
+              : ({ ...rest, ...bag, reasoningEffort: effort } as typeof variant)
         } else {
-          value = options
+          value = variant
         }
         return { id, ...split(value) }
       }),

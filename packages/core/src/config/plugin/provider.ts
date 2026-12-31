@@ -47,16 +47,22 @@ export const Plugin = define({
           conflictingPackage: conflict.conflictingPackage,
         },
       )
+    // A provider that names an identity sends that identity's token. Its sign-in is the identity's (see
+    // ConfigIdentityPlugin), so it gets no key method of its own, and no entry when it has no integration of its own.
     yield* ctx.integration.transform((integrations) => {
       const instances = configuredInstances(loaded.entries)
       for (const [id, provider] of configuredProviders(loaded.entries)) {
         // The route provider is built by the model-routes plugin, not backed by a credential.
         if (id === ModelRoute.PROVIDER_ID) continue
         const integrationID = id
+        if (provider.identity && !integrations.get(integrationID)) continue
         // Provider plugins have registered their sign-in methods by now, so an instance offers all of them.
         const base = instances.get(Provider.ID.make(id))
         if (base) integrations.copy(base, integrationID)
-        if (!integrations.get(integrationID) || (base && integrations.method.list(integrationID).length === 0)) {
+        if (
+          !integrations.get(integrationID) ||
+          (base && !provider.identity && integrations.method.list(integrationID).length === 0)
+        ) {
           integrations.method.update({
             integrationID,
             method: { type: "key", label: "Manually enter API Key" },
@@ -82,6 +88,7 @@ export const Plugin = define({
       const next: typeof sources.models = new Map()
       const instances = configuredInstances(loaded.entries)
       const items = configuredProviders(loaded.entries)
+      const canonicals = new Map<string, string>()
       // Whether a provider sets a baseURL is a property of its merged config across all
       // documents, not of the one document that spelled it: an alias defined in an earlier
       // document binds a clone of the catalog model — pinned baseURL included — before a
@@ -101,9 +108,16 @@ export const Plugin = define({
           ? { current: providers.get(providerID), source: undefined, changed: false }
           : overlayProvider(providers, providerID, item, undefined, {
               conflict,
+              canonicals,
               // An instance is available once its own account is connected, unless config supplies the key.
-              activate: !conflict && (!instances.has(Provider.ID.make(providerID)) || item.settings?.apiKey !== undefined),
+              activate:
+                !conflict && (!instances.has(Provider.ID.make(providerID)) || item.settings?.apiKey !== undefined),
             })
+        const named = conflict || routeProvider ? undefined : item.identity
+        if (named)
+          providers.update(providerID, (provider) => {
+            provider.experimental = { ...provider.experimental, identity: named }
+          })
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           // Route pools are not defined yet at this stage and have no source model to
@@ -153,13 +167,67 @@ export const Plugin = define({
     yield* ctx.model.transform((models) => {
       const configuredDefault = sources.defaultModel
       if (configuredDefault !== undefined) models.default.set(configuredDefault.providerID, configuredDefault.model)
+      // The provider transform already seeded each alias from its base, so only start again from the base when an
+      // earlier transform removed the model, or when a later document resets a model an earlier one configured.
+      // Otherwise edits from external model transforms would be lost.
+      const configured = new Set<string>()
+      const pending = new Map<
+        string,
+        {
+          readonly providerID: string
+          readonly id: string
+          steps: Array<{
+            readonly config: NonNullable<ConfigProvider.Info["models"]>[string]
+            readonly base: Model.Info | undefined
+            readonly repackaged: boolean
+          }>
+          hadVariants: boolean
+        }
+      >()
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
         for (const [id, config] of Object.entries(item.models ?? {})) {
           // A route setting names a pool the routes plugin built; never let it create
           // a stand-in model for a pool that does not exist.
           if (providerID === ModelRoute.PROVIDER_ID && !models.get(providerID, id)) continue
-          applyModelConfig(models, item, definition, providerID, id, config)
+          const source = definition.models.get(id)
+          const existing = models.get(providerID, id)
+          const hadVariants = (existing?.variants.length ?? 0) > 0
+          const key = JSON.stringify([providerID, id])
+          const resetting = source?.inherit === true && configured.has(key)
+          const inherit = !existing || resetting
+          configured.add(key)
+          overlayFields(
+            models,
+            item,
+            providerID,
+            id,
+            config,
+            inherit ? { base: source?.base, baseURL: definition.baseURL, reset: resetting } : undefined,
+          )
+          const repackaged =
+            source?.base !== undefined &&
+            source.base.variants.length > 0 &&
+            models.get(providerID, id)?.package !== source.base.package
+          const step = { config, base: source?.base, repackaged }
+          const prior = pending.get(key)
+          if (!prior || resetting) {
+            pending.set(key, {
+              providerID,
+              id,
+              steps: [step],
+              hadVariants: resetting ? false : hadVariants,
+            })
+          } else {
+            prior.steps.push(step)
+          }
+        }
+      }
+      for (const entry of pending.values()) {
+        let hasVariants = entry.hadVariants
+        for (const step of entry.steps) {
+          spellVariants(models, entry.providerID, entry.id, step, hasVariants)
+          hasVariants = (models.get(entry.providerID, entry.id)?.variants.length ?? 0) > 0
         }
       }
     })
@@ -184,36 +252,61 @@ export function applyModelConfig(
   const existing = models.get(providerID, id)
   const hadVariants = (existing?.variants.length ?? 0) > 0
   const inherit = source?.inherit || !existing
-  overlay(
+  overlayFields(
     models,
-    models.provider.get(providerID)?.provider.package,
     item,
     providerID,
     id,
     config,
     inherit && source?.base ? { base: source.base, baseURL: definition.baseURL } : undefined,
   )
-  // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
-  // A base without variants has no reasoning support to respell.
   const repackaged =
     source?.base !== undefined &&
     source.base.variants.length > 0 &&
     models.get(providerID, id)?.package !== source.base.package
-  if (
-    config.variants === undefined &&
-    config.capabilities?.reasoning === undefined &&
-    // Custom models start without variants, so non-empty variants here came from an earlier transform.
-    ((!source?.base && !hadVariants) || repackaged)
-  )
-    models.update(providerID, id, (model) => {
-      const pkg = model.package ?? models.provider.get(providerID)?.provider.package
-      // Without a package there is no protocol to respell for — Variant.resolve
-      // would return [] and destroy variants the model already carries, such as
-      // a route pool's routeVariants (pools deliberately have no package; their
-      // provider record carries the empty-string package of Provider.Info.empty).
-      if (!pkg) return
-      model.variants = [...Variant.resolve({ ...model, package: pkg })]
-    })
+  spellVariants(models, providerID, id, { config, base: source?.base, repackaged }, hadVariants)
+}
+
+/** Spells one configured model's variants, once its fields and final package are settled. */
+function spellVariants(
+  models: ModelEditor,
+  providerID: string,
+  id: string,
+  step: {
+    readonly config: NonNullable<ConfigProvider.Info["models"]>[string]
+    readonly base: Model.Info | undefined
+    readonly repackaged: boolean
+  },
+  hadVariants: boolean,
+) {
+  const providerInfo = models.provider.get(providerID)?.provider
+  const resolvePackage = (model: Model.Info) => {
+    // Route pools deliberately have no package (their provider record carries the empty string of
+    // Provider.Info.empty), so no default is inferred: resolving against a guess would destroy routeVariants.
+    if (providerID === ModelRoute.PROVIDER_ID) return model.package ?? providerInfo?.package
+    const type = model.type ?? "chat"
+    return (
+      model.package ??
+      Model.resolveTypeDefault(
+        Provider.ID.make(providerID),
+        providerInfo,
+        type === "chat" ? [] : models.list(providerID),
+        type,
+      ).package
+    )
+  }
+  overlayVariants(models, resolvePackage, providerID, id, step.config)
+  // Inherited variants are spelled for the base model's package, so a package override needs fresh ones.
+  // A base without variants has no reasoning support to respell.
+  if (step.config.variants !== undefined || step.config.capabilities?.reasoning !== undefined) return
+  // Custom models start without variants, so non-empty variants here came from an earlier transform.
+  if (!(!step.base && !hadVariants) && !step.repackaged) return
+  models.update(providerID, id, (model) => {
+    const pkg = resolvePackage(model)
+    // Without a package there is no protocol to respell for: Variant.resolve would return [].
+    if (!pkg) return
+    model.variants = [...Variant.resolve({ ...model, package: pkg })]
+  })
 }
 
 // Integration documents are left out: their providers authenticate with the integration's connection, so they add no
@@ -249,10 +342,25 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     // An integration lists the models it routes: each starts again from the catalog and takes the provider's
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
     for (const [id, config] of Object.entries(item.models ?? {})) {
-      overlay(providers.models, providers.get(providerID)?.provider.package, item, providerID, id, config, {
+      overlayFields(providers.models, item, providerID, id, config, {
         base: source?.models.get(config.modelID ?? id) ?? source?.models.get(id),
         baseURL: item.settings?.baseURL !== undefined,
       })
+    }
+    const resolvePackage = (model: Model.Info) => {
+      const current = providers.get(providerID)
+      return (
+        model.package ??
+        Model.resolveTypeDefault(
+          Provider.ID.make(providerID),
+          current?.provider,
+          (model.type ?? "chat") === "chat" ? [] : (current?.models.values() ?? []),
+          model.type ?? "chat",
+        ).package
+      )
+    }
+    for (const [id, config] of Object.entries(item.models ?? {})) {
+      overlayVariants(providers.models, resolvePackage, providerID, id, config)
     }
     const configured = providers.get(providerID)
     // Bound to the connection so its providers disappear as soon as the account changes or signs out.
@@ -275,13 +383,22 @@ function overlayProvider(
   providerID: string,
   item: ConfigProvider.Info,
   integrationID?: ConfigIntegration.Document["integrationID"],
-  options: { readonly conflict?: boolean; readonly activate?: boolean } = {},
+  options: {
+    readonly conflict?: boolean
+    readonly activate?: boolean
+    /** The canonical each provider was last configured with, across documents. */
+    readonly canonicals?: Map<string, string>
+  } = {},
 ) {
   const conflict = options.conflict ?? false
   const current = providers.get(providerID)
   const canonical = conflict ? undefined : item.canonical
   const source = providers.get(canonical ?? current?.provider.canonical ?? providerID)
-  const changed = canonical !== undefined && canonical !== current?.provider.canonical
+  const nextCanonical = canonical !== undefined ? (source?.provider.canonical ?? canonical) : undefined
+  const previousCanonical = options.canonicals?.get(providerID)
+  const changed =
+    nextCanonical !== undefined &&
+    (previousCanonical === undefined ? nextCanonical !== current?.provider.canonical : canonical !== previousCanonical)
   providers.update(providerID, (provider) => {
     if (conflict) return
     if (changed && source && source.provider !== provider)
@@ -291,7 +408,7 @@ function overlayProvider(
       })
     if (integrationID) provider.integrationID = integrationID
     if (options.activate ?? true) provider.activation = "enabled"
-    if (canonical !== undefined) provider.canonical = canonical
+    if (nextCanonical !== undefined) provider.canonical = nextCanonical
     if (item.name) provider.name = item.name
     if (item.package !== undefined) provider.package = item.package
     if (item.compatibility !== undefined) provider.compatibility = { ...provider.compatibility, ...item.compatibility }
@@ -299,22 +416,23 @@ function overlayProvider(
     if (item.headers !== undefined) provider.headers = Provider.mergeHeaders(provider.headers, item.headers)
     if (item.body !== undefined) provider.body = Provider.mergeOverlay(provider.body, item.body)
   })
+  if (canonical !== undefined) options.canonicals?.set(providerID, canonical)
   return { current, source, changed }
 }
 
-/** Applies one configured model, first resetting it to `inherit.base` when it starts again from the catalog. */
-function overlay(
+/** Applies one configured model's fields (before variant spelling, so sibling packages/enabled flags are settled). */
+function overlayFields(
   models: Pick<ModelEditor, "update">,
-  providerPackage: string | undefined,
   item: ConfigProvider.Info,
   providerID: string,
   id: string,
   config: NonNullable<ConfigProvider.Info["models"]>[string],
-  inherit: { readonly base: Model.Info | undefined; readonly baseURL: boolean } | undefined,
+  inherit: { readonly base: Model.Info | undefined; readonly baseURL: boolean; readonly reset?: boolean } | undefined,
 ) {
   models.update(providerID, id, (model) => {
     if (inherit) {
       if (inherit.base) Object.assign(model, structuredClone(inherit.base))
+      else if (inherit.reset) Object.assign(model, Model.Info.default(Provider.ID.make(providerID), Model.ID.make(id)))
       if (item.package !== undefined) model.package = undefined
       if (inherit.baseURL && model.settings) delete model.settings.baseURL
     }
@@ -327,22 +445,60 @@ function overlay(
       const released = Model.parseReleaseDate(config.releaseDate)
       if (released !== undefined) model.time = { released }
     }
-    if (config.compatibility !== undefined) model.compatibility = { ...model.compatibility, ...config.compatibility }
+    if (config.compatibility !== undefined) {
+      const { supportsToolUpdates, ...rest } = config.compatibility
+      model.compatibility = {
+        ...model.compatibility,
+        ...rest,
+        ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+      }
+    }
     if (config.package !== undefined) model.package = config.package
+    if (config.realtime !== undefined)
+      model.realtime = {
+        protocol: config.realtime.protocol,
+        ...(config.realtime.transports === undefined ? {} : { transports: [...config.realtime.transports] }),
+        ...(config.realtime.auth === undefined ? {} : { auth: config.realtime.auth }),
+      }
     if (config.settings !== undefined) model.settings = Provider.mergeOverlay(model.settings, config.settings)
     if (config.headers !== undefined) model.headers = Provider.mergeHeaders(model.headers, config.headers)
     if (config.body !== undefined) model.body = Provider.mergeOverlay(model.body, config.body)
     if (config.capabilities !== undefined)
       model.capabilities = Model.mergeCapabilities(config.capabilities, model.capabilities)
     if (config.limit !== undefined) model.limit = { ...model.limit, ...config.limit }
+    if (config.cost !== undefined) {
+      model.cost = (Array.isArray(config.cost) ? config.cost : [config.cost]).map((cost) => ({
+        tier: cost.tier && { ...cost.tier },
+        input: cost.input,
+        output: cost.output,
+        cache: {
+          read: cost.cache?.read ?? Money.USDPerMillionTokens.zero,
+          write: cost.cache?.write ?? Money.USDPerMillionTokens.zero,
+        },
+      }))
+    }
+    if (config.disabled !== undefined) model.enabled = !config.disabled
+    if (config.hidden !== undefined) model.hidden = config.hidden
+    if (config.defaultVariant !== undefined) model.defaultVariant = config.defaultVariant
+    if (config.lockVariant !== undefined) model.lockVariant = config.lockVariant
   })
-  // Variants are spelled for the final package, which the update above normalizes from `aisdk:*`.
+}
+
+/** Spells configured reasoning and variant overlays after every model's fields and normalized package are settled. */
+function overlayVariants(
+  models: Pick<ModelEditor, "update">,
+  resolvePackage: (model: Model.Info) => string | undefined,
+  providerID: string,
+  id: string,
+  config: NonNullable<ConfigProvider.Info["models"]>[string],
+) {
+  if (config.capabilities?.reasoning === undefined && config.variants === undefined) return
   models.update(providerID, id, (model) => {
     // Configured reasoning replaces the base variants; configured variants still overlay them below.
     if (config.capabilities?.reasoning !== undefined)
       model.variants = [
         ...Variant.resolve(
-          { ...model, package: model.package ?? providerPackage },
+          { ...model, package: resolvePackage(model) },
           Variant.supports(config.capabilities.reasoning),
         ),
       ]
@@ -360,20 +516,5 @@ function overlay(
         if (variant.body !== undefined) existing.body = Provider.mergeOverlay(existing.body, variant.body)
       }
     }
-    if (config.cost !== undefined) {
-      model.cost = (Array.isArray(config.cost) ? config.cost : [config.cost]).map((cost) => ({
-        tier: cost.tier && { ...cost.tier },
-        input: cost.input,
-        output: cost.output,
-        cache: {
-          read: cost.cache?.read ?? Money.USDPerMillionTokens.zero,
-          write: cost.cache?.write ?? Money.USDPerMillionTokens.zero,
-        },
-      }))
-    }
-    if (config.disabled !== undefined) model.enabled = !config.disabled
-    if (config.hidden !== undefined) model.hidden = config.hidden
-    if (config.defaultVariant !== undefined) model.defaultVariant = config.defaultVariant
-    if (config.lockVariant !== undefined) model.lockVariant = config.lockVariant
   })
 }

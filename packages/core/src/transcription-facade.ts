@@ -51,20 +51,16 @@ import {
   ai as effectAI,
   AI,
   AIError,
-  AuthenticationError,
   Media,
+  type Model,
   ProviderID,
-  QuotaExceededError,
-  RateLimitError,
-  UnsupportedOperationError,
+  TranscriptionResponse,
+  type TranscriptionEvent,
 } from "@opencode/ai/effect"
-import { TranscriptionResponse } from "@opencode/ai"
-import type { TranscriptionEvent, TranscriptionModel } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers/openai"
-import type { RequestExecutor } from "@opencode/ai/internal"
 import { ModelRouteLog } from "./model-route-log.js"
 import { ownValue } from "./util/record.js"
-import { requestExecutor } from "./effect/app-node-platform.js"
+import { aiClient } from "./effect/app-node-platform.js"
 
 const Transcription = effectAI.transcription
 
@@ -555,7 +551,7 @@ export const transcriptionBody = (
   registration: TranscriptionModelRegistration,
   responseFormat: "json" | "verbose_json",
 ) => {
-  const providerMetadata = response.providerMetadata?.[registration.providerID]
+  const providerMetadata = response.native?.[registration.providerID]
   return {
     text: response.text,
     ...(response.language !== undefined ? { language: response.language } : {}),
@@ -681,12 +677,12 @@ const { deepgram } = await import("@opencode/ai/providers/deepgram")
 const { elevenlabs } = await import("@opencode/ai/providers/elevenlabs")
 const { google } = await import("@opencode/ai/providers/google")
 
-const PROVIDER_FACTORIES: Readonly<Record<string, (modelID: string, apiKey: string) => TranscriptionModel>> = {
-  openai: (modelID, apiKey) => openai({ apiKey }).model(modelID, { api: "openai-transcription" }),
-  deepgram: (modelID, apiKey) => deepgram({ apiKey }).model(modelID, { api: "deepgram-transcription" }),
-  google: (modelID, apiKey) => google({ apiKey }).model(modelID, { api: "google-transcription" }),
-  assemblyai: (modelID, apiKey) => assemblyai({ apiKey }).model(modelID, { api: "assemblyai-transcription" }),
-  elevenlabs: (modelID, apiKey) => elevenlabs({ apiKey }).model(modelID, { api: "elevenlabs-transcription" }),
+const PROVIDER_FACTORIES: Readonly<Record<string, (modelID: string, apiKey: string) => Model<"transcription">>> = {
+  openai: (modelID, apiKey) => openai({ apiKey }).transcription(modelID),
+  deepgram: (modelID, apiKey) => deepgram({ apiKey }).transcription(modelID),
+  google: (modelID, apiKey) => google({ apiKey }).transcription(modelID),
+  assemblyai: (modelID, apiKey) => assemblyai({ apiKey }).transcription(modelID),
+  elevenlabs: (modelID, apiKey) => elevenlabs({ apiKey }).transcription(modelID),
 }
 
 /** A stalled provider must fail, not hang the door. Transcription of
@@ -759,11 +755,11 @@ const classifyFailure = (failure: unknown): FacadeErrorShape => {
   if (failure instanceof AIError) {
     const reason = failure.reason as { _tag?: string; message?: string; operation?: string }
     const message = reason.message ?? failure.message ?? "transcription failed"
-    if (reason instanceof QuotaExceededError) return shape(429, "quota_exceeded", message)
-    if (reason instanceof RateLimitError) return shape(429, "rate_limit", message)
-    if (reason instanceof UnsupportedOperationError) {
+    if (reason instanceof AIError.QuotaExceeded) return shape(429, "quota_exceeded", message)
+    if (reason instanceof AIError.RateLimit) return shape(429, "rate_limit", message)
+    if (reason instanceof AIError.Unsupported) {
       // #2842: media.timeout is the façade's own timeoutOrElse
-      // construction (an UnsupportedOperationError in shape only);
+      // construction (an Unsupported reason in shape only);
       // it must be handled before the capability catch-all below,
       // never reported as a 400 unsupported_operation.
       if (reason.operation === "media.timeout") return shape(504, "timeout", message)
@@ -772,14 +768,14 @@ const classifyFailure = (failure: unknown): FacadeErrorShape => {
       if (reason.operation === "media.stream") return shape(400, "stream_not_supported", message)
       return shape(400, "unsupported_operation", message)
     }
-    if (reason instanceof AuthenticationError) return shape(502, "upstream_failure", message)
+    if (reason instanceof AIError.Authentication) return shape(502, "upstream_failure", message)
     if (reason._tag === "InvalidRequest") return shape(400, "invalid_audio", message)
     return shape(502, "upstream_failure", message)
   }
   return shape(502, "upstream_failure", failure instanceof Error ? failure.message : String(failure))
 }
 
-export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
+export const layer: Layer.Layer<Service, never, AI.Service> = Layer.effect(
   Service,
   Effect.gen(function* () {
     const client = (yield* AI.Service).transcription
@@ -829,6 +825,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
                 ...(input.speakers !== undefined ? { speakers: input.speakers } : {}),
                 ...(input.providerOptions !== undefined ? { providerOptions: input.providerOptions } : {}),
               }),
+              { retry: false },
             )
             .pipe(
               Effect.timeoutOrElse({
@@ -836,7 +833,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
                 orElse: () =>
                   Effect.fail(
                     new AIError({
-                      reason: new UnsupportedOperationError({
+                      reason: new AIError.Unsupported({
                         operation: "media.timeout",
                         provider: ProviderID.make(registration.providerID),
                         route: registration.ref,
@@ -911,6 +908,7 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
             ...(input.speakers !== undefined ? { speakers: input.speakers } : {}),
             ...(input.providerOptions !== undefined ? { providerOptions: input.providerOptions } : {}),
           }),
+          { retry: false },
         )
         return events.pipe(
           Stream.tap((event) =>
@@ -955,6 +953,6 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer
       })
     return Service.of({ transcribe, transcribeStream })
   }),
-).pipe(Layer.provide(AI.layer))
+)
 
-export const node = makeLocationNode({ service: Service, layer, deps: [requestExecutor] })
+export const node = makeLocationNode({ service: Service, layer, deps: [aiClient] })

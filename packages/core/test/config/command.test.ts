@@ -130,6 +130,18 @@ describe("ConfigCommandPlugin.Plugin", () => {
     { template: "Run $0 $1", input: "hello world", expected: "Run $0 hello world" },
     { template: "Run $0", input: "world", expected: "Run $0\n\nworld" },
     { template: "Run $00 $1", input: "hello", expected: "Run $00 hello" },
+    { template: "Fix $1 in $2.", input: "it's src/app.ts", expected: "Fix it's in src/app.ts." },
+    { template: "Fix $1 in $2.", input: "O'Brien src/app.ts", expected: "Fix O'Brien in src/app.ts." },
+    {
+      template: "Review $1. Rest $2.",
+      input: "don't touch the user's config",
+      expected: "Review don't. Rest touch the user's config.",
+    },
+    {
+      template: "First $1. Rest $2.",
+      input: "'alpha beta' gamma",
+      expected: "First alpha beta. Rest gamma.",
+    },
   ]) {
     it.live(`interpolates ${JSON.stringify(item.template)} with literal input ${JSON.stringify(item.input)}`, () =>
       Effect.gen(function* () {

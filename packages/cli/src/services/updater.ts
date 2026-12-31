@@ -205,7 +205,13 @@ const make = Effect.gen(function* () {
       .pipe(Effect.flatMap((text) => Effect.try(() => JSON.parse(text))))
     // Source invocations run inside Bun or Node, which may themselves be npm packages.
     if (!/^@opencode(?:-ai)?\/cli(?:-node)?$/.test(manifest.name)) return
-    if (Object.values(manifest.bin ?? {}).some((bin) => path.resolve(directory, bin) === executable))
+    const server = /^opencode-server(?:\.exe)?$/i.test(path.basename(executable))
+    if (
+      Object.values(manifest.bin ?? {}).some((bin) => {
+        const target = path.resolve(directory, bin)
+        return target === executable || (server && path.dirname(target) === path.dirname(executable))
+      })
+    )
       return manifest.name
   }).pipe(Effect.orElseSucceed(() => undefined))
   // "opencode" is Homebrew Core's formula; the others are published to anomalyco/tap.
@@ -276,13 +282,12 @@ const make = Effect.gen(function* () {
       )
   })
 
-  const curlPath = path.resolve(
-    global.home,
-    ".opencode",
-    "bin",
-    process.platform === "win32" ? "opencode.exe" : "opencode",
-  )
-  const curlBinary = yield* fs.realPath(curlPath).pipe(Effect.orElseSucceed(() => curlPath))
+  const suffix = process.platform === "win32" ? ".exe" : ""
+  const curlBinaries = yield* Effect.forEach(["opencode", "opencode-server"], (name) => {
+    const file = path.resolve(global.home, ".opencode", "bin", `${name}${suffix}`)
+    return fs.realPath(file).pipe(Effect.orElseSucceed(() => file))
+  })
+  const installedCurl = curlBinaries.includes(executable)
 
   // On Windows a bare `bash` may be the WSL launcher, which cannot run the installer against Windows paths.
   const installerBash = Effect.fnUntraced(function* () {
@@ -301,12 +306,15 @@ const make = Effect.gen(function* () {
   })
 
   const method = Effect.fnUntraced(function* () {
-    if (executable === curlBinary) return "curl"
+    if (installedCurl) return "curl"
     if (installedFormula) return "brew"
     if (installedWinget) return "winget"
     if (!installedPackage || installedOwner) return
 
-    const parts = executable.toLowerCase().split(path.sep).map((part) => part.replace(/^\./, ""))
+    const parts = executable
+      .toLowerCase()
+      .split(path.sep)
+      .map((part) => part.replace(/^\./, ""))
     const checks: Array<{ method: Method; command: string[] }> = [
       { method: "npm", command: [npm, "list", "-g", "--depth=0", ...npmPrefixArgs, installedPackage] },
       { method: "pnpm", command: ["pnpm", "list", "-g", "--depth=0", installedPackage] },
@@ -372,6 +380,9 @@ const make = Effect.gen(function* () {
             ? "https://formulae.brew.sh/api/formula/opencode.json"
             : `https://opencode.ai/update/api/${encodeURIComponent(channel)}/${encodeURIComponent(OPENCODE_ARTIFACT)}/${distribution}?current=${encodeURIComponent(OPENCODE_VERSION)}`,
           {
+            ...(core
+              ? {}
+              : { headers: { "User-Agent": `opencode/${channel}/${OPENCODE_VERSION}/${OPENCODE_ARTIFACT}` } }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
           },
         ),
@@ -484,11 +495,7 @@ const make = Effect.gen(function* () {
     if (process.platform !== "win32" || method === "brew") return effect
     // Only the installed binary is at stake; source checkouts run inside bun or node.
     const owned =
-      method === "curl"
-        ? executable === curlBinary
-        : method === "winget"
-          ? installedWinget
-          : installedPackage !== undefined
+      method === "curl" ? installedCurl : method === "winget" ? installedWinget : installedPackage !== undefined
     if (!owned) return effect
     return Effect.scoped(RetainedImage.retain(directory, "upgrade").pipe(Effect.andThen(effect))).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -567,7 +574,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Other OpenCode processes may be installing at the same time. Wait longer than the
         // slowest install (curl runs two 5-minute commands).
-        yield* flock.acquire("cli-upgrade", undefined, { timeoutMs: Duration.toMillis("15 minutes"), liveness: "process" })
+        yield* flock.acquire("cli-upgrade", undefined, {
+          timeoutMs: Duration.toMillis("15 minutes"),
+          liveness: "process",
+        })
         if (method === "bun") {
           // Bun does not prune old versions from its shared package cache.
           yield* fs.makeDirectory(global.cache, { recursive: true })

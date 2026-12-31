@@ -20,7 +20,7 @@ function processes(stdout: string, exitCode = 0, failure = false) {
     run: (command, options) => {
       expect(command._tag).toBe("StandardCommand")
       if (command._tag !== "StandardCommand") return Effect.die("unexpected pipeline")
-      expect(command.command).toBe("plutil")
+      expect(command.command).toBe("/usr/bin/plutil")
       expect(command.args).toEqual(["-convert", "json", "-o", "-", plist])
       expect(options?.timeout).toBe("10 seconds")
       if (failure) return Effect.fail(new AppProcess.AppProcessError({ command: "plutil" }))

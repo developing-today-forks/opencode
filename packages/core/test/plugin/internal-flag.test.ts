@@ -108,6 +108,7 @@ describe("PluginInternal flags", () => {
 
       expect(registered).toContain("opencode_artifact_create")
       expect(registered).toContain("shell")
+      expect(registered).toContain("opencode_session_interrupt")
       expect(registered).not.toContain(TodoTool.name)
       expect(direct).not.toContain("shell")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
@@ -139,8 +140,10 @@ describe("Flag-driven tool reloads", () => {
       yield* drain
       const initial = builds.count
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      // Not gated on full_codemode.
+      expect((yield* tools.list()).map((tool) => tool.id)).toContain(CancelTool.name)
+      expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       // Publish the sections the real config service would compute for each edit
       // (changedSections over the entry lists): "*" is reserved for changes that
@@ -163,7 +166,7 @@ describe("Flag-driven tool reloads", () => {
         new Document({
           type: "document",
           info: new Info({
-            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: true }),
+            experimental: new ConfigExperimental.Info({ todo: true, artifacts: true, full_codemode: false }),
           }),
         }),
       ])
@@ -173,13 +176,14 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_artifact_create")
       // A top-level tool even with full_codemode.
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
+      // Always registered with Code Mode metadata; model policy keeps it direct when full_codemode is off.
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* update([])
       yield* drain
       expect(builds.count).toBe(initial + 2)
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 })

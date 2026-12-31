@@ -8,6 +8,7 @@ import { PtyHandoff } from "../pty-handoff.js"
 import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
 
 export * from "../service.js"
+export { serverShutdownGrace } from "../service-timing.js"
 export { headers }
 /** Contents of the local service registration file. */
 export type Info = typeof Info.Type

@@ -87,8 +87,9 @@
  * translation-level pairs. Per door: filter with `bun run test
  * test/facade-parity.test.ts -t "route proxy"` (or "codex" / "muse").
  */
+import { collect } from "../../ai/src/loop"
 import { describe, expect, test } from "bun:test"
-import { ai, StreamEvent, type TextResponse } from "@opencode/ai/effect"
+import { StreamEvent, type TextResponse } from "@opencode/ai/effect"
 import { Effect, Stream } from "effect"
 import { applyRouteSystem } from "@opencode/core/generate"
 import {
@@ -124,13 +125,18 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 
 /** Structural diff of two wire values; returns differing paths. */
 export const diffPaths = (door: unknown, facade: unknown, path = ""): string[] => {
-  const key = path.split(".").pop()?.replace(/\[\d+\]$/, "") ?? ""
+  const key =
+    path
+      .split(".")
+      .pop()
+      ?.replace(/\[\d+\]$/, "") ?? ""
   if (VOLATILE.has(key)) return []
   if (Array.isArray(door) || Array.isArray(facade)) {
     if (!Array.isArray(door) || !Array.isArray(facade)) return [path]
     const out: string[] = []
     if (door.length !== facade.length) out.push(`${path}.length`)
-    for (let i = 0; i < Math.min(door.length, facade.length); i++) out.push(...diffPaths(door[i], facade[i], `${path}[${i}]`))
+    for (let i = 0; i < Math.min(door.length, facade.length); i++)
+      out.push(...diffPaths(door[i], facade[i], `${path}[${i}]`))
     return out
   }
   if (isRecord(door) || isRecord(facade)) {
@@ -167,7 +173,7 @@ const expectDiffs = (door: unknown, facade: unknown, declared: ReadonlyArray<Dec
 
 /** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
 const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
-  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  const collected = Effect.runSync(collect(Stream.fromIterable(events)))
   return {
     message: collected.message,
     finish: collected.finish,
@@ -217,7 +223,15 @@ const facadeResponsesStream = (events: ReadonlyArray<StreamEvent>) => {
     frame
       .split("\n\n")
       .filter(Boolean)
-      .map((chunk) => JSON.parse(chunk.split("\n").find((l) => l.startsWith("data: "))!.slice(6)) as Record<string, unknown>),
+      .map(
+        (chunk) =>
+          JSON.parse(
+            chunk
+              .split("\n")
+              .find((l) => l.startsWith("data: "))!
+              .slice(6),
+          ) as Record<string, unknown>,
+      ),
   )
   const types = parsed.map((data) => String(data.type))
   const seqs = parsed.map((data) => data.sequence_number)
@@ -296,7 +310,12 @@ describe("door: route proxy (bin/opencode-route-proxy.mjs :18750)", () => {
     }
     const parsed = parseChatRequest({ model: "opencode-route/workhorse", messages: MSGS })
     if (!parsed.ok) throw new Error(parsed.error)
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: parsed.value.modelLabel, response: responseOf(leafEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: parsed.value.modelLabel,
+      response: responseOf(leafEvents),
+    })
     expectDiffs(door, facade, [])
   })
 
@@ -313,7 +332,12 @@ describe("door: route proxy (bin/opencode-route-proxy.mjs :18750)", () => {
     }
     const parsed = parseChatRequest({ model: "workhorse", messages: MSGS })
     if (!parsed.ok) throw new Error(parsed.error)
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: parsed.value.modelLabel, response: responseOf(leafEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: parsed.value.modelLabel,
+      response: responseOf(leafEvents),
+    })
     expectDiffs(door, facade, [
       {
         path: "model",
@@ -332,7 +356,12 @@ describe("door: route proxy (bin/opencode-route-proxy.mjs :18750)", () => {
     // non-streaming cases; the grammar projection excludes it.)
     const door = [
       { object: "chat.completion.chunk", delta: { role: "assistant", content: "LEAF-A" }, finish_reason: null },
-      { object: "chat.completion.chunk", delta: {}, finish_reason: "stop", usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } },
+      {
+        object: "chat.completion.chunk",
+        delta: {},
+        finish_reason: "stop",
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+      },
       "[DONE]",
     ]
     expectDiffs(door, facadeChatFrames(leafEvents), [])
@@ -413,7 +442,9 @@ describe("door: route proxy (bin/opencode-route-proxy.mjs :18750)", () => {
     // fails loudly at parse (design §2 translated path).
     const parsed = parseChatRequest({
       model: "workhorse",
-      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.invalid/x.png" } }] }],
+      messages: [
+        { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.invalid/x.png" } }] },
+      ],
     })
     expect(parsed.ok).toBe(false)
     if (!parsed.ok) expect(parsed.error).toContain("only text user content is supported")
@@ -444,7 +475,12 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
       usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheReadInputTokens: 93 },
     }),
   ]
-  const doorUsage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 93 } }
+  const doorUsage = {
+    prompt_tokens: 100,
+    completion_tokens: 20,
+    total_tokens: 120,
+    prompt_tokens_details: { cached_tokens: 93 },
+  }
 
   test("chat non-streaming, concrete catalog model: parity incl. cached-token usage", () => {
     // Door recording (sendSuccess, non-stream): message carries no
@@ -458,7 +494,12 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
       choices: [{ index: 0, message: { role: "assistant", content: "Hello world" }, finish_reason: "stop" }],
       usage: doorUsage,
     }
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "gpt-5.6-luna-low", response: responseOf(turnEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "gpt-5.6-luna-low",
+      response: responseOf(turnEvents),
+    })
     expectDiffs(door, facade, [])
     // Cache-absent variant: both sides omit prompt_tokens_details
     // entirely rather than emitting 0 (door test #3114, resumed turn).
@@ -466,7 +507,12 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
       StreamEvent.textDelta({ id: "t1", text: "Hello world" }),
       StreamEvent.finish({ reason: "stop", usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } }),
     ])
-    const facadeNoCache = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "gpt-5.6-luna-low", response: noCache })
+    const facadeNoCache = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "gpt-5.6-luna-low",
+      response: noCache,
+    })
     expect(facadeNoCache.usage).toEqual({ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 })
   })
 
@@ -484,7 +530,7 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
       {
         path: "[0].delta.role",
         classification: "acceptable-by-design",
-        note: "The façade follows the OpenAI convention of role:\"assistant\" on the first chunk; the codex door omits it. Content, finish and usage chunks are identical.",
+        note: 'The façade follows the OpenAI convention of role:"assistant" on the first chunk; the codex door omits it. Content, finish and usage chunks are identical.',
       },
     ])
   })
@@ -530,7 +576,10 @@ describe("door: codex (bin/codex-proxy.mjs :18744)", () => {
     if (!parsed.ok) throw new Error(parsed.error)
     expect(String(parsed.value.input.model?.providerID)).toBe("opencode-route")
     expect(String(parsed.value.input.model?.id)).toBe("gpt-5.6-luna-low")
-    const concrete = parseChatRequest({ model: "openai-codex/gpt-5.6-luna-low", messages: [{ role: "user", content: "hi" }] })
+    const concrete = parseChatRequest({
+      model: "openai-codex/gpt-5.6-luna-low",
+      messages: [{ role: "user", content: "hi" }],
+    })
     if (!concrete.ok) throw new Error(concrete.error)
     expect(String(concrete.value.input.model?.providerID)).toBe("openai-codex")
     // classification: acceptable-by-design (design §2 ambiguity rule:
@@ -603,7 +652,14 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     model: "muse-spark-1.3",
     output: [
       { type: "message", id: "msg_1", role: "assistant", content: [{ type: "output_text", text: "Hello direct" }] },
-      { type: "function_call", id: "fc_1", call_id: "call_123", name: "get_weather", arguments: '{"city":"Osseo"}', status: "completed" },
+      {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "call_123",
+        name: "get_weather",
+        arguments: '{"city":"Osseo"}',
+        status: "completed",
+      },
     ],
     usage: { input_tokens: 13, output_tokens: 9, total_tokens: 22, input_tokens_details: { cached_tokens: 4 } },
   }
@@ -632,14 +688,21 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
           message: {
             role: "assistant",
             content: "Hello direct",
-            tool_calls: [{ id: "call_123", type: "function", function: { name: "get_weather", arguments: '{"city":"Osseo"}' } }],
+            tool_calls: [
+              { id: "call_123", type: "function", function: { name: "get_weather", arguments: '{"city":"Osseo"}' } },
+            ],
           },
           finish_reason: "tool_calls",
         },
       ],
       usage: { prompt_tokens: 13, completion_tokens: 9, total_tokens: 22, prompt_tokens_details: { cached_tokens: 4 } },
     }
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3-max", response: responseOf(canonicalEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "muse-spark-1.3-max",
+      response: responseOf(canonicalEvents),
+    })
     expectDiffs(door, facade, [])
   })
 
@@ -652,7 +715,12 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       StreamEvent.toolCall({ id: "call_123", name: "get_weather", input: { city: "Osseo" } }),
       StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 13, outputTokens: 9, totalTokens: 22 } }),
     ])
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: toolOnly })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "muse-spark-1.3",
+      response: toolOnly,
+    })
     const door = {
       id: "chatcmpl-muse-stub",
       object: "chat.completion",
@@ -664,7 +732,9 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
           message: {
             role: "assistant",
             content: "",
-            tool_calls: [{ id: "call_123", type: "function", function: { name: "get_weather", arguments: '{"city":"Osseo"}' } }],
+            tool_calls: [
+              { id: "call_123", type: "function", function: { name: "get_weather", arguments: '{"city":"Osseo"}' } },
+            ],
           },
           finish_reason: "tool_calls",
         },
@@ -675,7 +745,7 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       {
         path: "choices[0].message.content",
         classification: "real-gap",
-        note: "Minor but observable: door emits content \"\" for tool-only answers; façade emits null (the OpenAI-canonical form). Strict-equality clients see a difference; tool_calls, finish_reason and usage are identical.",
+        note: 'Minor but observable: door emits content "" for tool-only answers; façade emits null (the OpenAI-canonical form). Strict-equality clients see a difference; tool_calls, finish_reason and usage are identical.',
       },
     ])
   })
@@ -691,12 +761,27 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       { object: "chat.completion.chunk", delta: { content: "stream" }, finish_reason: null },
       {
         object: "chat.completion.chunk",
-        delta: { tool_calls: [{ index: 0, id: "call_9", type: "function", function: { name: "get_weather", arguments: "" } }] },
+        delta: {
+          tool_calls: [{ index: 0, id: "call_9", type: "function", function: { name: "get_weather", arguments: "" } }],
+        },
         finish_reason: null,
       },
-      { object: "chat.completion.chunk", delta: { tool_calls: [{ index: 0, function: { arguments: '{"city":' } }] }, finish_reason: null },
-      { object: "chat.completion.chunk", delta: { tool_calls: [{ index: 0, function: { arguments: '"Osseo"}' } }] }, finish_reason: null },
-      { object: "chat.completion.chunk", delta: {}, finish_reason: "tool_calls", usage: { prompt_tokens: 11, completion_tokens: 6, total_tokens: 17 } },
+      {
+        object: "chat.completion.chunk",
+        delta: { tool_calls: [{ index: 0, function: { arguments: '{"city":' } }] },
+        finish_reason: null,
+      },
+      {
+        object: "chat.completion.chunk",
+        delta: { tool_calls: [{ index: 0, function: { arguments: '"Osseo"}' } }] },
+        finish_reason: null,
+      },
+      {
+        object: "chat.completion.chunk",
+        delta: {},
+        finish_reason: "tool_calls",
+        usage: { prompt_tokens: 11, completion_tokens: 6, total_tokens: 17 },
+      },
       "[DONE]",
     ]
     const events = [
@@ -711,7 +796,7 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       {
         path: "[0].delta.role",
         classification: "acceptable-by-design",
-        note: "Façade adds role:\"assistant\" to the first chunk (OpenAI convention); the muse translator never emits it. All other chunks — tool head, argument deltas, usage-bearing finish, [DONE] — are identical.",
+        note: 'Façade adds role:"assistant" to the first chunk (OpenAI convention); the muse translator never emits it. All other chunks — tool head, argument deltas, usage-bearing finish, [DONE] — are identical.',
       },
     ])
   })
@@ -722,14 +807,39 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     // (The stub fixture omits created_at and the message item's
     // status/annotations that real Responses answers carry; the
     // façade emits them, as does the real upstream.)
-    const facade = responsesBody({ id: "resp_facade", created: CREATED, model: "muse-spark-1.3", response: responseOf(canonicalEvents) })
+    const facade = responsesBody({
+      id: "resp_facade",
+      created: CREATED,
+      model: "muse-spark-1.3",
+      response: responseOf(canonicalEvents),
+    })
     expectDiffs(upstreamResponse, facade, [
-      { path: "created_at", classification: "acceptable-by-design", note: "Façade stamps created_at; the door's stub fixture omits it (real upstream answers carry it). Additive." },
-      { path: "output[0].content[0].annotations", classification: "acceptable-by-design", note: "Façade emits annotations: [] on output_text parts, as the real Responses API does. Additive." },
-      { path: "output[0].status", classification: "acceptable-by-design", note: "Façade marks the message item completed. Additive." },
-      { path: "parallel_tool_calls", classification: "acceptable-by-design", note: "Façade emits the OpenAI default fields (parallel_tool_calls, tool_choice, tools). Additive." },
+      {
+        path: "created_at",
+        classification: "acceptable-by-design",
+        note: "Façade stamps created_at; the door's stub fixture omits it (real upstream answers carry it). Additive.",
+      },
+      {
+        path: "output[0].content[0].annotations",
+        classification: "acceptable-by-design",
+        note: "Façade emits annotations: [] on output_text parts, as the real Responses API does. Additive.",
+      },
+      {
+        path: "output[0].status",
+        classification: "acceptable-by-design",
+        note: "Façade marks the message item completed. Additive.",
+      },
+      {
+        path: "parallel_tool_calls",
+        classification: "acceptable-by-design",
+        note: "Façade emits the OpenAI default fields (parallel_tool_calls, tool_choice, tools). Additive.",
+      },
       { path: "tool_choice", classification: "acceptable-by-design", note: "See parallel_tool_calls." },
-      { path: "tools", classification: "acceptable-by-design", note: "See parallel_tool_calls. Usage (incl. cached tokens), output items, call ids and arguments are exact parity." },
+      {
+        path: "tools",
+        classification: "acceptable-by-design",
+        note: "See parallel_tool_calls. Usage (incl. cached tokens), output items, call ids and arguments are exact parity.",
+      },
     ])
   })
 
@@ -830,7 +940,15 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
       frame
         .split("\n\n")
         .filter(Boolean)
-        .map((chunk) => JSON.parse(chunk.split("\n").find((l) => l.startsWith("data: "))!.slice(6)) as Record<string, unknown>),
+        .map(
+          (chunk) =>
+            JSON.parse(
+              chunk
+                .split("\n")
+                .find((l) => l.startsWith("data: "))!
+                .slice(6),
+            ) as Record<string, unknown>,
+        ),
     )
     expect(parsed.map((data) => data.type)).toEqual([
       "response.created",
@@ -849,7 +967,12 @@ describe("door: muse (bin/muse-proxy.mjs :18747)", () => {
     // response — never flattened into visible text (§5 fidelity).
     const completed = parsed.find((data) => data.type === "response.completed")?.response as Record<string, unknown>
     expect(completed.output).toEqual([
-      { type: "reasoning", id: "rs_resp_x", status: "completed", summary: [{ type: "summary_text", text: "thinking" }] },
+      {
+        type: "reasoning",
+        id: "rs_resp_x",
+        status: "completed",
+        summary: [{ type: "summary_text", text: "thinking" }],
+      },
     ])
     expect(translator.outputItems()).toEqual(completed.output as Array<Record<string, unknown>>)
     // classification: the §5 reasoning-name diff recorded here is
@@ -938,12 +1061,23 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
       {
         role: "assistant",
         content: null,
-        tool_calls: [{ id: "call_0", type: "function", function: { name: "shell", arguments: '{"command":"echo hi"}' } }],
+        tool_calls: [
+          { id: "call_0", type: "function", function: { name: "shell", arguments: '{"command":"echo hi"}' } },
+        ],
       },
       { role: "tool", tool_call_id: "call_0", content: "hi" },
       { role: "user", content: "what did it print?" },
     ],
-    tools: [{ type: "function", function: { name: "shell", description: "Run a shell command", parameters: { type: "object", properties: { command: { type: "string" } } } } }],
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "shell",
+          description: "Run a shell command",
+          parameters: { type: "object", properties: { command: { type: "string" } } },
+        },
+      },
+    ],
   }
 
   test("door recording: shell is aliased upstream and translated back; 403 falls back to CLI", () => {
@@ -961,7 +1095,10 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
       ...shellChatRequest,
       tools: [
         ...shellChatRequest.tools,
-        { type: "function", function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } } },
+        {
+          type: "function",
+          function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } },
+        },
       ],
     })
     if (!chat.ok) throw new Error(chat.error)
@@ -974,7 +1111,14 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
         { type: "function_call_output", call_id: "call_0", output: "hi" },
         { type: "message", role: "user", content: [{ type: "input_text", text: "what did it print?" }] },
       ],
-      tools: [{ type: "function", name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } }],
+      tools: [
+        {
+          type: "function",
+          name: "bash",
+          description: "Run a bash command",
+          parameters: { type: "object", properties: {} },
+        },
+      ],
     })
     if (!responses.ok) throw new Error(responses.error)
     expect(responses.value.input.tools?.map((t) => t.name)).toEqual(["bash"])
@@ -987,9 +1131,19 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
       StreamEvent.toolCall({ id: "call_9", name: "shell", input: { command: "echo hi" } }),
       StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
     ]
-    const chatBody = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: responseOf(callEvents) })
+    const chatBody = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "muse-spark-1.3",
+      response: responseOf(callEvents),
+    })
     expect(chatBody.choices[0]?.message.tool_calls?.[0]?.function.name).toBe("shell")
-    const respBody = responsesBody({ id: "resp_facade", created: CREATED, model: "muse-spark-1.3", response: responseOf(callEvents) })
+    const respBody = responsesBody({
+      id: "resp_facade",
+      created: CREATED,
+      model: "muse-spark-1.3",
+      response: responseOf(callEvents),
+    })
     expect(respBody.output.find((item) => item.type === "function_call")).toMatchObject({ name: "shell" })
   })
 
@@ -1005,7 +1159,10 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
       ...shellChatRequest,
       tools: [
         ...shellChatRequest.tools,
-        { type: "function", function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } } },
+        {
+          type: "function",
+          function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } },
+        },
       ],
       tool_choice: { type: "function", function: { name: "shell" } },
     })
@@ -1015,7 +1172,11 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
     const aliased = MuseAttestation.aliasInput(parsed.value.input, plan)
     expect(aliased.tools?.map((t) => t.name)).toEqual(["run_command", "terminal"])
     const historyNames = aliased.messages.flatMap((message) =>
-      Array.isArray(message.content) ? message.content.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : "")) : [],
+      Array.isArray(message.content)
+        ? message.content
+            .filter((part) => part.type === "tool-call")
+            .map((part) => (part.type === "tool-call" ? part.name : ""))
+        : [],
     )
     expect(historyNames).toEqual(["run_command"])
     // The model's answer under the alias renders for the caller
@@ -1025,7 +1186,12 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
       StreamEvent.finish({ reason: "tool-calls", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }),
     ]
     const restored = MuseAttestation.unaliasResponse(responseOf(aliasEvents), plan)
-    const chatBody = completionBody({ id: "chatcmpl-facade", created: CREATED, model: "muse-spark-1.3", response: restored })
+    const chatBody = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: "muse-spark-1.3",
+      response: restored,
+    })
     expect(chatBody.choices[0]?.message.tool_calls?.[0]?.function.name).toBe("shell")
     const respBody = responsesBody({ id: "resp_facade", created: CREATED, model: "muse-spark-1.3", response: restored })
     expect(respBody.output.find((item) => item.type === "function_call")).toMatchObject({ name: "shell" })
@@ -1066,7 +1232,6 @@ describe("door: muse — attestation case (shell/bash tools)", () => {
   })
 })
 
-
 // ------------------------------------------------------------ clef (systemone)
 
 describe("door: clef (bin/clef-proxy.mjs :18742) — systemone family (#1410)", () => {
@@ -1104,7 +1269,10 @@ describe("door: clef (bin/clef-proxy.mjs :18742) — systemone family (#1410)", 
     // The upstream payload the service builds is exactly {state,
     // questions} (systemone.ts evaluate) — the door drops every other
     // body field the same way.
-    expect(Object.keys({ state: parsed.value.state, questions: parsed.value.questions })).toEqual(["state", "questions"])
+    expect(Object.keys({ state: parsed.value.state, questions: parsed.value.questions })).toEqual([
+      "state",
+      "questions",
+    ])
   })
 
   test("success shape is exactly {answers} — no diff from the door", () => {
@@ -1122,7 +1290,11 @@ describe("door: clef (bin/clef-proxy.mjs :18742) — systemone family (#1410)", 
       state: { permission: { type: "bash", patterns: ["rm -rf /tmp/x"], metadata: {} } },
       questions: {
         ask: { type: "noul", instructions: "Should the agent stop and ask the user first?" },
-        kind: { type: "choice", instructions: "What is the most significant effect?", criteria: { deletes_data: "Deletes files." } },
+        kind: {
+          type: "choice",
+          instructions: "What is the most significant effect?",
+          criteria: { deletes_data: "Deletes files." },
+        },
       },
     }
     const parsed = parseSystemOneRequest(body)
@@ -1180,9 +1352,16 @@ describe("door: clef (bin/clef-proxy.mjs :18742) — systemone family (#1410)", 
     // timed out"}. The façade reproduces all three verbatim
     // (systemone.ts); the OpenAI doors' {error:{message,type}} shape
     // is NOT used here — that is the systemone standard's own envelope.
-    expect(systemOneErrorBody("Missing Cloudflare AI inference API token")).toEqual({ error: "Missing Cloudflare AI inference API token" })
-    expect(upstreamFailureBody({ success: false })).toEqual({ error: "Cloudflare Workers AI Clef execution failed", details: { success: false } })
-    expect(systemOneErrorBody("Cloudflare Workers AI Clef request timed out")).toEqual({ error: "Cloudflare Workers AI Clef request timed out" })
+    expect(systemOneErrorBody("Missing Cloudflare AI inference API token")).toEqual({
+      error: "Missing Cloudflare AI inference API token",
+    })
+    expect(upstreamFailureBody({ success: false })).toEqual({
+      error: "Cloudflare Workers AI Clef execution failed",
+      details: { success: false },
+    })
+    expect(systemOneErrorBody("Cloudflare Workers AI Clef request timed out")).toEqual({
+      error: "Cloudflare Workers AI Clef request timed out",
+    })
   })
 
   test("models floor: the door's static floor is advertised with the door's owned_by", () => {
@@ -1285,7 +1464,9 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
       object: "chat.completion",
       created: CREATED,
       model: CLI_MODEL,
-      choices: [{ index: 0, message: { role: "assistant", content: "ECHO:remember BANANA rest" }, finish_reason: "stop" }],
+      choices: [
+        { index: 0, message: { role: "assistant", content: "ECHO:remember BANANA rest" }, finish_reason: "stop" },
+      ],
       usage: { prompt_tokens: 180, completion_tokens: 5, total_tokens: 185 },
     }
     const parsed = parseChatRequest({ model: MODEL, messages: [{ role: "user", content: "remember BANANA" }] })
@@ -1329,7 +1510,7 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
       {
         path: "[0].delta.role",
         classification: "acceptable-by-design",
-        note: "The façade follows the OpenAI convention of role:\"assistant\" on the first chunk; the claude-code door omits it (same diff as the codex/commandcode doors). Content, finish and [DONE] are identical.",
+        note: 'The façade follows the OpenAI convention of role:"assistant" on the first chunk; the claude-code door omits it (same diff as the codex/commandcode doors). Content, finish and [DONE] are identical.',
       },
       {
         path: "[2].usage.prompt_tokens",
@@ -1472,7 +1653,12 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
     const parsed = parseChatRequest({
       model: MODEL,
       messages: [{ role: "user", content: "write it" }],
-      tools: [{ type: "function", function: { name: "write_file", description: "write a file", parameters: { type: "object", properties: {} } } }],
+      tools: [
+        {
+          type: "function",
+          function: { name: "write_file", description: "write a file", parameters: { type: "object", properties: {} } },
+        },
+      ],
     })
     if (!parsed.ok) throw new Error(parsed.error)
     expect(parsed.value.input.tools?.map((t) => t.name)).toEqual(["write_file"])
@@ -1528,7 +1714,9 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
     // deltas are on the wire the turn cannot be retried, so the
     // door writes one `data: {error: {message: "Claude Code
     // execution failed: <detail>"}}` event, then `data: [DONE]`.
-    const door = { frames: [{ error: { message: "Claude Code execution failed: claude turn failed: stub failure" } }, "[DONE]"] }
+    const door = {
+      frames: [{ error: { message: "Claude Code execution failed: claude turn failed: stub failure" } }, "[DONE]"],
+    }
     // Façade: a provider failure fails the Generate stream (there is no
     // provider-error event any more), and the handler frames it as the
     // same-shaped error frame (with the façade's type) and then [DONE];
@@ -1616,7 +1804,10 @@ describe("door: claude-code (bin/claude-code-proxy.mjs :18749)", () => {
     expect(modelBody(MODEL, [])).toEqual({ id: MODEL, object: "model", created: 0, owned_by: "claude-code" })
     // Unknown concrete ids pass through on BOTH sides (door: to
     // the CLI; façade: as a provider/model ref).
-    const unknown = parseChatRequest({ model: "claude-code/claude-sonnet-9-9", messages: [{ role: "user", content: "hi" }] })
+    const unknown = parseChatRequest({
+      model: "claude-code/claude-sonnet-9-9",
+      messages: [{ role: "user", content: "hi" }],
+    })
     if (!unknown.ok) throw new Error(unknown.error)
     expect(String(unknown.value.input.model?.providerID)).toBe("claude-code")
     expect(String(unknown.value.input.model?.id)).toBe("claude-sonnet-9-9")
@@ -1709,7 +1900,12 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       created: CREATED,
       model: CLI_MODEL,
       choices: [{ index: 0, message: { role: "assistant", content: "ACP-OK" }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 50, completion_tokens: 4, total_tokens: 54, prompt_tokens_details: { cached_tokens: 77 } },
+      usage: {
+        prompt_tokens: 50,
+        completion_tokens: 4,
+        total_tokens: 54,
+        prompt_tokens_details: { cached_tokens: 77 },
+      },
     }
     const facade = completionBody({
       id: "chatcmpl-facade",
@@ -1754,7 +1950,12 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
         object: "chat.completion.chunk",
         delta: {},
         finish_reason: "stop",
-        usage: { prompt_tokens: 50, completion_tokens: 4, total_tokens: 54, prompt_tokens_details: { cached_tokens: 77 } },
+        usage: {
+          prompt_tokens: 50,
+          completion_tokens: 4,
+          total_tokens: 54,
+          prompt_tokens_details: { cached_tokens: 77 },
+        },
       },
       "[DONE]",
     ]
@@ -1762,7 +1963,7 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
       {
         path: "[0].delta.role",
         classification: "acceptable-by-design",
-        note: "The façade follows the OpenAI convention of role:\"assistant\" on the first chunk; the commandcode door omits it (same diff as the codex door). Content, finish and usage chunks are identical.",
+        note: 'The façade follows the OpenAI convention of role:"assistant" on the first chunk; the commandcode door omits it (same diff as the codex door). Content, finish and usage chunks are identical.',
       },
     ])
   })
@@ -1838,7 +2039,12 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
     const parsed = parseChatRequest({
       model: MODEL,
       messages: [{ role: "user", content: "write it" }],
-      tools: [{ type: "function", function: { name: "write_file", description: "write a file", parameters: { type: "object", properties: {} } } }],
+      tools: [
+        {
+          type: "function",
+          function: { name: "write_file", description: "write a file", parameters: { type: "object", properties: {} } },
+        },
+      ],
     })
     if (!parsed.ok) throw new Error(parsed.error)
     expect(parsed.value.input.tools?.map((t) => t.name)).toEqual(["write_file"])
@@ -1988,8 +2194,6 @@ describe("door: commandcode (bin/commandcode-proxy.mjs :18748)", () => {
   })
 })
 
-
-
 // ------------------------------------------------------------ antigravity-direct
 //
 // Door: bin/antigravity-direct.mjs (:18751) in developing-today/code —
@@ -2015,10 +2219,7 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
   const MSGS = [{ role: "user", content: "weather?" }]
   // The canonical events the in-fork provider emits for the door test's
   // stub upstream answer (text "ok", finish STOP, no usage reported).
-  const stubEvents = [
-    StreamEvent.textDelta({ id: "t1", text: "ok" }),
-    StreamEvent.finish({ reason: "stop" }),
-  ]
+  const stubEvents = [StreamEvent.textDelta({ id: "t1", text: "ok" }), StreamEvent.finish({ reason: "stop" })]
   // A fuller upstream answer: thought + text + one function call +
   // usage (prompt 11, candidates 7, thoughts 3, total 21 — the door
   // folds thoughts into completion_tokens: 7 + 3 = 10).
@@ -2037,7 +2238,13 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
     // Door recording: GET /v1/models expands the catalog to base +
     // effort-suffixed ids, each {id, object: "model", created: 0,
     // owned_by: "antigravity", name: <display name>}.
-    const door = { id: "gemini-3.8-flash", object: "model", created: 0, owned_by: "antigravity", name: "Gemini 3.8 Flash" }
+    const door = {
+      id: "gemini-3.8-flash",
+      object: "model",
+      created: 0,
+      owned_by: "antigravity",
+      name: "Gemini 3.8 Flash",
+    }
     const facade = modelBody("antigravity-direct/gemini-3.8-flash", [])
     expectDiffs(door, facade, [
       {
@@ -2067,7 +2274,12 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
     }
     const parsed = parseChatRequest({ model: "antigravity-direct/gemini-3.8-flash", messages: MSGS })
     if (!parsed.ok) throw new Error(parsed.error)
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: parsed.value.modelLabel, response: responseOf(stubEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: parsed.value.modelLabel,
+      response: responseOf(stubEvents),
+    })
     expectDiffs(door, facade, [
       {
         path: "model",
@@ -2109,7 +2321,12 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
     }
     const parsed = parseChatRequest({ model: "antigravity-direct/gemini-3.8-flash", messages: MSGS })
     if (!parsed.ok) throw new Error(parsed.error)
-    const facade = completionBody({ id: "chatcmpl-facade", created: CREATED, model: parsed.value.modelLabel, response: responseOf(fullEvents) })
+    const facade = completionBody({
+      id: "chatcmpl-facade",
+      created: CREATED,
+      model: parsed.value.modelLabel,
+      response: responseOf(fullEvents),
+    })
     expectDiffs(door, facade, [
       {
         path: "choices[0].message.reasoning_content",
@@ -2174,7 +2391,8 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
     // with its status preserved — sendJson(upstream.status,
     // {error: {message: "upstream HTTP 429: " + body, type:
     // "upstream_error", code: 429}}).
-    const upstreamBody = '{"error":{"code":429,"message":"Quota exceeded for model gemini-3.8-flash","status":"RESOURCE_EXHAUSTED"}}'
+    const upstreamBody =
+      '{"error":{"code":429,"message":"Quota exceeded for model gemini-3.8-flash","status":"RESOURCE_EXHAUSTED"}}'
     const door = {
       status: 429,
       body: { error: { message: `upstream HTTP 429: ${upstreamBody}`, type: "upstream_error", code: 429 } },
@@ -2260,11 +2478,22 @@ describe("door: antigravity-direct (bin/antigravity-direct.mjs :18751, backend f
 export const VERDICTS = {
   route: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
-    diffs: ["model echo for bare route names", "error type proxy_error vs server_error", "responses + concrete refs are façade-only supersets", "non-text content rejected on the translated path", "models list source: door serves a hardcoded six tier routes; façade derives route entries from configured model_routes, so the deployed list is a superset (tier routes plus persona routes, #1413)"],
+    diffs: [
+      "model echo for bare route names",
+      "error type proxy_error vs server_error",
+      "responses + concrete refs are façade-only supersets",
+      "non-text content rejected on the translated path",
+      "models list source: door serves a hardcoded six tier routes; façade derives route entries from configured model_routes, so the deployed list is a superset (tier routes plus persona routes, #1413)",
+    ],
   },
   codex: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
-    diffs: ["first streaming chunk gains role:\"assistant\"", "error envelope: door has no type and uses 500, façade has server_error and 502", "responses front is a façade-only superset", "bare catalog ids read as route names"],
+    diffs: [
+      'first streaming chunk gains role:"assistant"',
+      "error envelope: door has no type and uses 500, façade has server_error and 502",
+      "responses front is a façade-only superset",
+      "bare catalog ids read as route names",
+    ],
   },
   designCode: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
@@ -2277,7 +2506,15 @@ export const VERDICTS = {
   },
   antigravity: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
-    diffs: ["model echo + owned_by naming follow the façade ref rules; door display name absent from list entries", "usage gains additive completion_tokens_details.reasoning_tokens (totals match, thoughts folded both sides)", "chat streaming: door emits a separate role preamble chunk; façade merges role into the first chunk", "chat non-streaming: façade completionBody drops reasoning_content (façade-wide; streaming + session paths preserve reasoning)", "error envelopes: quota is 429 on both sides after the #1441 fix (555edecde7); remaining diffs are branding — door upstream_error+code with the raw body prefixed vs façade rate_limit_error with the extracted message", "thought signatures: door stashes them server-side by tool_call id; the provider carries them in providerMetadata and falls back to the skip-thought-signature validator for stateless histories (upstream-visible, provider-layer suite)", "tool schemas: door + provider both reduce JSON Schema to the proto allowlist (code#2825 rules) — parity, pinned at the provider layer"],
+    diffs: [
+      "model echo + owned_by naming follow the façade ref rules; door display name absent from list entries",
+      "usage gains additive completion_tokens_details.reasoning_tokens (totals match, thoughts folded both sides)",
+      "chat streaming: door emits a separate role preamble chunk; façade merges role into the first chunk",
+      "chat non-streaming: façade completionBody drops reasoning_content (façade-wide; streaming + session paths preserve reasoning)",
+      "error envelopes: quota is 429 on both sides after the #1441 fix (555edecde7); remaining diffs are branding — door upstream_error+code with the raw body prefixed vs façade rate_limit_error with the extracted message",
+      "thought signatures: door stashes them server-side by tool_call id; the provider carries them in providerMetadata and falls back to the skip-thought-signature validator for stateless histories (upstream-visible, provider-layer suite)",
+      "tool schemas: door + provider both reduce JSON Schema to the proto allowlist (code#2825 rules) — parity, pinned at the provider layer",
+    ],
   },
   muse: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
@@ -2285,16 +2522,16 @@ export const VERDICTS = {
       "ATTESTATION (residual-403 leg): door answers a residual attestation 403 with a CLI-door fallback (still a 200); façade surfaces it as a provider failure — real-gap, #1443 stays open on this leg and the #1155 front retirement stays gated on Drew accepting it or authorizing an in-fork CLI fallback. The alias leg itself is parity: shell/bash requests now answer 200 from the muse target with the caller's names intact, scoped to the muse backend only (#1443)",
       "attestation back-translation keys off the names the request actually aliased; the door's unconditional reverse map mislabels a genuine run_command/terminal call as shell/bash — façade keeps the genuine name (door bug, not reproduced)",
       "responses streaming: §5 grammar closed by #1442 — façade emits response.in_progress, per-item added/done + matching *.done events and monotonic sequence_numbers, reasoning uses response.reasoning_summary_text.delta, and response.completed carries the full output (door stub fixture is an abbreviated mid-grammar capture)",
-      "tool-only chat answers: content null (façade) vs \"\" (door)",
+      'tool-only chat answers: content null (façade) vs "" (door)',
       "responses non-streaming: façade adds created_at/annotations/status/default fields (additive)",
-      "chat streaming: façade adds role:\"assistant\" to the first chunk",
+      'chat streaming: façade adds role:"assistant" to the first chunk',
     ],
   },
   commandcode: {
     verdict: "PARITY-WITH-NAMED-DIFFS",
     diffs: [
       "model echo: door echoes the resolved bare CLI id (commandcode/ prefix stripped); façade echoes the caller's full provider/model ref",
-      "chat streaming: façade adds role:\"assistant\" to the first chunk",
+      'chat streaming: façade adds role:"assistant" to the first chunk',
       "CLI-failure envelope: status 502 and message (including the door's 'CommandCode execution failed: ' prefix) preserved through the chain; the only diff is error.type — door carries none, façade adds server_error; the door's 502-wrapped failures classify as provider-internal at the façade, so no §2 429 shape on either side for them (#1441)",
       "streaming failure: door appends [DONE] after the error frame; façade matches on whole-stream failures but ends a mid-stream provider-error without [DONE]",
       "session continuity: door keeps resident ACP threads and sends delta-only turns (§9.2); façade is stateless — callers send full history or use responses chains (documented change; behind the façade the door-as-backend still applies its ACP optimization)",
@@ -2315,7 +2552,7 @@ export const VERDICTS = {
     diffs: [
       "model echo: door echoes the resolved bare CLI id (provider prefix stripped); façade echoes the caller's full provider/model ref",
       "usage split: door folds cache-read tokens into prompt_tokens (180 = 100 + 80 in the stub fixture); façade reports prompt_tokens 100 plus prompt_tokens_details.cached_tokens 80 — totals identical",
-      "chat streaming: façade adds role:\"assistant\" to the first chunk",
+      'chat streaming: façade adds role:"assistant" to the first chunk',
       "CLI-failure envelope: door answers a bare 500 'Claude Code execution failed' (detail dropped after its one retry) with no error type; façade answers 502 with type server_error and the provider detail preserved; streaming failure: door appends [DONE] after the error frame, façade matches on whole-stream failures but ends a mid-stream provider-error without [DONE]",
       "session continuity: door keeps one resident stream-json CLI process per conversation and sends delta-only turns (§9.2); façade is stateless — callers send full history or use responses chains (documented change; behind the façade the door-as-backend still applies its delta optimization, and its process-death retry is preserved by the same construction)",
       "empty messages array: door 400s 'Messages cannot be empty'; façade parser accepts it and the request fails later in generation",
@@ -2326,7 +2563,16 @@ export const VERDICTS = {
 } as const
 
 test("verdict registry is consistent with the recorded classifications", () => {
-  expect(Object.keys(VERDICTS).sort()).toEqual(["antigravity", "claude-code", "clef", "codex", "commandcode", "designCode", "muse", "route"])
+  expect(Object.keys(VERDICTS).sort()).toEqual([
+    "antigravity",
+    "claude-code",
+    "clef",
+    "codex",
+    "commandcode",
+    "designCode",
+    "muse",
+    "route",
+  ])
   expect(VERDICTS.designCode.verdict).toBe("PARITY-WITH-NAMED-DIFFS")
   expect(VERDICTS.antigravity.verdict).toBe("PARITY-WITH-NAMED-DIFFS")
   expect(VERDICTS.designCode.diffs[0]).toContain("models list")
@@ -2366,10 +2612,18 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
   // 18751 = antigravity-direct, 18744 = codex. Persona routes in the
   // tracked config carry exactly these targets, in this order.
   const RECIPES = [
-    { id: "claude-haiku-5.5", primary: "antigravity-direct/claude-sonnet-5-5", fallback: "antigravity-direct/gemini-3.8-flash" },
+    {
+      id: "claude-haiku-5.5",
+      primary: "antigravity-direct/claude-sonnet-5-5",
+      fallback: "antigravity-direct/gemini-3.8-flash",
+    },
     { id: "gpt-6-luna", primary: "openai-codex/gpt-6-luna", fallback: "antigravity-direct/gemini-3.8-flash" },
     { id: "gpt-6.1-sol", primary: "openai-codex/gpt-6.1-sol", fallback: "antigravity-direct/gemini-3.8-flash" },
-    { id: "deepseek-v4.1-flash", primary: "antigravity-direct/gemini-3.8-flash", fallback: "openai-codex/gpt-5.6-luna" },
+    {
+      id: "deepseek-v4.1-flash",
+      primary: "antigravity-direct/gemini-3.8-flash",
+      fallback: "openai-codex/gpt-5.6-luna",
+    },
     { id: "glm-5.3-flash", primary: "antigravity-direct/gemini-3.8-flash", fallback: "openai-codex/gpt-5.6-luna" },
     { id: "glm-5.3-flashx", primary: "antigravity-direct/gemini-3.8-flash", fallback: "openai-codex/gpt-5.6-luna" },
     { id: "mimo-v2.6-flash", primary: "antigravity-direct/gemini-3.8-flash", fallback: "openai-codex/gpt-5.6-luna" },
@@ -2385,7 +2639,9 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       expect(recipe.primary).not.toContain("18745")
       expect(recipe.fallback).not.toContain("18745")
       expect(recipe.primary.startsWith("antigravity-direct/") || recipe.primary.startsWith("openai-codex/")).toBe(true)
-      expect(recipe.fallback.startsWith("antigravity-direct/") || recipe.fallback.startsWith("openai-codex/")).toBe(true)
+      expect(recipe.fallback.startsWith("antigravity-direct/") || recipe.fallback.startsWith("openai-codex/")).toBe(
+        true,
+      )
     }
   })
 
@@ -2417,7 +2673,9 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       "workhorse-weighted",
       ...RECIPES.map((recipe) => recipe.id),
     ]
-    const listed = modelsBody(configured).data.filter((m) => m.owned_by === "opencode-route").map((m) => m.id)
+    const listed = modelsBody(configured)
+      .data.filter((m) => m.owned_by === "opencode-route")
+      .map((m) => m.id)
     expect(listed).toEqual(configured)
     for (const recipe of RECIPES) {
       expect(modelBody(recipe.id, configured)).toEqual({
@@ -2451,9 +2709,7 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       object: "chat.completion",
       created: 0,
       model: "design-code-flash",
-      choices: [
-        { index: 0, message: { role: "assistant", content: "hello from primary" }, finish_reason: "stop" },
-      ],
+      choices: [{ index: 0, message: { role: "assistant", content: "hello from primary" }, finish_reason: "stop" }],
     }
     const events = [
       StreamEvent.textDelta({ id: "t1", text: "hello from primary" }),
@@ -2478,9 +2734,7 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
       object: "chat.completion",
       created: 1793658805,
       model: "design-code-flash",
-      choices: [
-        { index: 0, message: { role: "assistant", content: "DEPLOYED-REPOINT-OK" }, finish_reason: "stop" },
-      ],
+      choices: [{ index: 0, message: { role: "assistant", content: "DEPLOYED-REPOINT-OK" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 73, completion_tokens: 112, total_tokens: 185 },
     }
     const events = [
@@ -2597,7 +2851,10 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
     }
     // Façade: an unknown route/model fails selection; the handler maps
     // ModelSelectionError to 400 with the OpenAI envelope (design §2).
-    const facade = { status: 400, body: errorBody('Model unavailable: opencode-route/no-such-persona', "invalid_request_error") }
+    const facade = {
+      status: 400,
+      body: errorBody("Model unavailable: opencode-route/no-such-persona", "invalid_request_error"),
+    }
     expect(facade.status).toBe(door.status)
     expectDiffs(door.body, facade.body, [
       {
@@ -2647,7 +2904,11 @@ describe("door: design-code (bin/design-code-proxy.mjs :18746)", () => {
     // prompt, no recipe routing. The live unit sets neither env var
     // (Gate 1, #1413 comment 6590151807), so today only caller keys
     // trigger it.
-    const door = { upstream: "https://amr-link.open-design.ai/v1/chat/completions", personaApplied: false, recipeApplied: false }
+    const door = {
+      upstream: "https://amr-link.open-design.ai/v1/chat/completions",
+      personaApplied: false,
+      recipeApplied: false,
+    }
     expect(door.personaApplied).toBe(false)
     // Façade: a Bearer token is the server credential, never an
     // upstream key; raw AMR is addressed through the `opendesign`

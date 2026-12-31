@@ -91,7 +91,7 @@ it.live("authorizes native shell automations from a cold location's configured p
         }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
       expect(await api.experimental.automation.list({ sessionID: blocked.id })).toEqual([])
-      // Oracle: disabling removes the old allow; recreation starts from defaults + global deny.
+      // Oracle: a later layer that omits `disabled` leaves the agent disabled, so its earlier allow grants nothing.
       const freshWorker = await api.session.create({ location: { directory: recreated }, agent: "worker" })
       await expect(
         api.experimental.automation.create({
@@ -100,7 +100,7 @@ it.live("authorizes native shell automations from a cold location's configured p
           trigger: hourly,
           action: { type: "shell", command: "echo native-permission-probe" },
         }),
-      ).rejects.toMatchObject({ _tag: "ForbiddenError", message: "Permission denied: shell" })
+      ).rejects.toMatchObject({ message: "Creating session's agent is not currently available: worker" })
       expect(await api.experimental.automation.list({ sessionID: freshWorker.id })).toEqual([])
     })
   }).pipe(Effect.scoped),
@@ -237,6 +237,25 @@ it.live(
           _tag: "InvalidRequestError",
         })
         expect(await api.experimental.automation.get({ automationID: created.id })).toMatchObject({ id: created.id })
+        const updated = await api.experimental.automation.update({
+          automationID: created.id,
+          trigger: { type: "every", every: "2 hours" },
+          state: { seen: 1 },
+        })
+        expect(updated).toMatchObject({
+          id: created.id,
+          name: "build",
+          trigger: { type: "every", every: "2 hours" },
+          runCount: 0,
+          state: { seen: 1 },
+        })
+        expect(updated.expires).toEqual(created.expires)
+        expect(
+          (await api.experimental.automation.update({ automationID: created.id, expires: false })).expires,
+        ).toBeUndefined()
+        await expect(
+          api.experimental.automation.update({ automationID: created.id, trigger: { type: "every", every: "soon" } }),
+        ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
         expect(await api.experimental.automation.pause({ automationID: created.id })).toMatchObject({
           status: "paused",
         })
@@ -367,7 +386,7 @@ it.live("runs due automations in standalone ServerProcess.start without lifecycl
       const created = await api.experimental.automation.create({
         sessionID: session.id,
         name: "models",
-        trigger: { type: "at", at: "in 150 millis" },
+        trigger: { type: "at", at: "in 30 millis" },
         action: {
           type: "code",
           code: 'const models = await tools.opencode.models({}); console.log("models=" + models.total); return { state: { total: models.total } }',
@@ -422,14 +441,14 @@ it.live("refuses a second database runtime while the first starts one due automa
           const created = await seededApi.experimental.automation.create({
             sessionID: parent.id,
             name: "single leader",
-            trigger: { type: "at", at: "in 80 millis" },
+            trigger: { type: "at", at: "in 20 millis" },
             action: { type: "prompt", prompt: "single leader check", to: { subagent: "general" } },
           })
           return created.id
         })
       }),
     )
-    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 120)))
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 40)))
 
     const boot = () =>
       ServerProcess.start<never, never>({

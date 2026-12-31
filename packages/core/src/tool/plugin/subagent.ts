@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -19,11 +20,11 @@ import { McpxSubagent } from "./mcpx-subagent.js"
 
 export const name = "subagent"
 
-const backgroundResult = (sessionID: SessionSchema.ID) => ({
+export const backgroundResult = (sessionID: SessionSchema.ID) => ({
   sessionID,
   status: "running" as const,
   output: [
-    `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later round of work.`,
+    `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle.`,
     "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
     "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
     "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
@@ -70,7 +71,7 @@ export const description = [
   "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
   "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
   "Foreground (default) runs the subagent to completion and returns its final response.",
-  'Background mode (background=true) returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work. Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child\'s progress.',
+  'Background mode (background=true) returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle. Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child\'s progress.',
   "Use background only for independent work that can run while you continue elsewhere.",
   "Background launches accept stopPolicy: independent (default) keeps running when the parent is interrupted, cascade stops with the parent, detached survives plain and cascade stops until force-stopped.",
   "Children inherit your working directory: a child runs in the same directory as the session that launched it.",
@@ -141,6 +142,16 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A Code Mode agent() child is closed when its call returns and can't be prompted again; refuse it
+              // before switching its agent or model so a closed child is left as it was.
+              if (
+                existing !== undefined &&
+                (CodeModeAgents.isClosedWorker(existing.id, existing.metadata) ||
+                  CodeModeAgents.isStopping(existing.id))
+              )
+                return yield* new ToolFailure({
+                  message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
+                })
               // `auto` means no explicit choice: the default chain decides, and
               // that model is what governance checks at creation.
               const override =
@@ -171,7 +182,12 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              // A subagent is an independent conversation; don't implicitly inherit persistent reasoning.
+              const inherited =
+                parent.model?.variant === "persistent"
+                  ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
+                  : parent.model
+              const model = override ?? agent.model ?? inherited
               const child =
                 existing ??
                 (yield* sessions
@@ -193,7 +209,13 @@ export const Plugin = {
                     Effect.mapError((error) =>
                       error._tag === "ModelGovernance.DeniedError"
                         ? new ToolFailure({ message: error.message })
-                        : new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                        : new ToolFailure({
+                            message:
+                              error._tag === "Session.FolderNotFoundError"
+                                ? error.message
+                                : `Parent session not found: ${context.sessionID}`,
+                            error,
+                          }),
                     ),
                   ))
 
@@ -243,18 +265,20 @@ export const Plugin = {
               // Foreground: the call blocks until the child finishes. A job moved to the background meanwhile reports
               // like a background launch.
               yield* subagents.start(recovery, { background: false })
-              const result = yield* jobs.block({ id: child.id, sessionID: context.sessionID }).pipe(
-                Effect.onInterrupt(() =>
-                  Effect.all(
-                    [
-                      sessions.interrupt(child.id),
-                      jobs.cancel(child.id),
-                      McpxSubagent.releaseSubagentSession(child.id).pipe(Effect.catch(() => Effect.void)),
-                    ],
-                    { discard: true },
+              const result = yield* jobs
+                .block({ id: child.id, sessionID: context.sessionID })
+                .pipe(
+                  Effect.onInterrupt(() =>
+                    Effect.all(
+                      [
+                        sessions.interrupt(child.id),
+                        jobs.cancel(child.id),
+                        McpxSubagent.releaseSubagentSession(child.id).pipe(Effect.catch(() => Effect.void)),
+                      ],
+                      { discard: true },
+                    ),
                   ),
-                ),
-              )
+                )
               if (result?.type === "backgrounded") return backgroundResult(child.id)
               yield* McpxSubagent.releaseSubagentSession(child.id).pipe(Effect.catch(() => Effect.void))
               // Failure surfaces keep the sessionID visible so the model can continue the child.
@@ -274,7 +298,7 @@ export const Plugin = {
               return {
                 sessionID: child.id,
                 status: "completed" as const,
-                output: SubagentCompletion.text(assistant) || SubagentCompletion.NO_TEXT,
+                output: SubagentCompletion.texts(assistant ? [assistant] : []),
               }
             }).pipe(
               Effect.map((output) => ({
@@ -342,30 +366,7 @@ export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* 
   models: Model.Interface,
   input: string,
 ) {
-  const ref = yield* Effect.try({
-    try: () => Model.Ref.parse(input),
-    catch: () =>
-      new ToolFailure({
-        message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-      }),
-  })
-  const model = (yield* models.catalog()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
-  if (model === undefined) {
-    const other = (yield* models.available(["image", "video", "decision"])).find(
-      (model) => model.providerID === ref.providerID && model.id === ref.id,
-    )
-    return yield* new ToolFailure({
-      message: other
-        ? `Model "${ref.providerID}/${ref.id}" is ${other.type === "image" ? "an image" : other.type === "video" ? "a video" : "a decision"} model; subagents need a chat model. Use the models tool to find one.`
-        : `Model "${ref.providerID}/${ref.id}" is not available. Use the models tool to see what is available.`,
-    })
-  }
-  if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-    return yield* new ToolFailure({
-      message:
-        model.variants.length === 0
-          ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-          : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-    })
-  return ref
+  return yield* Model.resolveRef(models, input).pipe(
+    Effect.mapError((error) => new ToolFailure({ message: error.reason })),
+  )
 })

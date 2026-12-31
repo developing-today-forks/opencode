@@ -54,6 +54,8 @@ const executionLayer = Layer.effect(
       awaitIdle: coordinator.awaitIdle,
       wake: (sessionID) =>
         Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
+      poke: (sessionID) =>
+        Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
     })
   }),
 )
@@ -127,19 +129,13 @@ const completion = (fixture: Effect.Success<typeof setup>, shellID: string) =>
   Effect.gen(function* () {
     const inbox = yield* fixture.session.inbox(fixture.created.id)
     return inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.shellID === shellID)
-  }).pipe(
-    Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeout("5 seconds"),
-  )
+  }).pipe(Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }), Effect.timeout("5 seconds"))
 
 const shellCompletion = (fixture: Effect.Success<typeof setup>) =>
   Effect.gen(function* () {
     const inbox = yield* fixture.session.inbox(fixture.created.id)
     return inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.source === "shell")
-  }).pipe(
-    Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeout("5 seconds"),
-  )
+  }).pipe(Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }), Effect.timeout("5 seconds"))
 
 describe("Session.shell", () => {
   it.live("runs shells concurrently with an active model and waits for each shell's own completion", () =>

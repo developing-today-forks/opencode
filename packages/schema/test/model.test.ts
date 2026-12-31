@@ -103,7 +103,11 @@ describe("Model.Selector", () => {
 
   test("matches and intersect return false/undefined — never throw — for #-in-segment raw strings (#520)", () => {
     const haiku = Model.Ref.parse("anthropic/claude-haiku-5-5")
-    for (const input of ["anthropic/claude-haiku-5-5#a#b", "anth#ropic/claude-haiku-5-5", "anthropic/claude#high#extra"]) {
+    for (const input of [
+      "anthropic/claude-haiku-5-5#a#b",
+      "anth#ropic/claude-haiku-5-5",
+      "anthropic/claude#high#extra",
+    ]) {
       expect(Model.Selector.matches(input, haiku)).toBe(false)
       expect(Model.Selector.intersect(input, input)).toBeUndefined()
       expect(Model.Selector.intersect(input, "anthropic/claude-haiku-5-5")).toBeUndefined()
@@ -133,7 +137,9 @@ describe("Model.Selector", () => {
     expect(Model.Selector.intersect("anthropic/claude-haiku-5-5", "anthropic/claude-haiku-5-5#high")).toBe(
       "anthropic/claude-haiku-5-5#high",
     )
-    expect(Model.Selector.intersect("anthropic/claude-haiku-5-5#high", "anthropic/claude-haiku-5-5#low")).toBeUndefined()
+    expect(
+      Model.Selector.intersect("anthropic/claude-haiku-5-5#high", "anthropic/claude-haiku-5-5#low"),
+    ).toBeUndefined()
     expect(Model.Selector.intersect("cline-pass/*", "anthropic/claude-haiku-5-5")).toBeUndefined()
     expect(Model.Selector.intersect("anthropic/claude-opus-5-5", "anthropic/claude-haiku-5-5")).toBeUndefined()
     expect(Model.Selector.intersect("anthropic/*", "anthropic/*")).toBe("anthropic/*")
@@ -211,6 +217,24 @@ describe("Model.Info", () => {
     const model = Model.Info.default(Provider.ID.make("custom"), Model.ID.make("gpt-5.6"))
 
     expect(model.limit).toEqual({ context: 200_000, output: 32_000 })
+  })
+
+  test("omits undefined realtime fields when encoded", () => {
+    expect(
+      Schema.encodeSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: undefined,
+        auth: undefined,
+      }),
+    ).toEqual({ protocol: "openai-realtime" })
+    expect(
+      Schema.decodeUnknownSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      }),
+    ).toEqual({ protocol: "openai-realtime", transports: ["websocket"], auth: "none" })
+    expect(() => Schema.decodeUnknownSync(Model.RealtimeAuth)("invalid")).toThrow()
   })
 })
 

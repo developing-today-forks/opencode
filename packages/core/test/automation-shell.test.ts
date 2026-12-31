@@ -6,6 +6,7 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance/service"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -27,7 +28,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
-import { Clock, DateTime, Effect, Fiber, Layer, Result, Schedule, Schema } from "effect"
+import { Cause, Clock, DateTime, Effect, Exit, Fiber, Layer, Result, Schedule, Schema } from "effect"
 import { rm } from "node:fs/promises"
 import path from "node:path"
 import { offlineModels } from "./fixture/models"
@@ -35,15 +36,18 @@ import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]), [
+const appLayer = AppNodeBuilder.build(
+  LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]),
+  [
     offlineModels,
     PersistentPty.node.replace(disabledPersistentPtyLayer),
     SessionExecution.node.replace(
       Layer.mock(SessionExecution.Service, { wake: () => Effect.die("Shell actions must not wake a session") }),
     ),
-  ]),
+  ],
 )
+const it = testEffect(appLayer)
+const noFullCodeModeIt = testEffect(appLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "-full_codemode"))))
 
 // Oracle: a plugin's loaded scoped deny remains authoritative over earlier global allows.
 it.live("preserves a loaded agent's scoped deny for native shell authorization", () =>
@@ -290,6 +294,62 @@ it.live("approves the fixed command once and records a failed exit without wakin
   }),
 )
 
+it.live("reports a manual shell run as running until its command exits", () =>
+  Effect.gen(function* () {
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    const sessions = yield* Session.Service
+    const session = yield* sessions.create({
+      location: { directory },
+      permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+    })
+    const automations = yield* Automation.Service
+    const created = yield* automations.create({
+      name: "slow",
+      sessionID: session.id,
+      trigger,
+      // `sleep 1` works in both POSIX shells and PowerShell.
+      action: { type: "shell", command: "sleep 1; echo slow-done" },
+    })
+    expect(created.running).toBeUndefined()
+
+    // runNow returns once the command launches, while it still runs.
+    expect(yield* automations.runNow(created.id)).toMatchObject({ runCount: 1, running: true })
+    expect((yield* automations.list()).find((row) => row.id === created.id)?.running).toBe(true)
+
+    const finished = yield* automations
+      .get(created.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(finished).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("slow-done") })
+
+    // A command past the automation's timeout is stopped and fails the run; the next run still goes ahead.
+    const limited = yield* automations.create({
+      name: "limited",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "sleep 30; echo late" },
+      timeout: "1 second",
+    })
+    expect(limited.timeout).toBe("1 second")
+    yield* automations.runNow(limited.id)
+    const stopped = yield* automations
+      .get(limited.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(stopped).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "failed",
+      lastOutput: "Timed out after 1 second",
+    })
+    expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 2, running: true })
+  }),
+)
+
 it.live("pauses a command whose session becomes confined to a workspace environment", () =>
   Effect.gen(function* () {
     const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
@@ -481,7 +541,7 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
           type: "code",
           args: server.url.href,
           code: `
-              const file = Bun.file(path.resolve("fixture.txt"))
+              const file = Bun.file("fixture.txt")
               const files = await new Bun.Glob("*.txt").scan()
               await Bun.write("result.txt", await file.text())
               const shell = await tools.shell({ command: "echo automation-output", description: "Print a test line" })
@@ -527,7 +587,7 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
   }),
 )
 
-it.live("concurrent runNow calls reserve distinct run numbers before launching (opencode#3042)", () =>
+it.live("overlapping runNow calls never share a run number (opencode#3042)", () =>
   Effect.gen(function* () {
     const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
     yield* Effect.promise(() => Bun.write(path.join(directory, "opencode.json"), JSON.stringify({ automations: true })))
@@ -542,17 +602,26 @@ it.live("concurrent runNow calls reserve distinct run numbers before launching (
       name: "concurrent manual runs",
       sessionID: session.id,
       trigger,
-      action: { type: "shell", command: `echo run >> ${marker}; echo concurrent-output` },
+      action: { type: "shell", command: `echo run >> ${marker}; sleep 1; echo concurrent-output` },
     })
 
-    // Two overlapping manual runs: both must launch, and each must own a distinct run number, so the
-    // persisted count rises by two instead of one run's accounting being silently discarded.
-    yield* Effect.all([automations.runNow(created.id), automations.runNow(created.id)], { concurrency: 2 })
+    // A second Run now is refused while the first is still launching, so the two can't claim the same number.
+    const overlapping = yield* Effect.all(
+      [Effect.exit(automations.runNow(created.id)), Effect.exit(automations.runNow(created.id))],
+      { concurrency: 2 },
+    )
+    expect(overlapping.filter(Exit.isSuccess).map((exit) => exit.value.runCount)).toEqual([1])
+    expect(overlapping.filter(Exit.isFailure).map((exit) => String(Cause.squash(exit.cause)))).toEqual([
+      expect.stringContaining("The automation is already running"),
+    ])
+
+    // The number is reserved at launch, not at exit: a run started while that command still runs gets the next one.
+    expect(yield* automations.runNow(created.id)).toMatchObject({ runCount: 2, running: true })
 
     const ran = yield* automations
       .get(created.id)
       .pipe(
-        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
         Effect.timeout("10 seconds"),
       )
     expect(ran.runCount).toBe(2)
@@ -571,30 +640,86 @@ it.live("a manual run racing a due timer keeps both runs and the schedule advanc
       permissions: [{ action: "shell", resource: "*", effect: "allow" }],
     })
     const automations = yield* Automation.Service
+    const marker = path.join(directory, "runs.txt")
     const created = yield* automations.create({
       name: "manual versus timer",
       sessionID: session.id,
       trigger,
-      action: { type: "shell", command: "echo race-output" },
+      action: { type: "shell", command: `echo run >> ${marker}; echo race-output` },
     })
     const database = yield* Database.Service
     const now = yield* Clock.currentTimeMillis
     yield* database.db.update(AutomationTable).set({ next_due_at: now }).where(eq(AutomationTable.id, created.id)).run()
 
-    yield* Effect.all([automations.runNow(created.id), automations.tick], { concurrency: 2 })
+    // The Run now starts first and has the automation, so this tick leaves the due slot alone.
+    const [manual] = yield* Effect.all([automations.runNow(created.id), automations.tick], { concurrency: 2 })
+    expect(manual.runCount).toBe(1)
+    // The slot stays due, and the next tick runs it under the next number.
+    yield* automations.tick
 
-    const ran = yield* automations
-      .get(created.id)
-      .pipe(
-        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
-        Effect.timeout("10 seconds"),
-      )
+    const ran = yield* automations.get(created.id).pipe(
+      Effect.repeat({
+        until: (row) => row.runCount >= 2 && row.running === undefined,
+        schedule: Schedule.spaced("10 millis"),
+      }),
+      Effect.timeout("10 seconds"),
+    )
     expect(ran.runCount).toBe(2)
+    expect((yield* Effect.promise(() => Bun.file(marker).text())).trim().split("\n")).toEqual(["run", "run"])
     // The timer's occurrence was not lost: the schedule moved past the slot that came due.
     // Compare epoch millis directly: DateTime.Utc's toString() is `DateTime.Utc(<iso>)`,
     // which Date.parse cannot read, so the old assertion failed with NaN for any value
     // (opencode#3069 — the first execution of this test found the defect in the test).
     expect(ran.nextDueAt).not.toBeUndefined()
     expect(DateTime.toEpochMillis(ran.nextDueAt!)).toBeGreaterThan(now)
+  }),
+)
+
+noFullCodeModeIt.live("scheduled code enables full Code Mode file helpers with -full_codemode", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const automations = yield* Automation.Service
+    const instances = yield* Instance.Service
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permission: {
+            execute: "allow",
+            read: "allow",
+            external_directory: "allow",
+          },
+        }),
+      ),
+    )
+    yield* Effect.promise(() => Bun.write(path.join(directory, "fixture.txt"), "fixture contents"))
+    const session = yield* sessions.create({ location: { directory } })
+    expect(yield* Flag.enabled("full_codemode").pipe(instances.provide(session))).toBe(false)
+    const created = yield* automations.create({
+      name: "check full codemode runtime",
+      sessionID: session.id,
+      trigger,
+      action: {
+        type: "code",
+        code: `
+          const fromBun = await Bun.file("fixture.txt").text()
+          const fromFile = await file("fixture.txt").text()
+          return { state: { fromBun, fromFile, hasAgent: typeof agent !== "undefined" }, done: true }
+        `,
+      },
+    })
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    expect(yield* automations.get(created.id)).toMatchObject({
+      status: "done",
+      lastOutcome: "fired",
+      state: { fromBun: "fixture contents", fromFile: "fixture contents", hasAgent: false },
+    })
   }),
 )

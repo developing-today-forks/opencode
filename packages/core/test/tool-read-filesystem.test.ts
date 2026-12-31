@@ -282,8 +282,8 @@ describe("ReadToolFileSystem", () => {
         expect(result.type === "media" && Buffer.from(result.bytes).equals(item.bytes)).toBe(true)
         if (result.type !== "media") return
         expect(ReadTool.toModelContent(`${item.name}.bin`, undefined, result)).toMatchObject([
-          { type: "text", text: item.label },
-          { type: "file", uri: `data:${item.mime};base64,${base64}`, mime: item.mime },
+          { type: "text", text: `${item.label}: ${item.name}.bin [${item.mime}]` },
+          { type: "file", uri: `data:${item.mime};base64,${base64}`, mime: item.mime, name: `${item.name}.bin` },
         ])
       }
     }),
@@ -860,7 +860,6 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
-
   it.effect("rejects media that grows past the ingestion limit after the first read", () =>
     Effect.gen(function* () {
       const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -959,12 +958,16 @@ describe("ReadToolFileSystem page normalisation", () => {
       yield* files.makeDirectory(path.join(directory, "c"))
       yield* files.writeFileString(path.join(directory, "a.txt"), "a")
       yield* files.writeFileString(path.join(directory, "b.txt"), "b")
-      expect(yield* ReadToolFileSystem.read(environment, absolute(directory), ".", { offset: 1.5, limit: 1.5 })).toEqual({
+      expect(
+        yield* ReadToolFileSystem.read(environment, absolute(directory), ".", { offset: 1.5, limit: 1.5 }),
+      ).toEqual({
         type: "directory",
         entries: [`c${path.sep}`],
         next: 2,
       })
-      expect(yield* ReadToolFileSystem.read(environment, absolute(directory), ".", { offset: NaN, limit: NaN })).toEqual({
+      expect(
+        yield* ReadToolFileSystem.read(environment, absolute(directory), ".", { offset: NaN, limit: NaN }),
+      ).toEqual({
         type: "directory",
         entries: [`c${path.sep}`, "a.txt", "b.txt"],
       })

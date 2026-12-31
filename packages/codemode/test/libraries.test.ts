@@ -2,8 +2,7 @@ import { describe, expect, test, setSystemTime, vi } from "bun:test"
 import { Effect, Schema } from "effect"
 import { CodeMode, Extension, Std, Tool } from "../src/index.js"
 
-const runWithStd = (code: string) =>
-  Effect.runPromise(CodeMode.make({ libraries: [Std.library] }).execute(code))
+const runWithStd = (code: string) => Effect.runPromise(CodeMode.make({ libraries: [Std.library] }).execute(code))
 
 const valueWithStd = async (code: string) => {
   const result = await runWithStd(code)
@@ -16,9 +15,10 @@ describe("program-source libraries", () => {
     expect(await valueWithStd(`return std.version`)).toBe("1.0.0")
     expect(await valueWithStd(`return std.chunk([1, 2, 3, 4, 5], 2)`)).toEqual([[1, 2], [3, 4], [5]])
     expect(await valueWithStd(`return std.chunk([], 3)`)).toEqual([])
-    expect(
-      await valueWithStd(`return std.uniqBy([{ id: 1 }, { id: 1 }, { id: 2 }], (row) => row.id)`),
-    ).toEqual([{ id: 1 }, { id: 2 }])
+    expect(await valueWithStd(`return std.uniqBy([{ id: 1 }, { id: 1 }, { id: 2 }], (row) => row.id)`)).toEqual([
+      { id: 1 },
+      { id: 2 },
+    ])
     expect(await valueWithStd(`return std.uniqBy([{ id: 1 }, { id: 1 }], "id")`)).toEqual([{ id: 1 }])
     expect(await valueWithStd(`return std.keyBy([{ id: "a", v: 1 }, { id: "b", v: 2 }], "id")`)).toEqual({
       a: { id: "a", v: 1 },
@@ -78,19 +78,17 @@ describe("program-source libraries", () => {
   })
 
   test("rejects library names that are not identifiers or that collide", async () => {
-    expect(() =>
-      CodeMode.make({ libraries: [{ name: "not-a-name", version: "1.0.0", source: `return {}` }] }),
-    ).toThrow('Library name "not-a-name" must be a valid JavaScript identifier.')
-    expect(() => CodeMode.make({ libraries: [Std.library, Std.library] })).toThrow(
-      'Library "std" is already defined.',
+    expect(() => CodeMode.make({ libraries: [{ name: "not-a-name", version: "1.0.0", source: `return {}` }] })).toThrow(
+      'Library name "not-a-name" must be a valid JavaScript identifier.',
     )
+    expect(() => CodeMode.make({ libraries: [Std.library, Std.library] })).toThrow('Library "std" is already defined.')
     expect(() => CodeMode.make({ libraries: [{ name: "Array", version: "1.0.0", source: `return {}` }] })).toThrow(
       'Library "Array" global is already defined.',
     )
     for (const reserved of ["class", "return", "this"]) {
-      expect(() =>
-        CodeMode.make({ libraries: [{ name: reserved, version: "1.0.0", source: `return {}` }] }),
-      ).toThrow(`Library name "${reserved}" must be a valid JavaScript identifier.`)
+      expect(() => CodeMode.make({ libraries: [{ name: reserved, version: "1.0.0", source: `return {}` }] })).toThrow(
+        `Library name "${reserved}" must be a valid JavaScript identifier.`,
+      )
     }
   })
 
@@ -113,7 +111,9 @@ describe("std.bind", () => {
   test("applies namespace defaults and lets explicit args win", async () => {
     const runtime = bindRuntime()
     const applied = await Effect.runPromise(
-      runtime.execute(`const bound = std.bind(tools.host, { aws_profile: "dev" }); return await bound.echo({ text: "hi" })`),
+      runtime.execute(
+        `const bound = std.bind(tools.host, { aws_profile: "dev" }); return await bound.echo({ text: "hi" })`,
+      ),
     )
     expect(applied).toMatchObject({ ok: true, value: "dev:hi", toolCalls: [{ name: "host.echo" }] })
     const explicit = await Effect.runPromise(
@@ -143,7 +143,9 @@ describe("std.bind", () => {
     const seen: Array<CodeMode.ToolInvocation> = []
     const runtime = bindRuntime({ "tool.before": (call) => Effect.sync(() => void seen.push(call)) })
     const result = await Effect.runPromise(
-      runtime.execute(`const bound = std.bind(tools.host.echo, { aws_profile: "dev" }); return await bound({ text: "hi" })`),
+      runtime.execute(
+        `const bound = std.bind(tools.host.echo, { aws_profile: "dev" }); return await bound({ text: "hi" })`,
+      ),
     )
     expect(result).toMatchObject({ ok: true, value: "dev:hi", toolCalls: [{ name: "host.echo" }] })
     expect(seen).toEqual([{ name: "host.echo", input: { text: "hi", aws_profile: "dev" }, key: expect.any(String) }])
@@ -165,9 +167,7 @@ describe("std async helpers (#803)", () => {
     },
   })
   const runAsync = (code: string, limits?: { timeoutMs?: number; maxToolCalls?: number }) =>
-    Effect.runPromise(
-      CodeMode.make({ extensions: [sleepExtension], libraries: [Std.library], limits }).execute(code),
-    )
+    Effect.runPromise(CodeMode.make({ extensions: [sleepExtension], libraries: [Std.library], limits }).execute(code))
   const valueAsync = async (code: string) => {
     const result = await runAsync(code)
     if (!result.ok) throw new Error(`expected success, got ${result.error.kind}: ${result.error.message}`)
@@ -328,7 +328,11 @@ describe("std async helpers (#803)", () => {
     expect(exhausted.ok).toBe(true)
     if (exhausted.ok) expect(exhausted.value).toEqual(["always", 2])
     // A resolved value is never retried.
-    expect(await valueAsync(`let calls = 0; const v = await std.retry(async () => { calls += 1; return 7; }); return [v, calls]`)).toEqual([7, 1])
+    expect(
+      await valueAsync(
+        `let calls = 0; const v = await std.retry(async () => { calls += 1; return 7; }); return [v, calls]`,
+      ),
+    ).toEqual([7, 1])
   })
 
   test("std.withTimeout rejects at the deadline while the underlying work still completes", async () => {
@@ -383,5 +387,56 @@ describe("std async helpers (#803)", () => {
       expect(capped.error.message).toContain("tool-call limit")
       expect(capped.toolCalls).toHaveLength(2)
     }
+  })
+})
+
+describe("libraries in persistent sessions", () => {
+  const value = Schema.Struct({ value: Schema.Finite })
+
+  test("std is there in every cell and is not listed as session state", async () => {
+    const session = CodeMode.make({ libraries: [Std.library] }).experimental.session()
+    const names = () => session.bindings().map((binding) => binding.name)
+    const before = names()
+    expect(
+      await Effect.runPromise(session.eval(`const rows = std.chunk([1, 2, 3], 2)\nreturn rows.length`)),
+    ).toMatchObject({
+      ok: true,
+      value: 2,
+    })
+    expect(await Effect.runPromise(session.program(`return std.version`).run())).toMatchObject({
+      ok: true,
+      value: Std.version,
+    })
+    expect(names()).toEqual([...before, "rows"])
+  })
+
+  test("a cell that suspends and resumes reports its own line", async () => {
+    let started!: () => void
+    const running = new Promise<void>((resolve) => (started = resolve))
+    let calls = 0
+    const read = Tool.make({
+      description: "Hangs on its first call",
+      input: value,
+      output: value,
+      execute: Tool.idempotent((input) =>
+        Effect.suspend(() => {
+          if (++calls > 1) return Effect.succeed(input)
+          started()
+          return Effect.never
+        }),
+      ),
+    })
+    const runtime = CodeMode.make({ tools: { read }, libraries: [Std.library] })
+    const program = runtime.experimental
+      .session()
+      .program(`const read = await tools.read({ value: std.chunk([1], 1).length })\nreturn missing()`)
+    const run = Effect.runPromise(program.run())
+    await running
+    const suspended = await Effect.runPromise(program.suspend())
+    await run
+    if (suspended.ok !== "suspended") throw new Error("expected the cell to suspend")
+    const resumed = await Effect.runPromise(runtime.experimental.resume(CodeMode.toBytes(suspended.state)))
+    const result = await Effect.runPromise(resumed.program.run())
+    expect(result).toMatchObject({ ok: false, error: { location: { line: 2, column: 8 } } })
   })
 })

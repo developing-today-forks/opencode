@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { languageModel } from "../../ai/test/lib/model"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { AIError, HttpContext, LanguageModel, ai, StreamEvent, QuotaExceededError, RateLimitError } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
-import { TestLLM } from "@opencode/ai/testing"
+import { AIError, HttpContext, ai, StreamEvent } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/protocols"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -101,7 +102,10 @@ describe("card inputs from the plan store", () => {
           const store: ModelPlan.Store = {
             ...ModelPlan.emptyStore(),
             models: Object.fromEntries(
-              entries.map((entry) => [`test/model-${entry.id}`, { tier: entry.tier, updatedAt: "2026-12-14T00:00:00Z" }]),
+              entries.map((entry) => [
+                `test/model-${entry.id}`,
+                { tier: entry.tier, updatedAt: "2026-12-14T00:00:00Z" },
+              ]),
             ),
           }
           const available = entries.filter((entry) => entry.available).map((entry) => `test/model-${entry.id}`)
@@ -194,7 +198,13 @@ describe("chooser directive", () => {
     expect(first).toContain(RenderCard.RENDER_TOOL_NAME)
     expect(first).toContain("Select Execution Tier")
     expect(
-      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: true, dataDir, catalog }),
+      Wiring.chooserDirective({
+        sessionID,
+        toolNames: [RenderCard.RENDER_TOOL_NAME],
+        routeBare: true,
+        dataDir,
+        catalog,
+      }),
     ).toBeUndefined()
     Wiring.clearSession(sessionID)
   })
@@ -204,9 +214,17 @@ describe("chooser directive", () => {
     seedStore(dataDir)
     const sessionID = "ses_render_wiring_chooser_gates"
     Wiring.clearSession(sessionID)
-    expect(Wiring.chooserDirective({ sessionID, toolNames: ["bash"], routeBare: true, dataDir, catalog })).toBeUndefined()
     expect(
-      Wiring.chooserDirective({ sessionID, toolNames: [RenderCard.RENDER_TOOL_NAME], routeBare: false, dataDir, catalog }),
+      Wiring.chooserDirective({ sessionID, toolNames: ["bash"], routeBare: true, dataDir, catalog }),
+    ).toBeUndefined()
+    expect(
+      Wiring.chooserDirective({
+        sessionID,
+        toolNames: [RenderCard.RENDER_TOOL_NAME],
+        routeBare: false,
+        dataDir,
+        catalog,
+      }),
     ).toBeUndefined()
     expect(
       Wiring.chooserDirective({
@@ -435,7 +453,7 @@ const it = testEffect(
         Location.node.replace(Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make("/project") }))),
       ],
     ),
-    TestLLM.testLayer(),
+    TestLLM.layer(),
   ),
 )
 
@@ -487,7 +505,7 @@ describe("live step wiring", () => {
         const assistantMessageID = SessionMessage.ID.create()
         yield* insertSession(sessionID, "render-wall")
         const primary = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+          languageModel({ id: "primary", provider: "openai", api: OpenAIChat.api }),
           { capabilities, cost, limit },
         )
         const model = SessionRunnerModel.resolved(primary.model, {
@@ -502,7 +520,9 @@ describe("live step wiring", () => {
             fallback: () => Effect.succeed(undefined),
           },
         })
-        yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+        yield* llm.push(
+          TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })),
+        )
         const result = yield* steps
           .attempt({
             isLocationClosed: () => false,
@@ -546,7 +566,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "render-wall-absent")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -561,7 +581,9 @@ describe("live step wiring", () => {
           fallback: () => Effect.succeed(undefined),
         },
       })
-      yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+      yield* llm.push(
+        TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })),
+      )
       const result = yield* steps
         .attempt({
           isLocationClosed: () => false,
@@ -603,7 +625,7 @@ describe("live step wiring", () => {
         const assistantMessageID = SessionMessage.ID.create()
         yield* insertSession(sessionID, "wall-ending")
         const primary = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+          languageModel({ id: "primary", provider: "openai", api: OpenAIChat.api }),
           { capabilities, cost, limit },
         )
         const model = SessionRunnerModel.resolved(primary.model, {
@@ -621,7 +643,7 @@ describe("live step wiring", () => {
         yield* llm.push(
           TestLLM.failAfter(
             new AIError({
-              reason: new RateLimitError({
+              reason: new AIError.RateLimit({
                 message: "Rate limit reached; slow down",
                 retryAfterMs: 900_000,
                 http: new HttpContext({ url: "https://mock.invalid/openai/primary", status: 429, headers: {} }),
@@ -681,7 +703,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "wall-ending-absent")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -699,7 +721,7 @@ describe("live step wiring", () => {
       yield* llm.push(
         TestLLM.failAfter(
           new AIError({
-            reason: new RateLimitError({
+            reason: new AIError.RateLimit({
               message: "Rate limit reached; slow down",
               retryAfterMs: 900_000,
               http: new HttpContext({ url: "https://mock.invalid/openai/primary", status: 429, headers: {} }),
@@ -745,7 +767,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "wall-ending-short")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -763,7 +785,7 @@ describe("live step wiring", () => {
       yield* llm.push(
         TestLLM.failAfter(
           new AIError({
-            reason: new RateLimitError({
+            reason: new AIError.RateLimit({
               message: "Rate limit reached; slow down",
               retryAfterMs: 5_000,
               http: new HttpContext({ url: "https://mock.invalid/openai/primary", status: 429, headers: {} }),
@@ -811,7 +833,7 @@ describe("live step wiring", () => {
       const assistantMessageID = SessionMessage.ID.create()
       yield* insertSession(sessionID, "render-apply")
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "chooser-model", provider: "test", api: OpenAIChat.api }),
+        languageModel({ id: "chooser-model", provider: "test", api: OpenAIChat.api }),
         { capabilities, cost, limit },
       )
       const chosenModel = `test/render-wiring-choice-${sessionID}`

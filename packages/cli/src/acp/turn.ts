@@ -68,15 +68,28 @@ const RescanAttempts = 6
 
 type Ancestor = { readonly id: string; readonly parentID: string; readonly title?: string }
 
+type Ask = {
+  readonly sessionID: string
+  tool?: string
+  promptID?: string
+  readonly settled: Deferred.Deferred<void>
+}
+
+type Event = OpenCodeEvent | "prompt" | "replied"
+
 type Subscription = {
   readonly scope: Scope.Closeable
-  readonly events: Queue.Dequeue<OpenCodeEvent, unknown>
+  readonly events: Queue.Queue<Event, unknown>
   readonly askQueue: Queue.Queue<Effect.Effect<void, ACPError.Error | RequestError>>
-  readonly settled: Map<string, Deferred.Deferred<void>>
+  readonly asks: Map<string, Ask>
+  /** Tracked sessions and their depth. Other listeners read it to leave an ask to the closest one. */
+  readonly depth: Map<string, number>
   /** Sessions whose parent chain leads away from the tree. Lineage never changes, so the answer is kept. */
   readonly outside: Set<string>
   /** Whether the last scan of pending asks read both lists and placed every listed ask's session. */
   readonly placed: Ref.Ref<boolean>
+  /** Set once the feed's opening `server.connected` is read; another one means the stream reconnected. */
+  connected: boolean
 }
 
 type Turn = {
@@ -84,10 +97,18 @@ type Turn = {
   readonly state: Ref.Ref<ACPTranslate.TurnState>
   readonly subscription: Subscription
   readonly cancelled: Deferred.Deferred<void>
-  readonly background: boolean
   /** The attached session's record of tool calls the client received. */
   readonly sent: Set<string>
+  /** A follower started by load or resume sends asks but no session updates until the client prompts. */
+  quiet: boolean
 }
+
+type Prompt = Turn & {
+  // Before delivery and after the terminal event the subscription belongs to the background.
+  background?: Turn
+}
+
+type Background = { readonly fiber: Fiber.Fiber<unknown, unknown>; readonly turn: Turn }
 
 export const make = Effect.fnUntraced(function* (input: {
   readonly client: OpenCodeClient
@@ -99,25 +120,72 @@ export const make = Effect.fnUntraced(function* (input: {
   const scope = yield* Effect.scope
   const drainTimeout = yield* CancelDrainTimeout
   const turns = yield* FiberMap.make<string, PromptResponse, ACPError.Failure>()
-  /** The fiber following each session between its prompts; the next prompt stops it. */
-  const followers = new Map<string, Fiber.Fiber<void>>()
+  const backgrounds = new WeakMap<Attached, Background>()
+  const listeners = new Set<Map<string, number>>()
+  const seen = new WeakSet<object>()
 
   const open = Effect.fnUntraced(function* (
+    attached: Attached,
     ctx: ACPTranslate.TurnContext,
     state: Ref.Ref<ACPTranslate.TurnState>,
-    sent: Set<string>,
   ) {
+    const previous = backgrounds.get(attached)
+    if (previous) {
+      backgrounds.delete(attached)
+      // Let the background consumer finish its current update and drain to the marker.
+      // The subscription, its queued events and its ask worker stay alive across prompts.
+      const turn = previous.turn
+      turn.quiet = false
+      yield* Queue.offer(turn.subscription.events, "prompt")
+      yield* Fiber.await(previous.fiber)
+      if (turn.subscription.scope.state._tag !== "Closed") {
+        return {
+          ctx,
+          state,
+          subscription: turn.subscription,
+          cancelled: yield* Deferred.make<void>(),
+          sent: attached.sent,
+          quiet: false,
+          background: turn,
+        }
+      }
+      // Closing the subscription cancelled its open asks, so a pending one is asked again.
+      yield* Ref.set(state, { ...inherit(yield* Ref.get(turn.state)), asks: new Set<string>() })
+    }
     // Parented to the service scope; the session scope may already be closed.
     const subscriptionScope = yield* Scope.fork(scope)
+    const depth = new Map<string, number>([[attached.id, 0]])
+    for (const child of (yield* Ref.get(state)).children.values()) depth.set(child.id, child.depth)
+    listeners.add(depth)
+    yield* Scope.addFinalizer(
+      subscriptionScope,
+      Effect.sync(() => listeners.delete(depth)),
+    )
+    const events = yield* Queue.unbounded<Event, unknown>()
+    yield* input.client.event.subscribe().pipe(
+      // All listeners receive the same event object. Index it once before any consumer can
+      // handle a descendant ask, even if the closer listener is still sending tool updates.
+      Stream.tap((event) => {
+        if (event.type !== "session.created" || !event.data.parentID || seen.has(event)) return Effect.void
+        seen.add(event)
+        for (const listener of listeners) {
+          const parent = listener.get(event.data.parentID)
+          if (parent !== undefined) listener.set(event.data.sessionID, parent + 1)
+        }
+        return Effect.void
+      }),
+      Stream.runIntoQueue(events),
+      Effect.forkIn(subscriptionScope),
+    )
     const subscription: Subscription = {
       scope: subscriptionScope,
-      events: yield* input.client.event
-        .subscribe()
-        .pipe(Stream.toQueue({ capacity: "unbounded" }), Scope.provide(subscriptionScope)),
+      events,
       askQueue: yield* Queue.unbounded<Effect.Effect<void, ACPError.Error | RequestError>>(),
-      settled: new Map(),
+      asks: new Map(),
+      depth,
       outside: new Set(),
       placed: yield* Ref.make(true),
+      connected: false,
     }
     yield* Queue.take(subscription.askQueue).pipe(
       Effect.flatten,
@@ -127,7 +195,15 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.forever,
       Effect.forkIn(subscriptionScope),
     )
-    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>(), background: false, sent } satisfies Turn
+    return {
+      ctx,
+      state,
+      subscription,
+      cancelled: yield* Deferred.make<void>(),
+      sent: attached.sent,
+      quiet: false,
+      background: undefined,
+    }
   })
 
   const take = (subscription: Subscription) =>
@@ -137,11 +213,19 @@ export const make = Effect.fnUntraced(function* (input: {
       ),
     )
 
-  // The feed opens with `server.connected`, so every event after it is one the subscription can see.
+  // The feed opens with `server.connected`, so every event after it is one the subscription can see. Returns whether a
+  // prompt asked for the subscription while it was still opening.
   const connected = Effect.fnUntraced(function* (subscription: Subscription) {
-    const event = yield* take(subscription)
-    if (event.type !== "server.connected")
-      return yield* Effect.die(new Error(`expected server.connected, got ${event.type}`))
+    let prompted = false
+    while (true) {
+      const event = yield* take(subscription)
+      if (event === "prompt") prompted = true
+      if (typeof event === "string") continue
+      if (event.type !== "server.connected")
+        return yield* Effect.die(new Error(`expected server.connected, got ${event.type}`))
+      subscription.connected = true
+      return prompted
+    }
   })
 
   const markOutside = (turn: Turn, sessionID: string, below: ReadonlyArray<Ancestor>) => {
@@ -196,13 +280,16 @@ export const make = Effect.fnUntraced(function* (input: {
       return
     }
     const found = yield* lineage(turn, decoded.value, [])
-    if (found.length > 0) yield* Ref.update(turn.state, (state) => ACPTranslate.adopt(state, found))
+    if (found.length === 0) return
+    found.forEach((session) => turn.subscription.depth.set(session.id, session.depth))
+    yield* Ref.update(turn.state, (state) => ACPTranslate.adopt(state, found, turn.ctx.start?.id))
   })
 
   // Asks raised while nothing followed the session, or before this process attached it, are still pending. Asked
-  // before events are read; one listed here and also seen as an event is asked once.
-  const askPending = Effect.fnUntraced(function* (turn: Turn) {
-    const location = { directory: turn.ctx.cwd }
+  // before events are read; one listed here and also seen as an event is asked once. `current` names the turn that
+  // owns the subscription, which changes when a prompt is delivered or ends.
+  const askPending = Effect.fnUntraced(function* (current: () => Turn) {
+    const location = { directory: current().ctx.cwd }
     // Each list is retried and falls back on its own, so one that fails does not hide what the other found. A list
     // that still fails reads as undefined, which leaves the scan unplaced.
     const unlisted = (name: string) => (error: unknown) =>
@@ -227,8 +314,9 @@ export const make = Effect.fnUntraced(function* (input: {
       ...listed.permissions.map((request) => request.sessionID),
       ...listed.forms.map((form) => form.sessionID),
     ]
-    yield* Effect.forEach(sessions, (sessionID) => adopt(turn, sessionID), { discard: true })
-    yield* apply(turn, (current) => ACPTranslate.pending(current, turn.ctx, listed))
+    yield* Effect.forEach(sessions, (sessionID) => adopt(current(), sessionID), { discard: true })
+    const turn = current()
+    yield* apply(turn, (state) => ACPTranslate.pending(state, turn.ctx, listed))
     const children = (yield* Ref.get(turn.state)).children
     yield* Ref.set(
       turn.subscription.placed,
@@ -240,57 +328,86 @@ export const make = Effect.fnUntraced(function* (input: {
 
   // A list or parent lookup that still fails after its retries leaves asks unseen. Scan again with backoff until
   // everything listed is placed, so a session blocked on one of them does not wait unseen until the next prompt.
-  const rescan = (turn: Turn, delay: number, attempts: number): Effect.Effect<void, unknown> =>
+  const rescan = (current: () => Turn, delay: number, attempts: number): Effect.Effect<void, unknown> =>
     Effect.gen(function* () {
-      if (attempts === 0 || (yield* Ref.get(turn.subscription.placed))) return
+      if (attempts === 0 || (yield* Ref.get(current().subscription.placed))) return
       yield* Effect.sleep(Duration.millis(delay))
-      yield* askPending(turn)
-      yield* rescan(turn, delay * 2, attempts - 1)
+      yield* askPending(current)
+      yield* rescan(current, delay * 2, attempts - 1)
     })
-
-  const asksSettled = Effect.fnUntraced(function* (subscription: Subscription) {
-    const settled = yield* Deferred.make<void>()
-    yield* Queue.offer(subscription.askQueue, Deferred.succeed(settled, undefined).pipe(Effect.asVoid))
-    yield* Deferred.await(settled)
-  })
 
   const queueAsk = <A>(
     turn: Turn,
-    id: string,
+    request: { readonly id: string; readonly sessionID: string; readonly source?: { readonly id: string } },
     ask: Effect.Effect<A, unknown>,
     fallback: A,
     respond: (outcome: A) => Effect.Effect<void, ACPError.Error | RequestError>,
+    tool?: string,
   ) =>
     Effect.gen(function* () {
       const settled = yield* Deferred.make<void>()
-      turn.subscription.settled.set(id, settled)
+      // A completed call can still ask from its background job, even during another prompt.
+      const root = request.sessionID === turn.ctx.sessionID && (!request.source || tool !== undefined)
+      const pending: Ask = {
+        sessionID: request.sessionID,
+        tool,
+        promptID: root ? turn.ctx.start?.id : undefined,
+        settled,
+      }
+      const subscription = turn.subscription
+      subscription.asks.set(request.id, pending)
       yield* Queue.offer(
         turn.subscription.askQueue,
         Effect.uninterruptibleMask((restore) =>
           // The race starts racers in order and stops once one is done, so an earlier cancel never starts the ask.
           restore(
-            Deferred.await(turn.cancelled).pipe(
-              Effect.as(fallback),
-              Effect.raceFirst(Deferred.await(settled).pipe(Effect.as("settled" as const))),
+            Deferred.await(settled).pipe(
+              Effect.as("settled" as const),
+              Effect.raceFirst(
+                Deferred.await(turn.cancelled).pipe(
+                  Effect.flatMap(() => (pending.promptID ? Effect.succeed(fallback) : Effect.never)),
+                ),
+              ),
               Effect.raceFirst(ask),
             ),
           ).pipe(
             Effect.tapCauseIf(Cause.hasDies, (cause) => Effect.logWarning("ACP ask failed", cause)),
-            // An interrupted ask leaves the request pending: the follower stopped for the next prompt, which asks it
-            // again, or the session detached. A cancelled prompt answers through `turn.cancelled` instead.
+            // An interrupted ask leaves the request pending: the session detached or a load replaced it, and the next
+            // follower asks it again. A cancelled prompt answers through `turn.cancelled` instead.
             Effect.catchCause((cause) =>
               Effect.succeed(Cause.hasInterruptsOnly(cause) ? ("settled" as const) : fallback),
             ),
             Effect.flatMap((outcome) => (outcome === "settled" ? Effect.void : respond(outcome))),
           ),
-        ).pipe(Effect.withSpan("cli.acp.turn.ask")),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (subscription.asks.delete(request.id) && pending.promptID)
+                Queue.offerUnsafe(subscription.events, "replied")
+            }),
+          ),
+          Effect.withSpan("cli.acp.turn.ask"),
+        ),
       )
     })
 
   const interpret = (turn: Turn, output: ACPTranslate.Output) => {
+    if (output._tag === "PermissionAsk" || output._tag === "FormAsk") {
+      // The closest listener projects the tool call. A direct listener has depth zero.
+      const child = output.child
+      if (child) {
+        for (const listener of listeners) {
+          const depth = listener.get(child.id)
+          if (depth !== undefined && depth < child.depth) return Effect.void
+        }
+      }
+      const request = output._tag === "PermissionAsk" ? output.request : output.form
+      if (seen.has(request)) return Effect.void
+      seen.add(request)
+    }
     switch (output._tag) {
       case "SessionUpdate":
-        if (turn.background) return Effect.void
+        if (turn.quiet) return Effect.void
         return ACPPermission.withCompletedDiffs(output.update, output.diff, turn.ctx.cwd).pipe(
           Effect.flatMap((update) => input.connection.sessionUpdate({ sessionId: turn.ctx.sessionID, update })),
           Effect.tap(() =>
@@ -326,8 +443,13 @@ export const make = Effect.fnUntraced(function* (input: {
           toolCall,
           child: output.child,
         }
-        return queueAsk(turn, output.request.id, ACPPermission.ask(permission), "reject", (decision) =>
-          ACPPermission.respond(permission, decision),
+        return queueAsk(
+          turn,
+          output.request,
+          ACPPermission.ask(permission),
+          "reject",
+          (decision) => ACPPermission.respond(permission, decision),
+          output.tool?.id,
         )
       }
       case "FormAsk":
@@ -350,31 +472,54 @@ export const make = Effect.fnUntraced(function* (input: {
               (!output.child || !turn.ctx.childUpdates) &&
               turn.sent.has(ACPChild.toolCallID(output.child, source)),
           }
-          yield* queueAsk(turn, output.form.id, ACPElicitation.ask(elicitation), "cancel", (outcome) =>
+          yield* queueAsk(turn, output.form, ACPElicitation.ask(elicitation), "cancel", (outcome) =>
             ACPElicitation.respond(elicitation, outcome),
           )
         })
       case "AskSettled":
-        return Effect.suspend(() => {
-          const settled = turn.subscription.settled.get(output.id)
-          turn.subscription.settled.delete(output.id)
-          return settled ? Deferred.succeed(settled, undefined) : Effect.void
-        })
+        return withdraw(turn.subscription, output.id)
     }
   }
 
-  const advance = Effect.fnUntraced(function* (turn: Turn) {
-    const event = yield* take(turn.subscription)
+  const withdraw = Effect.fnUntraced(function* (subscription: Subscription, id: string) {
+    const ask = subscription.asks.get(id)
+    if (!ask) return
+    subscription.asks.delete(id)
+    yield* Deferred.succeed(ask.settled, undefined)
+  })
+
+  const advance = Effect.fnUntraced(function* (turn: Turn, event: OpenCodeEvent) {
     // A second handshake (or a resync) means the stream was lost and
     // reconnected mid-turn (#3325): events between the loss and the
     // reconnect may never arrive, so the held prompt reports the server
     // unavailable instead of waiting on a turn it can no longer follow.
     // Other subscribers (catalog, selection) keep their reconnect policy.
-    if (event.type === "server.connected" || event.type === "server.resync")
+    if (event.type === "server.resync" || (event.type === "server.connected" && turn.subscription.connected))
       return yield* Effect.fail(new ACPError.ServerUnavailableError())
+    if (event.type === "server.connected") turn.subscription.connected = true
+    // A script can move to the background while one of its permissions is still pending.
+    if (event.type === "session.tool.success" && typeof event.data.metadata?.jobID === "string") {
+      for (const ask of turn.subscription.asks.values()) {
+        if (ask.sessionID !== event.data.sessionID || ask.tool !== event.data.id) continue
+        ask.tool = undefined
+        ask.promptID = undefined
+      }
+    }
+    // Permission.assert silently removes interrupted tool requests. Other sessions can still be running.
+    if (event.type === "session.execution.interrupted") {
+      for (const [id, ask] of turn.subscription.asks) {
+        if (!ask.tool || ask.sessionID !== event.data.sessionID) continue
+        yield* withdraw(turn.subscription, id)
+        yield* Ref.update(turn.state, (state) => {
+          const asks = new Set(state.asks)
+          asks.delete(id)
+          return { ...state, asks }
+        })
+      }
+    }
     yield* adopt(turn, ACPTranslate.placedBy(event))
     return yield* apply(turn, (current) =>
-      turn.background && !ACPTranslate.inTree(current, event, turn.ctx)
+      !turn.ctx.start && !ACPTranslate.inTree(current, event, turn.ctx)
         ? { state: current, outputs: [] }
         : ACPTranslate.fold(current, event, turn.ctx),
     )
@@ -402,50 +547,76 @@ export const make = Effect.fnUntraced(function* (input: {
     return folded
   })
 
-  const consume = Effect.fnUntraced(function* (turn: Turn) {
-    while (true) {
-      const folded = yield* advance(turn)
-      if (folded.terminal) {
-        yield* asksSettled(turn.subscription)
-        return folded.terminal
-      }
+  const backgroundTurn = Effect.fnUntraced(function* (turn: Turn) {
+    return {
+      ctx: { ...turn.ctx, start: undefined },
+      state: yield* Ref.make({ ...(yield* Ref.get(turn.state)), started: false }),
+      subscription: turn.subscription,
+      cancelled: yield* Deferred.make<void>(),
+      sent: turn.sent,
+      quiet: false,
     }
   })
 
-  // Between prompts, asks keep coming: from children still running, from descendants woken later, and from the
-  // session itself when a background child's result wakes it. Following runs until the session's next prompt stops
-  // it or the session detaches.
-  const follow = Effect.fnUntraced(function* (attached: Attached, turn: Turn, ready: Effect.Effect<void, unknown>) {
-    const close = Scope.close(turn.subscription.scope, Exit.void)
-    // A stale attach (an overlapping load of the same session) must not stop the newer attachment's follower.
-    const current = yield* input.sessions.require(attached.id).pipe(Effect.option)
-    if (Option.getOrUndefined(current) !== attached) return yield* close
-    yield* stopFollowing(attached.id)
-    const fiber = yield* input.sessions
-      .fork(
-        attached,
-        ready.pipe(
-          Effect.andThen(rescan(turn, RescanDelay, RescanAttempts).pipe(Effect.ignore, Effect.forkChild)),
-          Effect.andThen(Effect.forever(advance(turn))),
-          Effect.ignore,
-          Effect.ensuring(close),
-          Effect.withSpan("cli.acp.turn.follow"),
-        ),
-      )
-      .pipe(Effect.catchTag("ACPSessionNotFoundError", () => close.pipe(Effect.as(undefined))))
-    if (!fiber) return
-    followers.set(attached.id, fiber)
-    fiber.addObserver(() => {
-      if (followers.get(attached.id) === fiber) followers.delete(attached.id)
-    })
+  const consume = Effect.fnUntraced(function* (turn: Prompt) {
+    while (true) {
+      const event = yield* take(turn.subscription)
+      if (typeof event === "string") continue
+      // An idle session can wake even after we submit a prompt, up to its matching delivery.
+      if (turn.background) {
+        if (
+          event.type !== "session.inbox.delivered" ||
+          event.data.sessionID !== turn.ctx.sessionID ||
+          event.data.inboxID !== turn.ctx.start?.id
+        ) {
+          yield* advance(turn.background, event)
+          continue
+        }
+        yield* Ref.set(turn.state, inherit(yield* Ref.get(turn.background.state)))
+        turn.background = undefined
+      }
+      const folded = yield* advance(turn, event)
+      if (!folded.terminal) continue
+      // Keep reading settlements even when a foreground reply is queued behind a child's dialog.
+      turn.background = yield* backgroundTurn(turn)
+      while ([...turn.subscription.asks.values()].some((ask) => ask.promptID === turn.ctx.start?.id)) {
+        const next = yield* take(turn.subscription)
+        if (typeof next !== "string") yield* advance(turn.background, next)
+      }
+      return folded.terminal
+    }
   })
 
-  // Asks the follower still has open are cancelled on the client; the prompt asks them again, since they are pending.
-  const stopFollowing = Effect.fnUntraced(function* (sessionID: string) {
-    const fiber = followers.get(sessionID)
-    if (!fiber) return
-    followers.delete(sessionID)
-    yield* Fiber.interrupt(fiber)
+  const followBackground = Effect.fnUntraced(function* (turn: Turn) {
+    // Keep consuming replies that settle outstanding child asks, even when the parent goes idle.
+    while (true) {
+      const event = yield* take(turn.subscription)
+      if (event === "prompt") return
+      if (event !== "replied") yield* advance(turn, event)
+    }
+  })
+
+  // Between prompts, updates and asks keep coming: from children still running, from descendants woken later, and from
+  // the session itself when a background result wakes it. `ready` returns whether a prompt already wants the
+  // subscription back. Returning normally transfers it to open(); errors and session teardown close it.
+  const follow = Effect.fnUntraced(function* (attached: Attached, turn: Turn, ready: Effect.Effect<boolean, unknown>) {
+    const close = Scope.close(turn.subscription.scope, Exit.void)
+    const background = Effect.withFiber((fiber) => {
+      backgrounds.set(attached, { turn, fiber })
+      return Effect.gen(function* () {
+        if (yield* ready) return
+        yield* rescan(() => turn, RescanDelay, RescanAttempts).pipe(Effect.ignore, Effect.forkChild)
+        yield* followBackground(turn)
+      }).pipe(Effect.interruptible)
+    }).pipe(
+      Effect.onError(() => {
+        backgrounds.delete(attached)
+        return close
+      }),
+      Effect.ignore,
+      Effect.withSpan("cli.acp.turn.background"),
+    )
+    yield* input.sessions.fork(attached, background).pipe(Effect.catchTag("ACPSessionNotFoundError", () => close))
   })
 
   const submitSynthetic = Effect.fnUntraced(function* (attached: Attached, prompt: ACPPrompt.Prepared) {
@@ -495,18 +666,21 @@ export const make = Effect.fnUntraced(function* (input: {
       .pipe(Effect.catch(ACPClient.classify))
   })
 
-  const windDown = Effect.fnUntraced(function* (
-    turn: Turn,
-    events: Fiber.Fiber<ACPTranslate.Terminal, ACPError.Failure>,
-  ) {
-    yield* Deferred.succeed(turn.cancelled, undefined)
-    yield* input.client.session
-      .interrupt({ sessionID: turn.ctx.sessionID })
+  const interrupt = (sessionID: Session.ID) =>
+    input.client.session
+      .interrupt({ sessionID })
       .pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("ACP server interrupt failed", cause),
         ),
       )
+
+  const windDown = Effect.fnUntraced(function* (
+    turn: Turn,
+    events: Fiber.Fiber<ACPTranslate.Terminal, ACPError.Failure>,
+  ) {
+    yield* Deferred.succeed(turn.cancelled, undefined)
+    yield* interrupt(turn.ctx.sessionID)
     if (!(yield* Ref.get(turn.state)).started) return
     if (Option.exists(yield* Fiber.await(events).pipe(Effect.timeoutOption(drainTimeout)), Exit.isSuccess)) return
     yield* Fiber.interrupt(events)
@@ -515,12 +689,13 @@ export const make = Effect.fnUntraced(function* (input: {
     yield* Effect.forEach(abandoned.outputs, (output) => interpret(turn, output), { discard: true }).pipe(Effect.ignore)
   })
 
-  const execute = (attached: Attached, prompt: ACPPrompt.Prepared, turn: Turn) =>
+  const execute = (attached: Attached, prompt: ACPPrompt.Prepared, turn: Prompt) =>
     Effect.gen(function* () {
-      yield* connected(turn.subscription)
-      yield* askPending(turn)
+      if (!turn.background) yield* connected(turn.subscription)
+      const current = () => turn.background ?? turn
+      yield* askPending(current)
       // Ends with the prompt; the follower that takes over rescans from where it stopped.
-      yield* rescan(turn, RescanDelay, RescanAttempts).pipe(Effect.ignore, Effect.forkScoped)
+      yield* rescan(current, RescanDelay, RescanAttempts).pipe(Effect.ignore, Effect.forkScoped)
       const events = yield* consume(turn).pipe(Effect.forkScoped)
       return yield* Effect.gen(function* () {
         yield* submit(attached, prompt)
@@ -531,28 +706,20 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const handoff = Effect.fnUntraced(function* (
     attached: Attached,
-    turn: Turn,
+    turn: Prompt,
     exit: Exit.Exit<ACPTranslate.Terminal, ACPError.Failure>,
   ) {
-    if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
-      return yield* Scope.close(turn.subscription.scope, Exit.void)
+    const close = Scope.close(turn.subscription.scope, Exit.void)
+    if (!turn.background && Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) return yield* close
     // A load or resume during the prompt replaced the attachment and left following to this handoff, so follow the
     // current one. The client received this prompt's tool calls in the same connection.
     const current = Option.getOrUndefined(yield* input.sessions.require(attached.id).pipe(Effect.option))
-    if (!current) return yield* Scope.close(turn.subscription.scope, Exit.void)
-    turn.sent.forEach((id) => current.sent.add(id))
-    // A cancelled prompt hands over too: its children outlive it, so their asks still reach the client.
-    yield* follow(
-      current,
-      {
-        ...turn,
-        state: yield* Ref.make(yield* Ref.get(turn.state)),
-        cancelled: yield* Deferred.make<void>(),
-        background: true,
-        sent: current.sent,
-      },
-      Effect.void,
-    )
+    if (!current) return yield* close
+    const next = turn.background ?? (yield* backgroundTurn(turn))
+    if (current !== attached) next.sent.forEach((id) => current.sent.add(id))
+    const responded = yield* ACPConnection.Responded
+    // A cancelled prompt hands over too: its children, MCP events and job completions can wake the session later.
+    yield* follow(current, { ...next, sent: current.sent, quiet: false }, Effect.exit(responded).pipe(Effect.as(false)))
   })
 
   const settle = Effect.fnUntraced(function* (
@@ -599,16 +766,28 @@ export const make = Effect.fnUntraced(function* (input: {
     ),
   )
 
-  // Forked uninterruptible: interruption lands only in `execute` and the last check in `settle`, so a response follows.
+  // Only command submission, prompt execution and the last check in settle are interruptible, so a response follows.
   const run = Effect.fn("cli.acp.turn.run")(function* (params: PromptRequest) {
     const attached = yield* input.sessions.require(params.sessionId)
     yield* input.sessions.restoreMcp(attached)
     const prompt = yield* ACPPrompt.prepare(yield* input.catalog.get(attached.cwd), params.prompt)
+    // Commands don't have a matching inbox delivery. Leave the existing consumer running.
+    const background = backgrounds.get(attached)
+    if (prompt.command && background) {
+      background.turn.quiet = false
+      const exit = yield* submit(attached, prompt).pipe(
+        Effect.as("succeeded" as const),
+        Effect.onInterrupt(() => interrupt(attached.id)),
+        Effect.interruptible,
+        Effect.exit,
+      )
+      return yield* settle(attached, ACPTranslate.initial, exit)
+    }
     const capabilities = yield* Ref.get(input.capabilities)
     const state = yield* Ref.make(ACPTranslate.initial)
-    yield* stopFollowing(attached.id)
     const exit = yield* Effect.acquireUseRelease(
       open(
+        attached,
         {
           sessionID: attached.id,
           cwd: attached.cwd,
@@ -617,7 +796,6 @@ export const make = Effect.fnUntraced(function* (input: {
           compaction: capabilities.compaction,
         },
         state,
-        attached.sent,
       ),
       (turn) => execute(attached, prompt, turn),
       (turn, exit) => handoff(attached, turn, exit),
@@ -678,10 +856,14 @@ export const make = Effect.fnUntraced(function* (input: {
     }),
     follow: Effect.fn("cli.acp.turn.followAttached")(function* (attached) {
       if (FiberMap.hasUnsafe(turns, attached.id)) return
+      // A stale attach (an overlapping load of the same session) has nothing to follow.
+      const current = yield* input.sessions.require(attached.id).pipe(Effect.option)
+      if (Option.getOrUndefined(current) !== attached) return
       const responded = yield* ACPConnection.Responded
       const capabilities = yield* Ref.get(input.capabilities)
       // No prompt to wait for: the session's own events count from the start.
-      const turn = yield* open(
+      const opened = yield* open(
+        attached,
         {
           sessionID: attached.id,
           cwd: attached.cwd,
@@ -689,13 +871,18 @@ export const make = Effect.fnUntraced(function* (input: {
           compaction: capabilities.compaction,
         },
         yield* Ref.make({ ...ACPTranslate.initial, started: true }),
-        attached.sent,
       )
+      const turn: Turn = { ...opened, quiet: true }
       // Asks wait for the attach response, so the client knows the session they name and has any replayed history.
       yield* follow(
         attached,
-        { ...turn, background: true },
-        responded.pipe(Effect.andThen(connected(turn.subscription)), Effect.andThen(askPending(turn))),
+        turn,
+        Effect.gen(function* () {
+          yield* responded
+          if (yield* connected(turn.subscription)) return true
+          yield* askPending(() => turn)
+          return false
+        }),
       )
     }),
   } satisfies Interface
@@ -703,6 +890,17 @@ export const make = Effect.fnUntraced(function* (input: {
 
 function isAsk(output: ACPTranslate.Output) {
   return output._tag === "PermissionAsk" || output._tag === "FormAsk" || output._tag === "AskSettled"
+}
+
+function inherit(state: ACPTranslate.TurnState): ACPTranslate.TurnState {
+  return {
+    ...ACPTranslate.initial,
+    children: state.children,
+    asks: state.asks,
+    settled: state.settled,
+    streamed: state.streamed,
+    tools: state.tools,
+  }
 }
 
 function subagentCost(client: OpenCodeClient, sessionID: Session.ID): Effect.Effect<number, ACPError.Error> {

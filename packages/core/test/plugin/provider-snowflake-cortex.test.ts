@@ -1,5 +1,4 @@
 import { ai, AI, Message } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -35,7 +34,8 @@ const polling = { times: 100, schedule: Schedule.spaced("1 millis") }
 const expiredOAuth = (account: string, refresh = "refresh") =>
   Credential.OAuth.make({ type: "oauth", methodID, access: "expired", refresh, expires: 1, metadata: { account } })
 
-const fixture = Effect.fn(function* () {
+// `settings` stands in for the provider's config, which also enables it.
+const fixture = Effect.fn(function* (settings?: Provider.Settings) {
   const requests: Request[] = []
   const replies: Response[] = []
   const http = HttpClient.make((request) =>
@@ -57,7 +57,11 @@ const fixture = Effect.fn(function* () {
   yield* providers.transform((editor) => {
     editor.update(providerID, (provider) => {
       provider.package = "@opencode/ai/providers/openai-compatible"
-      provider.settings = { baseURL: "https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1" }
+      provider.settings = {
+        baseURL: "https://${SNOWFLAKE_ACCOUNT}.snowflakecomputing.com/api/v2/cortex/v1",
+        ...settings,
+      }
+      if (settings) provider.activation = "enabled"
     })
     editor.models.update(providerID, modelID, () => {})
   })
@@ -88,7 +92,7 @@ const fixture = Effect.fn(function* () {
       .stream(prepared.request, prepared.options)
       .pipe(
         Stream.runCollect,
-        Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+        Effect.provide(AI.layer.pipe(Layer.fresh)),
         Effect.provideService(HttpClient.HttpClient, http),
       )
   }).pipe(Effect.provide(SessionModelRequest.layer), Effect.provide(ModelResolver.layer))
@@ -301,12 +305,7 @@ it.live("does not rewrite an over-cap 400 error body as conversation complete", 
       const test = yield* fixture()
       // The message names the rewrite trigger, but the body is over the hook's cap: it must
       // be left alone (and surface as the failure it is), not buffered whole and rewritten.
-      test.replies.push(
-        Response.json(
-          { message: `Conversation complete ${"x".repeat(128 * 1024)}` },
-          { status: 400 },
-        ),
-      )
+      test.replies.push(Response.json({ message: `Conversation complete ${"x".repeat(128 * 1024)}` }, { status: 400 }))
       expect((yield* test.send.pipe(Effect.exit))._tag).toBe("Failure")
     }),
   ),
@@ -332,6 +331,21 @@ it.live("does not deadlock on a streamed over-cap 400 error body", () =>
         ),
       )
       expect((yield* test.send.pipe(Effect.exit))._tag).toBe("Failure")
+    }),
+  ),
+)
+
+it.live("sends a configured account and token as the endpoint and key, never in the body", () =>
+  withEnv(env, () =>
+    Effect.gen(function* () {
+      const test = yield* fixture({ account: "myorg-myaccount", token: "configured-pat" })
+      yield* test.stop
+      const request = test.requests[0]
+      expect(request.url).toBe(`${endpoint}/api/v2/cortex/v1/chat/completions`)
+      expect(request.headers.get("authorization")).toBe("Bearer configured-pat")
+      const body = yield* Effect.promise(() => request.json())
+      expect(body).not.toHaveProperty("account")
+      expect(body).not.toHaveProperty("token")
     }),
   ),
 )

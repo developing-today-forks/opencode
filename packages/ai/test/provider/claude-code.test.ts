@@ -1,7 +1,8 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, TextPart, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, TextPart, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { ClaudeCode } from "../../src/providers/claude-code.js"
 import {
   ClaudeCodeMessages,
@@ -18,6 +19,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = ClaudeCode.configure({ accessToken: "fixture-oauth-token" }).model("claude-haiku-5-5")
 
@@ -53,7 +55,7 @@ it.effect("Claude Code route points at the Anthropic Messages endpoint the CLI c
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
+    const url = (yield* Endpoint.render(internal(model.api), { request, body: compiled.body })).toString()
     expect(url).toBe("https://api.anthropic.com/v1/messages")
   }),
 )
@@ -61,7 +63,7 @@ it.effect("Claude Code route points at the Anthropic Messages endpoint the CLI c
 it.effect("Claude Code route carries the OAuth beta flags and the CLI's client headers", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
-    const headers = model.api.headers?.({ request }) ?? {}
+    const headers = internal(model.api).headers?.({ request }) ?? {}
     expect(headers["anthropic-version"]).toBe("2023-06-01")
     expect(headers["anthropic-beta"]).toBe(OAUTH_BETA_HEADER)
     expect(headers["anthropic-beta"]).toContain("claude-code-20250219")
@@ -69,7 +71,7 @@ it.effect("Claude Code route carries the OAuth beta flags and the CLI's client h
     expect(headers["x-app"]).toBe("cli")
     expect(headers["user-agent"]).toMatch(/^claude-cli\/\d+\.\d+\.\d+ \(external, cli\)$/)
     // The OAuth credential is a Bearer token, never an API key.
-    const authHeaders = yield* model.api.auth.apply({
+    const authHeaders = yield* internal(model.api).auth.apply({
       request,
       method: "POST",
       url: "https://api.anthropic.com/v1/messages",
@@ -256,10 +258,13 @@ it.effect("a system prompt without the git-repo line compiles byte-identical (#1
 
 it.effect("the strip is scoped to the claude-code route: the API-key Anthropic route keeps the line (#1819)", () =>
   Effect.gen(function* () {
-    const anthropic = LanguageModel.make({
+    const anthropic = languageModel({
       id: "claude-sonnet-4-5",
       provider: "anthropic",
-      api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.test/v1/", auth: Auth.header("x-api-key", "test") }),
+      api: AnthropicMessages.api.with({
+        baseURL: "https://api.anthropic.test/v1/",
+        auth: Auth.header("x-api-key", "test"),
+      }),
     })
     const compiled = yield* compileRequest(
       ai.request({ model: anthropic, system: [SystemPart.make(envBlock("yes"))], prompt: "hi" }),

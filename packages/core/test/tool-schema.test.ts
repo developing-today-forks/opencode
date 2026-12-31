@@ -5,16 +5,18 @@ import Ajv2020 from "ajv/dist/2020.js"
 import { Effect, Schema, SchemaGetter } from "effect"
 import { z } from "zod"
 import { convertSchema } from "@opencode/ai/protocols/antigravity"
-import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { Automation } from "@opencode/core/automation"
 import { ArtifactTools } from "@opencode/core/tool/plugin/artifact"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { CancelTool } from "@opencode/core/tool/plugin/cancel"
 import { CdTool } from "@opencode/core/tool/plugin/cd"
+import { ClassifyTool } from "@opencode/core/tool/plugin/classify"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { EditTool } from "@opencode/core/tool/plugin/edit"
 import { GlobTool } from "@opencode/core/tool/plugin/glob"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
+import { HandoffTool } from "@opencode/core/tool/plugin/handoff"
 import { ImageGenerateTool } from "@opencode/core/tool/plugin/image-generate"
 import { MachineTools } from "@opencode/core/tool/plugin/machine"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
@@ -46,7 +48,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
-import { definition, execute } from "../src/tool/runtime"
+import { decode, definition, execute } from "../src/tool/runtime"
 import { noToolCalls } from "./lib/tool"
 
 const builtinInputs: ReadonlyArray<{ name: string; input: Info["input"] }> = [
@@ -75,6 +77,7 @@ const builtinInputs: ReadonlyArray<{ name: string; input: Info["input"] }> = [
   { name: "opencode_artifact_delete", input: ArtifactTools.DeleteToolInput },
   { name: "automation_create", input: Automation.Request },
   { name: "automation_list", input: Schema.Struct({}) },
+  { name: "automation_update", input: AutomationTools.UpdateInput },
   { name: "automation_pause", input: AutomationTools.IDInput },
   { name: "automation_resume", input: AutomationTools.IDInput },
   { name: "automation_delete", input: AutomationTools.IDInput },
@@ -84,6 +87,10 @@ const builtinInputs: ReadonlyArray<{ name: string; input: Info["input"] }> = [
   { name: "machine_forward", input: MachineTools.ForwardInput },
   { name: "machine_unforward", input: MachineTools.UnforwardInput },
   { name: "cd", input: CdTool.Input },
+  { name: ClassifyTool.name, input: ClassifyTool.Input },
+  { name: HandoffTool.name, input: HandoffTool.Input },
+  { name: "opencode_session_create", input: CrossSessionTools.CreateInput },
+  { name: "opencode_session_prompt", input: CrossSessionTools.PromptInput },
   { name: CancelTool.name, input: CancelTool.Input },
   { name: "opencode_session_interrupt", input: SessionInterruptTool.Input },
   { name: CodeModeAgentsPlugin.OUTPUT_TOOL, input: { type: "object" } },
@@ -155,7 +162,10 @@ const resolveIdentName = (rel: string, source: string, ident: string): string =>
   const target = readSrc(toSrcRel(rel, spec))
   const literal = target.match(new RegExp(`export const ${decl[3]} = "([^"]+)"`))?.[1]
   if (!literal)
-    return discoveryError(rel, `registration name ${ident} -> ${decl[2]}.${decl[3]} is not a string-literal export of ${spec}`)
+    return discoveryError(
+      rel,
+      `registration name ${ident} -> ${decl[2]}.${decl[3]} is not a string-literal export of ${spec}`,
+    )
   return literal
 }
 
@@ -238,17 +248,21 @@ test("built-in tool inventory is complete against the registration surfaces", ()
 // shape the classifier cannot classify must fail this suite, never skip silently.
 test("tool-schema discovery fails closed on unrecognized registration shapes", () => {
   const toolAdd = (lines: string[]) =>
-    ["export const name = \"demo\"", "yield* ctx.tool.transform((editor) => {", "editor.add({", ...lines, "})", "})"].join("\n")
+    [
+      'export const name = "demo"',
+      "yield* ctx.tool.transform((editor) => {",
+      "editor.add({",
+      ...lines,
+      "})",
+      "})",
+    ].join("\n")
   // A tool registration with no recognizable execute.
   expect(() =>
     namesFromSource("tool/plugin/x.ts", toolAdd(['name: "x",', 'description: "x",', "input: Input,"])),
   ).toThrow("tool-schema discovery")
   // A tool-editor registration with no input is not a known non-tool shape.
   expect(() =>
-    namesFromSource(
-      "tool/plugin/x.ts",
-      toolAdd(['name: "x",', 'description: "x",', "execute: () => {},"]),
-    ),
+    namesFromSource("tool/plugin/x.ts", toolAdd(['name: "x",', 'description: "x",', "execute: () => {},"])),
   ).toThrow("tool-schema discovery")
   // A registration name that is neither a literal, the module shorthand, nor a
   // resolvable module-local const.
@@ -386,8 +400,8 @@ test("empty input normalization preserves explicit Effect overrides and raw JSON
   }
 })
 
-// Projection rules are covered by @opencode/ai; core must delegate to them and execute the decoded input.
-test("Effect inputs delegate empty-input projection to the shared helper", async () => {
+// Core projects empty Effect inputs the same way @opencode/ai does, and executes the decoded input.
+test("Effect inputs project an empty input as an empty object", async () => {
   // Callers send `{}`; the handler receives a token.
   const defaulted = Schema.Struct({}).pipe(
     Schema.decodeTo(Schema.Struct({ token: Schema.String }), {
@@ -403,13 +417,11 @@ test("Effect inputs delegate empty-input projection to the shared helper", async
     execute: (value) => Effect.succeed({ content: JSON.stringify(value) }),
   })
 
-  expect(emptyInputJsonSchema(defaulted)).toEqual(definition(tool(defaulted)).inputSchema)
   expect(definition(tool(defaulted)).inputSchema).toEqual({
     type: "object",
     properties: {},
     additionalProperties: false,
   })
-  expect(emptyInputJsonSchema(checked)).toBeUndefined()
   expect(definition(tool(checked)).inputSchema).toEqual({ not: { type: "null" }, minProperties: 1 })
   expect(await Effect.runPromise(execute(tool(defaulted), {}, context))).toMatchObject({
     content: [{ type: "text", text: JSON.stringify({ token: "default" }) }],
@@ -429,6 +441,33 @@ test("empty input normalization leaves nested empty structs unchanged", () => {
     required: ["value"],
     additionalProperties: false,
   })
+})
+
+// Strict providers such as LM Studio reject tool parameters without `properties`.
+test("open Effect inputs without fields still describe properties", () => {
+  const tool: Info = {
+    name: "open",
+    description: "Open input",
+    // The browser plugin's `tabs.list` shape: no fields, and a rest record that rejects unknown keys.
+    input: Schema.StructWithRest(Schema.Struct({}), [
+      Schema.Record(
+        Schema.String.check(Schema.makeFilter((key: string) => key.length > 0)),
+        Schema.Unknown.check(Schema.makeFilter(() => "Not a parameter")),
+      ),
+    ]),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {}, propertyNames: { type: "string" } })
+})
+
+test("record Effect inputs without key checks still describe properties", () => {
+  const tool: Info = {
+    name: "record",
+    description: "Record input",
+    input: Schema.Record(Schema.String, Schema.Unknown),
+    execute: () => Effect.succeed({ content: "unused" }),
+  }
+  expect(definition(tool).inputSchema).toEqual({ type: "object", properties: {} })
 })
 
 test("Effect tool schemas inline named child schemas", () => {
@@ -731,6 +770,22 @@ test("raw JSON schemas validate and decode tool input", async () => {
         'Invalid arguments for tool "raw":\n- value: Expected string\n- nested.count: Expected a value greater than or equal to 1\n\nArguments provided:\n{\n  "value": 1,\n  "nested": {\n    "count": 0\n  }\n}\n\nUpdate the arguments and call the tool again.',
     }),
   )
+})
+
+test("Code Mode input errors name the expected input", async () => {
+  const tool: Info = {
+    name: "closed",
+    description: "Closed tool",
+    input: Schema.Struct({ command: Schema.String, workdir: Schema.optionalKey(Schema.String) }),
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
+  }
+  const failure = (codemode: boolean) => Effect.runPromise(Effect.flip(decode(tool, { workdir: 1 }, codemode)))
+
+  expect((await failure(true)).message).toContain("\n\nExpected input: { command: string; workdir?: string }\n\n")
+  // A direct call's tool definition already shows the model the schema.
+  expect((await failure(false)).message).not.toContain("Expected input:")
+  // Unknown keys are still ignored, as in plain JavaScript.
+  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({ command: "ls" })
 })
 
 test("raw JSON schemas resolve draft-07 definitions", async () => {

@@ -1,4 +1,3 @@
-import { toIncomingMessage } from "@effect/platform-node/NodeHttpServerRequest"
 import { ServerAuth } from "../auth"
 import { UnauthorizedError } from "@opencode/protocol/errors"
 import { Authorization } from "@opencode/protocol/middleware/authorization"
@@ -14,7 +13,6 @@ import {
   MACHINE_LINK_PATH,
 } from "@opencode/protocol/groups/machine"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
-import { TLSSocket } from "node:tls"
 import { Effect, Layer, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -39,9 +37,25 @@ function decodeCredential(input: string) {
   )
 }
 
+function queryParam(url: string, name: string) {
+  const start = url.indexOf("?")
+  const end = url.indexOf("#")
+  if (start === -1 || (end !== -1 && start > end)) return undefined
+  // Keep the leading `?` so URLSearchParams strips only that one, matching URL.searchParams.
+  const value = new URLSearchParams(url.slice(start, end === -1 ? undefined : end)).get(name)
+  return value || undefined
+}
+
+export function singleSearchParam(
+  params: Readonly<Record<string, string | ReadonlyArray<string> | undefined>>,
+  key: string,
+) {
+  const value = params[key]
+  return typeof value === "string" && value !== "" ? value : undefined
+}
+
 function credentialFromRequest(request: HttpServerRequest.HttpServerRequest) {
-  const url = new URL(request.url, "http://localhost")
-  const token = url.searchParams.get(AUTH_TOKEN_QUERY)
+  const token = queryParam(request.url, AUTH_TOKEN_QUERY)
   if (token) return decodeCredential(token)
   const match = /^Basic\s+(.+)$/i.exec(request.headers.authorization ?? "")
   if (match) return decodeCredential(match[1])
@@ -66,28 +80,18 @@ export function unauthorizedResponse(request: HttpServerRequest.HttpServerReques
 }
 
 export function authorizedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
-  return credentialFromRequest(request).pipe(
-    Effect.map((credential) => ServerAuth.authorized(credential, config) || authorizedSessionCookie(request, config)),
-  )
+  return credentialFromRequest(request).pipe(Effect.map((credential) => ServerAuth.authorized(credential, config)))
 }
 
-function authorizedSessionCookie(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
-  const token = request.cookies[ServerAuth.sessionCookieName(request.headers.host)]
-  if (!token) return false
-  // Same-site pages on other ports still send this cookie, so only same-origin requests may use it.
-  const origin = request.headers.origin
-  if (origin !== undefined) {
-    const parsed = URL.parse(origin)
-    // The server has no trusted-proxy configuration; use the actual request transport, not forwarded headers.
-    const scheme =
-      request.source instanceof Request
-        ? new URL(request.source.url).protocol
-        : toIncomingMessage(request).socket instanceof TLSSocket
-          ? "https:"
-          : "http:"
-    if (parsed?.host !== request.headers.host || parsed.protocol !== scheme) return false
-  }
-  return ServerAuth.verifySession(token, config)
+/** Whether the request signs in with a session token issued by a pairing link rather than the server password. */
+export function pairedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
+  return credentialFromRequest(request).pipe(
+    Effect.map(
+      (credential) =>
+        credential.username === config.username &&
+        ServerAuth.verifySession(Redacted.value(credential.password), config),
+    ),
+  )
 }
 
 export const authorizationLayer = Layer.effect(
@@ -99,15 +103,16 @@ export const authorizationLayer = Layer.effect(
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
         const route = yield* HttpRouter.RouteContext
+        const params = yield* HttpServerRequest.ParsedSearchParams
         // Ticketed PTY and client MCP connects (browsers cannot set headers on WebSocket upgrades) and pairing links
-        // skip credential checks here; their handlers consume and validate the ticket or code. Use the
-        // route selected by Effect so authorization and dispatch cannot disagree about the request path.
-        const url = new URL(request.url, "http://localhost")
+        // skip credential checks here; their handlers consume and validate the ticket or code. Use the route and
+        // ParsedSearchParams selected by Effect so authorization and handlers cannot disagree about the path or query.
         if (
-          ((route.route.path === PTY_CONNECT_PATH ||
-            route.route.path === PERSISTENT_PTY_CONNECT_PATH ||
-            route.route.path === MCP_CLIENT_PATH) &&
-            !!url.searchParams.get(PTY_CONNECT_TICKET_QUERY)) ||
+          (request.method === "GET" &&
+            (route.route.path === PTY_CONNECT_PATH ||
+              route.route.path === PERSISTENT_PTY_CONNECT_PATH ||
+              route.route.path === MCP_CLIENT_PATH) &&
+            singleSearchParam(params, PTY_CONNECT_TICKET_QUERY) !== undefined) ||
           route.route.path === PAIRING_CONNECT_PATH
         )
           return yield* effect
@@ -117,11 +122,18 @@ export const authorizationLayer = Layer.effect(
         // request to the route is checked like the rest, and with machines off the handler answers the upgrade as an
         // unknown route.
         if (route.route.path === MACHINE_LINK_PATH && isWebSocketUpgrade(request)) return yield* effect
-        // Media elements cannot send credentials, so a machine file read may carry a signed ticket instead. The read
-        // handler checks it against the request's exact path; nothing else accepts one.
-        if (route.route.path === MACHINE_FILE_READ_PATH && !!url.searchParams.get(MACHINE_FILE_TICKET_QUERY))
-          return yield* effect
-        // Browser stream tunnel upgrades authenticate with a short-lived, single-use attachment-bound ticket
+        // Media elements cannot send credentials, so a machine file read may carry a signed ticket instead. Verify the
+        // ticket against the router's parsed path here so authorization and handler see the exact same parameters.
+        if (
+          route.route.path === MACHINE_FILE_READ_PATH &&
+          (request.method === "GET" || request.method === "HEAD")
+        ) {
+          const ticket = singleSearchParam(params, MACHINE_FILE_TICKET_QUERY)
+          const path = singleSearchParam(params, "path")
+          if (ticket !== undefined && path !== undefined && ServerAuth.verifyFileTicket(ticket, path, config))
+            return yield* effect
+        }
+        // Browser stream tunnel upgrades authenticate with a short-lived, single-use connection-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect
         if (yield* authorizedRequest(request, config)) return yield* effect

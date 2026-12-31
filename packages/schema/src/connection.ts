@@ -26,6 +26,14 @@ export const CredentialInfo = Schema.Struct({
   /** The integration method that minted the credential, for OAuth and external credentials (#1119). */
   methodID: optional(IntegrationMethodID),
   status: optional(Status),
+  experimental: optional(
+    Schema.Struct({
+      identity: optional(Schema.String).annotate({
+        description:
+          "Experimental: may change without compatibility guarantees. The identity this sign-in belongs to, shared by every provider and MCP server that uses it, so removing it signs all of them out.",
+      }),
+    }),
+  ),
 }).annotate({ identifier: "Connection.CredentialInfo" })
 
 export interface EnvInfo extends Schema.Schema.Type<typeof EnvInfo> {}

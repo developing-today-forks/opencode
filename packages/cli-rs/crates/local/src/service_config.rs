@@ -293,10 +293,13 @@ impl Edit {
             Key::Disabled => Edit::Disabled(flag("Disabled")?),
             Key::Remote => Edit::Remote(flag("Remote")?),
             Key::Hostname => Edit::Hostname(value.to_string()),
+            // Only a plain decimal spelling names a port: no "0x50", "1e3" or "80.0".
             Key::Port => Edit::Port(
-                opencode_api_types::js::parse_number(value)
-                    .filter(|port| port.fract() == 0.0 && (1.0..=65_535.0).contains(port))
-                    .ok_or_else(|| invalid("Port must be between 1 and 65535"))? as u16,
+                Some(value.trim())
+                    .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+                    .and_then(|text| text.parse::<u16>().ok())
+                    .filter(|port| *port > 0)
+                    .ok_or_else(|| invalid("Port must be between 1 and 65535"))?,
             ),
             Key::Password => Edit::Password(value.to_string()),
             Key::Env => {

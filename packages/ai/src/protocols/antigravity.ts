@@ -29,9 +29,9 @@ import {
   StreamEvent,
   Usage,
   type FinishReason,
-  type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type NativeOptions,
+  type TextRequest,
   type MediaPart,
   type ToolDefinition,
 } from "../schema/index.js"
@@ -524,6 +524,7 @@ const Options = Schema.Struct({
   thinkingConfig: lenient(ThinkingConfigInput),
 })
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
+export const nativeKeys = Object.keys(Options.fields)
 
 const UsageMetadata = Schema.Struct({
   cachedContentTokenCount: optionalNull(Schema.Number),
@@ -573,9 +574,9 @@ interface ParserState {
 // =============================================================================
 // Request lowering (the door's buildV1Request, over the fork's LLMRequest)
 // =============================================================================
-const providerMetadata = (key: string, metadata: Record<string, unknown>): ProviderMetadata => ({ [key]: metadata })
+const providerMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
 
-const thoughtSignature = (metadata: ProviderMetadata | undefined, key: string) => {
+const thoughtSignature = (metadata: NativeMetadata | undefined, key: string) => {
   const ownValue = metadata?.[key]
   if (ProviderShared.isRecord(ownValue) && typeof ownValue.thoughtSignature === "string")
     return ownValue.thoughtSignature
@@ -597,7 +598,7 @@ const lowerTool = (tool: ToolDefinition, anthropic: boolean) => ({
   parameters: convertSchema(tool.inputSchema ?? { type: "object", properties: {} }, anthropic),
 })
 
-const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolConfig = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
@@ -618,20 +619,22 @@ const sessionId = () => {
   return `-${(BigInt(`0x${hex}`) & ((1n << 62n) - 1n)).toString()}`
 }
 
-const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLMRequest) {
-  const flattened = ProviderShared.flattenToolRequest(request)
-  const lowered = flattened.request
+const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (
+  request: TextRequest,
+): Effect.fn.Return<AntigravityBody, AIError> {
+  // `Protocol.make` has already flattened tool namespaces in `request`; this only narrows the entry type.
+  const tools = ProviderShared.flattenTools(request.tools)
   const options = yield* decodeOptions(request.native ?? {})
   const { base, fullName } = resolveModelAndEffort(
     String(request.model.id),
     options.reasoningEffort ?? options.reasoning_effort ?? options.thinkingConfig?.thinkingLevel,
   )
   const anthropic = base.startsWith("claude")
-  const providerMetadataKey = Api.record(request.model.api).metadataKey ?? String(request.model.provider)
+  const metadataKey = request.model.api.metadataKey ?? String(request.model.provider)
   const systemParts: Array<{ text: string }> = request.system.map((part) => ({ text: part.text }))
   const contents: Array<typeof Content.Type> = []
 
-  for (const message of lowered.messages) {
+  for (const message of request.messages) {
     if (message.role === "system") {
       const part = yield* ProviderShared.wrappedSystemUpdate("Antigravity", message)
       systemParts.push({ text: part.text })
@@ -665,7 +668,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
           if (part.text)
             parts.push({
               text: part.text,
-              thoughtSignature: thoughtSignature(part.providerMetadata, providerMetadataKey),
+              thoughtSignature: thoughtSignature(part.native, metadataKey),
             })
           continue
         }
@@ -674,23 +677,23 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
             parts.push({
               text: part.text,
               thought: true,
-              thoughtSignature: thoughtSignature(part.providerMetadata, providerMetadataKey),
+              thoughtSignature: thoughtSignature(part.native, metadataKey),
             })
           continue
         }
         if (part.type === "media") {
           parts.push({
             ...(yield* lowerMediaPart(part)),
-            thoughtSignature: thoughtSignature(part.providerMetadata, providerMetadataKey),
+            thoughtSignature: thoughtSignature(part.native, metadataKey),
           })
           continue
         }
-        const signature = thoughtSignature(part.providerMetadata, providerMetadataKey)
+        const signature = thoughtSignature(part.native, metadataKey)
         const args = ProviderShared.isRecord(part.input) && !Array.isArray(part.input) ? part.input : {}
         parts.push({
           functionCall: { name: part.name, args, ...(anthropic && part.id ? { id: part.id } : {}) },
           // The door stashes signatures server-side keyed by tool_call id;
-          // fork sessions carry them in providerMetadata instead. When no
+          // fork sessions carry them in native metadata instead. When no
           // signature survives (stateless façade history), fall back to
           // Google's documented skip validator rather than the door's 400.
           thoughtSignature: signature ?? SKIP_THOUGHT_SIGNATURE_VALIDATOR,
@@ -734,7 +737,7 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
   // invalid request, validated even when no tools were declared.
   if (request.toolChoice?.type === "tool") {
     const chosen = request.toolChoice.name
-    if (!flattened.tools.some((tool) => tool.name === chosen))
+    if (!tools.some((tool) => tool.name === chosen))
       return yield* ProviderShared.invalidRequest(
         `tool_choice names function "${chosen}" which is not among the declared tools`,
       )
@@ -743,10 +746,10 @@ const fromRequest = Effect.fn("Antigravity.fromRequest")(function* (request: LLM
   const inner: typeof InnerRequest.Type = {
     contents,
     systemInstruction: systemParts.length ? { role: "user", parts: systemParts } : undefined,
-    tools: flattened.tools.length
-      ? [{ functionDeclarations: flattened.tools.map((tool) => lowerTool(tool, base.startsWith("claude"))) }]
+    tools: tools.length
+      ? [{ functionDeclarations: tools.map((tool) => lowerTool(tool, base.startsWith("claude"))) }]
       : undefined,
-    toolConfig: flattened.tools.length && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
+    toolConfig: tools.length && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: {
       maxOutputTokens: generation?.maxTokens ?? 65536,
       temperature: generation?.temperature,
@@ -788,7 +791,7 @@ const mapUsage = (usage: UsageMetadata | undefined, metadataKey: string) => {
     cacheReadInputTokens: cached,
     reasoningTokens: thoughts,
     totalTokens: ProviderShared.totalTokens(promptTokens, outputTokens, usage.totalTokenCount ?? undefined),
-    providerMetadata: providerMetadata(metadataKey, { ...usage }),
+    native: providerMetadata(metadataKey, { ...usage }),
   })
 }
 
@@ -863,9 +866,7 @@ const step = (state: ParserState, event: Event) => {
     )
   const resp = event.response ?? event
   const candidate = resp.candidates?.[0]
-  const promptBlockReason = ProviderShared.isRecord(resp.promptFeedback)
-    ? resp.promptFeedback.blockReason
-    : undefined
+  const promptBlockReason = ProviderShared.isRecord(resp.promptFeedback) ? resp.promptFeedback.blockReason : undefined
   const next: ParserState = {
     ...state,
     usage: resp.usageMetadata ?? state.usage,
@@ -899,7 +900,7 @@ const step = (state: ParserState, event: Event) => {
         events.push(
           StreamEvent.media({
             media: Media.base64(inline.data, inline.mimeType),
-            providerMetadata: signature
+            native: signature
               ? providerMetadata(state.providerMetadataKey, { thoughtSignature: signature })
               : undefined,
           }),
@@ -999,7 +1000,7 @@ const step = (state: ParserState, event: Event) => {
           id,
           name: call.name,
           input: ProviderShared.isRecord(call.args) ? call.args : {},
-          providerMetadata: callSignature
+          native: callSignature
             ? providerMetadata(state.providerMetadataKey, { thoughtSignature: callSignature })
             : undefined,
         }),
@@ -1061,13 +1062,14 @@ export const transport: Transport<AntigravityBody, Prepared, string> = {
 // =============================================================================
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: Body, from: fromRequest },
+  body: { from: fromRequest },
+  nativeKeys,
   sanitizer: "gemini",
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      providerMetadataKey: Api.record(request.model.api).metadataKey ?? String(request.model.provider),
+      providerMetadataKey: request.model.api.metadataKey ?? String(request.model.provider),
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
       nextReasoningId: 0,

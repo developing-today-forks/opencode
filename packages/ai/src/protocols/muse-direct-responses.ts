@@ -31,7 +31,7 @@
 // re-prepared (so auth re-exchanges) and retried exactly once — the
 // same shape as the antigravity protocol's transport.
 import { Effect } from "effect"
-import { StreamEvent, type LLMRequest, Message, ToolEntry, type ToolDefinition } from "../schema/index.js"
+import { StreamEvent, type TextRequest, Message, ToolEntry, type ToolDefinition } from "../schema/index.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
 import { MetaResponses } from "./meta-responses.js"
@@ -91,7 +91,7 @@ const aliasEntry = (entry: ToolEntry, active: Plan): ToolEntry => {
   return alias ? ToolEntry.make({ ...(entry as ToolDefinition), name: alias }) : entry
 }
 
-const aliasToolChoice = (choice: LLMRequest["toolChoice"], active: Plan): LLMRequest["toolChoice"] => {
+const aliasToolChoice = (choice: TextRequest["toolChoice"], active: Plan): TextRequest["toolChoice"] => {
   if (choice === undefined) return undefined
   if (choice.type === "tool" && active.forward.has(choice.name))
     return {
@@ -101,7 +101,7 @@ const aliasToolChoice = (choice: LLMRequest["toolChoice"], active: Plan): LLMReq
   return choice
 }
 
-const aliasMessages = (messages: LLMRequest["messages"], active: Plan): LLMRequest["messages"] =>
+const aliasMessages = (messages: TextRequest["messages"], active: Plan): TextRequest["messages"] =>
   messages.map((message) => {
     if (!Array.isArray(message.content)) return message
     let changed = false
@@ -118,7 +118,7 @@ const aliasMessages = (messages: LLMRequest["messages"], active: Plan): LLMReque
 /** The request-side transform: the same request with every caller
  * shell/bash name presented under its alias. Returned by reference
  * when the plan does not apply. */
-export const aliasRequest = (request: LLMRequest): LLMRequest => {
+export const aliasRequest = (request: TextRequest): TextRequest => {
   const active = plan(toolNames(request.tools))
   if (!active) return request
   return {
@@ -135,17 +135,29 @@ export const aliasRequest = (request: LLMRequest): LLMRequest => {
 export const unaliasEvent = (event: StreamEvent, active: Plan): StreamEvent => {
   switch (event.type) {
     case "tool-input-start":
-      return active.backward.has(event.name) ? StreamEvent.toolInputStart({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolInputStart({ ...event, name: active.backward.get(event.name)! })
+        : event
     case "tool-input-delta":
-      return active.backward.has(event.name) ? StreamEvent.toolInputDelta({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolInputDelta({ ...event, name: active.backward.get(event.name)! })
+        : event
     case "tool-input-end":
-      return active.backward.has(event.name) ? StreamEvent.toolInputEnd({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolInputEnd({ ...event, name: active.backward.get(event.name)! })
+        : event
     case "tool-input-error":
-      return active.backward.has(event.name) ? StreamEvent.toolInputError({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolInputError({ ...event, name: active.backward.get(event.name)! })
+        : event
     case "tool-call":
-      return active.backward.has(event.name) ? StreamEvent.toolCall({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolCall({ ...event, name: active.backward.get(event.name)! })
+        : event
     case "tool-result":
-      return active.backward.has(event.name) ? StreamEvent.toolResult({ ...event, name: active.backward.get(event.name)! }) : event
+      return active.backward.has(event.name)
+        ? StreamEvent.toolResult({ ...event, name: active.backward.get(event.name)! })
+        : event
     default:
       return event
   }
@@ -166,8 +178,10 @@ const inner = MetaResponses.protocol
 
 export const protocol = Protocol.make({
   id: "muse-direct-responses",
+  nativeKeys: inner.nativeKeys,
+  // Aliases go in before `inner` flattens tool namespaces, so a namespaced shell is aliased too.
+  namespaces: true,
   body: {
-    schema: OpenResponses.OpenResponsesBody,
     from: (request) => inner.body.from(aliasRequest(request)),
   },
   stream: {
@@ -177,15 +191,17 @@ export const protocol = Protocol.make({
       plan: plan(toolNames(request.tools)),
     }),
     step: (state: ParserState, event) =>
-      inner.stream.step(state.inner as InnerState, event).pipe(
-        Effect.map(
-          ([next, events]) =>
-            [
-              { inner: next, plan: state.plan },
-              state.plan ? events.map((item) => unaliasEvent(item, state.plan!)) : events,
-            ] as const,
+      inner.stream
+        .step(state.inner as InnerState, event)
+        .pipe(
+          Effect.map(
+            ([next, events]) =>
+              [
+                { inner: next, plan: state.plan },
+                state.plan ? events.map((item) => unaliasEvent(item, state.plan!)) : events,
+              ] as const,
+          ),
         ),
-      ),
     terminal: inner.stream.terminal,
     onHalt: (state: ParserState) =>
       inner.stream.onHalt
@@ -211,8 +227,7 @@ export interface Prepared {
 const sse = OpenResponses.httpTransport
 
 const isUnauthorized = (error: { readonly reason: { readonly _tag: string } }) =>
-  error.reason._tag === "Authentication" &&
-  (error.reason as { http?: { status?: number } }).http?.status === 401
+  error.reason._tag === "Authentication" && (error.reason as { http?: { status?: number } }).http?.status === 401
 
 export const transport: Transport<OpenResponses.OpenResponsesBody, Prepared, string> = {
   id: sse.id,

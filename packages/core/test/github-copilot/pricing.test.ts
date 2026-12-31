@@ -54,9 +54,16 @@ test("cache writes and disjoint visible/reasoning output reproduce the independe
   ).toBeCloseTo(0.202669, 12)
   // TTL alone is not Copilot billing proof. Preserve reported finite cost,
   // including zero, rather than inventing a Copilot 1h surcharge.
-  const usage = new Usage({ nonCachedInputTokens: 4, cacheWriteInputTokens: 31318, outputTokens: 4, cost: 0.25064 })
+  const usage = new Usage({
+    nonCachedInputTokens: 4,
+    cacheWriteInputTokens: 31318,
+    outputTokens: 4,
+    cost: { usd: 0.25064, source: "provider" },
+  })
   expect(SessionUsage.record(usage, cost("claude-opus-5.5")).cost).toBe(Money.USD.make(0.25064))
-  expect(SessionUsage.record(new Usage({ ...usage, cost: 0 }), cost("claude-opus-5.5")).cost).toBe(Money.USD.zero)
+  expect(
+    SessionUsage.record(new Usage({ ...usage, cost: { usd: 0, source: "provider" } }), cost("claude-opus-5.5")).cost,
+  ).toBe(Money.USD.zero)
   expect(CopilotPricing.get("unlisted-model")).toBeUndefined()
 })
 

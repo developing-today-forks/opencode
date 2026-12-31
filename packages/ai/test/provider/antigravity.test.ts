@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
@@ -29,7 +30,7 @@ it.effect("Antigravity route points at the v1internal stream endpoint", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
+    const url = (yield* Endpoint.render(internal(model.api), { request, body: compiled.body })).toString()
     expect(url).toBe("https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")
     expect(model.provider).toBe("_antigravity")
   }),
@@ -61,7 +62,8 @@ it.effect("Antigravity envelope matches the door's buildV1Request shape", () =>
         ],
         toolChoice: { type: "tool", name: "get_weather" },
         native: { reasoning_effort: "low" },
-        maxTokens: 1024, temperature: 0.5,
+        maxTokens: 1024,
+        temperature: 0.5,
       }),
     )
     const body = compiled.body as Record<string, never>
@@ -942,7 +944,7 @@ it.effect("Antigravity stream: wrapped SSE events become text, reasoning, tool c
     expect(call.name).toBe("get_weather")
     expect(call.input).toEqual({ city: "Oslo" })
     expect(call.id).toMatch(/^call_[0-9a-f]{32}$/)
-    expect(call.providerMetadata?.["_antigravity"]).toEqual({ thoughtSignature: "sig-1" })
+    expect(call.native?.["_antigravity"]).toEqual({ thoughtSignature: "sig-1" })
     expect(response.usage?.inputTokens).toBe(11)
     expect(response.usage?.outputTokens).toBe(10)
     expect(response.usage?.reasoningTokens).toBe(3)
@@ -988,9 +990,7 @@ it.effect("Antigravity stream: prompt blocks with usage finish as content-filter
 it.effect("Antigravity stream: prompt blocks without usage still finish as content-filter", () =>
   Effect.gen(function* () {
     const response = yield* generateResponse(ai.request({ model, prompt: "blocked prompt" })).pipe(
-      Effect.provide(
-        fixedResponse(sseEvents({ response: { promptFeedback: { blockReason: "SAFETY" } } })),
-      ),
+      Effect.provide(fixedResponse(sseEvents({ response: { promptFeedback: { blockReason: "SAFETY" } } }))),
     )
     expect(response.finish).toMatchObject({ reason: "content-filter", raw: "SAFETY" })
     expect(response.usage).toBeUndefined()
@@ -1000,9 +1000,7 @@ it.effect("Antigravity stream: prompt blocks without usage still finish as conte
 it.effect("Antigravity stream: unwrapped prompt blocks finish as content-filter", () =>
   Effect.gen(function* () {
     const response = yield* generateResponse(ai.request({ model, prompt: "blocked prompt" })).pipe(
-      Effect.provide(
-        fixedResponse(sseEvents({ promptFeedback: { blockReason: "SAFETY" } })),
-      ),
+      Effect.provide(fixedResponse(sseEvents({ promptFeedback: { blockReason: "SAFETY" } }))),
     )
     expect(response.finish).toMatchObject({ reason: "content-filter", raw: "SAFETY" })
   }),
@@ -1039,14 +1037,16 @@ it.effect("Antigravity upstream 429 with quota body classifies as a quota failur
 
 it.effect("Antigravity in-stream error event fails with the upstream message", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
-      Effect.provide(
-        fixedResponse(
-          sseEvents({ error: { code: 403, message: "permission denied for project", status: "PERMISSION_DENIED" } }),
+    const result = yield* ai
+      .generate(ai.request({ model, prompt: "hi" }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({ error: { code: 403, message: "permission denied for project", status: "PERMISSION_DENIED" } }),
+          ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") {
       expect(JSON.stringify(result.failure)).toContain("permission denied")

@@ -4,9 +4,11 @@ import { Effect, Schema } from "effect"
 import { Config } from "../config.js"
 import { ConfigAgentDocuments } from "../config/agent-documents.js"
 import { FSUtil } from "@opencode/util/fs-util"
-import type { Session } from "../session.js"
 import { ModelGovernance } from "./model-governance.js"
-import { SessionSchema } from "./schema.js"
+import type { SessionSchema } from "./schema.js"
+
+/** Reads a Session, failing or answering undefined when it does not exist. */
+type Sessions<E> = { readonly get: (id: SessionSchema.ID) => Effect.Effect<SessionSchema.Info | undefined, E> }
 
 export class LimitError extends Schema.TaggedError<LimitError>()("SubagentDepth.LimitError", {
   message: Schema.String,
@@ -24,8 +26,8 @@ export class LimitError extends Schema.TaggedError<LimitError>()("SubagentDepth.
  * the agent definition sets one. With no `max_depth` anywhere the cap is
  * exactly the global limit.
  */
-const resolve = Effect.fn("SubagentDepth.resolve")(function* (
-  sessions: Pick<Session.Interface, "get">,
+const resolve = Effect.fn("SubagentDepth.resolve")(function* <E>(
+  sessions: Sessions<E>,
   config: Pick<Config.Interface, "entries">,
   start: SessionSchema.Info,
   fs?: FSUtil.Interface,
@@ -46,9 +48,10 @@ const resolve = Effect.fn("SubagentDepth.resolve")(function* (
     seen.add(parentID)
     depth++
     const id = parentID
-    current = yield* sessions
-      .get(id)
-      .pipe(Effect.mapError(() => new LimitError({ message: `Parent session not found: ${id}` })))
+    const missing = () => new LimitError({ message: `Parent session not found: ${id}` })
+    const next = yield* sessions.get(id).pipe(Effect.mapError(missing))
+    if (!next) return yield* missing()
+    current = next
     chain.push(current)
     parentID = current.parentID ?? current.fork?.sessionID
   }
@@ -73,8 +76,8 @@ const resolve = Effect.fn("SubagentDepth.resolve")(function* (
  * A limit of 0 disables subagents entirely, so the check also runs for a
  * top-level session, whose depth is 0 and which has no parent to walk to.
  */
-export const assertWithinLimit = Effect.fn("SubagentDepth.assertWithinLimit")(function* (
-  sessions: Pick<Session.Interface, "get">,
+export const assertWithinLimit = Effect.fn("SubagentDepth.assertWithinLimit")(function* <E>(
+  sessions: Sessions<E>,
   config: Pick<Config.Interface, "entries">,
   parent: SessionSchema.Info,
   fs?: FSUtil.Interface,
@@ -98,8 +101,8 @@ export const assertWithinLimit = Effect.fn("SubagentDepth.assertWithinLimit")(fu
  * levels a launch would refuse. Fails with `LimitError` on a parent cycle or
  * a missing parent session; callers that render the line omit it on failure.
  */
-export const readout = Effect.fn("SubagentDepth.readout")(function* (
-  sessions: Pick<Session.Interface, "get">,
+export const readout = Effect.fn("SubagentDepth.readout")(function* <E>(
+  sessions: Sessions<E>,
   config: Pick<Config.Interface, "entries">,
   session: SessionSchema.Info,
   fs?: FSUtil.Interface,
@@ -115,9 +118,9 @@ export const formatDepthLine = (info: { depth: number; cap: number; remaining: n
  * The cap another generation of children under `parent` would exceed, or undefined when one more level fits. Judged
  * by the same effective cap `assertWithinLimit` enforces.
  */
-export const reached = Effect.fnUntraced(function* (
+export const reached = Effect.fnUntraced(function* <E>(
   parent: SessionSchema.Info,
-  sessions: Pick<Session.Interface, "get">,
+  sessions: Sessions<E>,
   config: Pick<Config.Interface, "entries">,
 ) {
   const { depth, limit, binding } = yield* resolve(sessions, config, parent)

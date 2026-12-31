@@ -38,7 +38,9 @@ export interface ParsedChatRequest {
   readonly input: CompletionInput
 }
 
-export type ParseResult = { readonly ok: true; readonly value: ParsedChatRequest } | { readonly ok: false; readonly error: string }
+export type ParseResult =
+  | { readonly ok: true; readonly value: ParsedChatRequest }
+  | { readonly ok: false; readonly error: string }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -68,7 +70,12 @@ const parseTools = (raw: unknown): ReadonlyArray<ToolEntryInput> | string => {
   if (!Array.isArray(raw)) return "tools must be an array"
   const tools: ToolDefinition.Input[] = []
   for (const tool of raw) {
-    if (!isRecord(tool) || tool.type !== "function" || !isRecord(tool.function) || typeof tool.function.name !== "string")
+    if (
+      !isRecord(tool) ||
+      tool.type !== "function" ||
+      !isRecord(tool.function) ||
+      typeof tool.function.name !== "string"
+    )
       return "only function tools are supported by this door"
     const parameters = tool.function.parameters
     tools.push({
@@ -87,8 +94,7 @@ const parseToolChoice = (
   raw: unknown,
 ): { readonly choice: ToolChoice.Input | undefined } | { readonly error: string } => {
   if (raw === undefined) return { choice: undefined }
-  if (typeof raw === "string")
-    return isToolChoiceMode(raw) ? { choice: raw } : { error: "unsupported tool_choice" }
+  if (typeof raw === "string") return isToolChoiceMode(raw) ? { choice: raw } : { error: "unsupported tool_choice" }
   if (isRecord(raw) && raw.type === "function" && isRecord(raw.function) && typeof raw.function.name === "string")
     return { choice: { type: "tool", name: raw.function.name } }
   return { error: "unsupported tool_choice" }
@@ -143,7 +149,8 @@ export const parseChatRequest = (body: unknown): ParseResult => {
   const messages: Array<Message | Message.Input> = []
   const toolNames = new Map<string, string>()
   for (const entry of body.messages) {
-    if (!isRecord(entry) || typeof entry.role !== "string") return { ok: false, error: "each message must be an object with a role" }
+    if (!isRecord(entry) || typeof entry.role !== "string")
+      return { ok: false, error: "each message must be an object with a role" }
     if (entry.role === "system") {
       const text = textOf(entry.content)
       if (text === null) return { ok: false, error: "system messages must carry text content" }
@@ -164,7 +171,12 @@ export const parseChatRequest = (body: unknown): ParseResult => {
       if (entry.tool_calls !== undefined) {
         if (!Array.isArray(entry.tool_calls)) return { ok: false, error: "tool_calls must be an array" }
         for (const call of entry.tool_calls) {
-          if (!isRecord(call) || typeof call.id !== "string" || !isRecord(call.function) || typeof call.function.name !== "string")
+          if (
+            !isRecord(call) ||
+            typeof call.id !== "string" ||
+            !isRecord(call.function) ||
+            typeof call.function.name !== "string"
+          )
             return { ok: false, error: "assistant tool_calls must be function calls with an id and a name" }
           let input: unknown = {}
           if (typeof call.function.arguments === "string" && call.function.arguments) {
@@ -360,9 +372,7 @@ export class ChatStreamTranslator {
   private hasToolCalls = false
   private readonly toolIndex = new Map<string, number>()
 
-  constructor(
-    private readonly meta: { readonly id: string; readonly created: number; readonly model: string },
-  ) {}
+  constructor(private readonly meta: { readonly id: string; readonly created: number; readonly model: string }) {}
 
   private chunk(delta: Record<string, unknown>, finish: string | null = null, usage?: Usage): string {
     const first = !this.started
@@ -481,7 +491,10 @@ const responsesTextOf = (content: unknown): string | null => {
   const parts: string[] = []
   for (const part of content) {
     if (!isRecord(part)) return null
-    if ((part.type === "input_text" || part.type === "output_text" || part.type === "text") && typeof part.text === "string")
+    if (
+      (part.type === "input_text" || part.type === "output_text" || part.type === "text") &&
+      typeof part.text === "string"
+    )
       parts.push(part.text)
     else return null
   }
@@ -565,7 +578,8 @@ const normalizeResponsesItems = (input: unknown): Array<Record<string, unknown>>
  */
 export const unmatchedFunctionCallOutput = (items: ReadonlyArray<Record<string, unknown>>): string | undefined => {
   const calls = new Set<string>()
-  for (const item of items) if (item.type === "function_call" && typeof item.call_id === "string") calls.add(item.call_id)
+  for (const item of items)
+    if (item.type === "function_call" && typeof item.call_id === "string") calls.add(item.call_id)
   for (const item of items)
     if (item.type === "function_call_output" && typeof item.call_id === "string" && !calls.has(item.call_id))
       return item.call_id
@@ -641,7 +655,10 @@ const responsesItemsToMessages = (
 
 export const parseResponsesRequest = (body: unknown): ParseResponsesResult => {
   if (!isRecord(body)) return { ok: false, error: "request body must be a JSON object" }
-  if (body.previous_response_id !== undefined && (typeof body.previous_response_id !== "string" || !body.previous_response_id))
+  if (
+    body.previous_response_id !== undefined &&
+    (typeof body.previous_response_id !== "string" || !body.previous_response_id)
+  )
     return { ok: false, error: "previous_response_id must be a non-empty string" }
   const previousResponseId = typeof body.previous_response_id === "string" ? body.previous_response_id : undefined
   const model = parseModel(body.model)
@@ -664,7 +681,11 @@ export const parseResponsesRequest = (body: unknown): ParseResponsesResult => {
   if (typeof body.tool_choice === "string") {
     if (!isToolChoiceMode(body.tool_choice)) return { ok: false, error: "unsupported tool_choice" }
     toolChoice = body.tool_choice
-  } else if (isRecord(body.tool_choice) && body.tool_choice.type === "function" && typeof body.tool_choice.name === "string")
+  } else if (
+    isRecord(body.tool_choice) &&
+    body.tool_choice.type === "function" &&
+    typeof body.tool_choice.name === "string"
+  )
     toolChoice = { type: "tool", name: body.tool_choice.name }
   else if (body.tool_choice !== undefined) return { ok: false, error: "unsupported tool_choice" }
   if (isRecord(body.text) && isRecord(body.text.format) && body.text.format.type === "json_schema")
@@ -937,8 +958,7 @@ export class ResponsesStreamTranslator {
       type: "reasoning",
       id: `rs_${this.meta.id}`,
       status,
-      summary:
-        status === "completed" && this.reasoning ? [{ type: "summary_text", text: this.reasoning }] : [],
+      summary: status === "completed" && this.reasoning ? [{ type: "summary_text", text: this.reasoning }] : [],
     }
   }
 
@@ -965,9 +985,7 @@ export class ResponsesStreamTranslator {
     if (this.textStarted) items.push({ index: this.textIndex, item: this.messageItem("completed") })
     for (const slot of this.toolSlots.values())
       items.push({ index: slot.index, item: this.functionCallItem(slot, "completed") })
-    return items
-      .sort((a, b) => a.index - b.index)
-      .map((entry) => entry.item)
+    return items.sort((a, b) => a.index - b.index).map((entry) => entry.item)
   }
 
   start(): string {
@@ -1071,13 +1089,10 @@ export class ResponsesStreamTranslator {
     const closers: Array<{ index: number; close: () => string[] }> = []
     if (this.reasoningStarted && !this.reasoningDone)
       closers.push({ index: this.reasoningIndex, close: () => this.closeReasoningItem() })
-    if (this.textStarted && !this.textDone)
-      closers.push({ index: this.textIndex, close: () => this.closeTextItem() })
+    if (this.textStarted && !this.textDone) closers.push({ index: this.textIndex, close: () => this.closeTextItem() })
     for (const slot of this.toolSlots.values())
       if (!slot.done) closers.push({ index: slot.index, close: () => this.closeToolItem(slot) })
-    return closers
-      .sort((a, b) => a.index - b.index)
-      .flatMap((entry) => entry.close())
+    return closers.sort((a, b) => a.index - b.index).flatMap((entry) => entry.close())
   }
 
   push(event: StreamEvent): string[] {
@@ -1278,7 +1293,12 @@ const stopSequenceOf = (metadata: unknown): string | null => {
   return null
 }
 
-const messagesStop = (normalized: string, raw: string | undefined, hasToolCalls: boolean, stopSequence: string | null) => {
+const messagesStop = (
+  normalized: string,
+  raw: string | undefined,
+  hasToolCalls: boolean,
+  stopSequence: string | null,
+) => {
   if (raw === "stop_sequence") return { stop_reason: "stop_sequence", stop_sequence: stopSequence }
   if (hasToolCalls && normalized !== "length") return { stop_reason: "tool_use", stop_sequence: null }
   switch (normalized) {
@@ -1293,7 +1313,11 @@ const messagesStop = (normalized: string, raw: string | undefined, hasToolCalls:
   }
 }
 
-export const messagesBody = (args: { readonly id: string; readonly model: string; readonly response: TextResponse }) => {
+export const messagesBody = (args: {
+  readonly id: string
+  readonly model: string
+  readonly response: TextResponse
+}) => {
   const content: Array<Record<string, unknown>> = []
   const reasoning = Message.reasoning(args.response.message)
   if (reasoning) content.push({ type: "thinking", thinking: reasoning, signature: "" })
@@ -1306,7 +1330,7 @@ export const messagesBody = (args: { readonly id: string; readonly model: string
     args.response.finish.reason,
     args.response.finish.raw,
     toolCalls.length > 0,
-    stopSequenceOf(args.response.message.providerMetadata),
+    stopSequenceOf(args.response.message.native),
   )
   return {
     id: args.id,
@@ -1325,8 +1349,7 @@ const parseMessagesImage = (block: Record<string, unknown>): ContentPart | strin
   if (block.source.type === "base64") {
     if (typeof block.source.media_type !== "string" || typeof block.source.data !== "string")
       return "image base64 sources must carry media_type and data"
-    if (!block.source.media_type.startsWith("image/"))
-      return `unsupported image media_type: ${block.source.media_type}`
+    if (!block.source.media_type.startsWith("image/")) return `unsupported image media_type: ${block.source.media_type}`
     return MediaPart.make(Media.base64(block.source.data, block.source.media_type))
   }
   if (block.source.type === "url") {
@@ -1395,8 +1418,7 @@ const parseMessagesBlocks = (
   if (!Array.isArray(entry.content)) return "message content must be a string or an array of blocks"
   if (entry.content.length === 0) return "messages must carry at least one content block"
   for (const block of entry.content) {
-    if (!isRecord(block) || typeof block.type !== "string")
-      return "content blocks must be objects with a type"
+    if (!isRecord(block) || typeof block.type !== "string") return "content blocks must be objects with a type"
     if (block.type === "text") {
       if (typeof block.text !== "string") return "text blocks must carry text"
       parts.push(TextPart.make(block.text))
@@ -1469,7 +1491,8 @@ export const parseMessagesRequest = (body: unknown): ParseMessagesResult => {
     else if (body.tool_choice.type === "any") toolChoice = { type: "required", ...disable }
     else if (body.tool_choice.type === "none") toolChoice = { type: "none" }
     else if (body.tool_choice.type === "tool") {
-      if (typeof body.tool_choice.name !== "string") return { ok: false, error: "tool_choice of type tool must carry a name" }
+      if (typeof body.tool_choice.name !== "string")
+        return { ok: false, error: "tool_choice of type tool must carry a name" }
       toolChoice = { type: "tool", name: body.tool_choice.name, ...disable }
     } else return { ok: false, error: `unsupported tool_choice type: ${String(body.tool_choice.type)}` }
   }
@@ -1489,7 +1512,10 @@ export const parseMessagesRequest = (body: unknown): ParseMessagesResult => {
     return { ok: false, error: "system must be a string or an array of text blocks" }
   }
 
-  if (body.stop_sequences !== undefined && (!Array.isArray(body.stop_sequences) || !body.stop_sequences.every((s) => typeof s === "string")))
+  if (
+    body.stop_sequences !== undefined &&
+    (!Array.isArray(body.stop_sequences) || !body.stop_sequences.every((s) => typeof s === "string"))
+  )
     return { ok: false, error: "stop_sequences must be an array of strings" }
 
   const messages: Array<Message | Message.Input> = []
@@ -1506,8 +1532,7 @@ export const parseMessagesRequest = (body: unknown): ParseMessagesResult => {
     if (typeof parsedBlocks === "string") return { ok: false, error: parsedBlocks }
     if (parsedBlocks.toolResults.length) {
       messages.push(Message.tool(parsedBlocks.toolResults[0] as ToolResultPart))
-      for (const extra of parsedBlocks.toolResults.slice(1))
-        messages.push(Message.tool(extra as ToolResultPart))
+      for (const extra of parsedBlocks.toolResults.slice(1)) messages.push(Message.tool(extra as ToolResultPart))
       continue
     }
     messages.push(
@@ -1706,12 +1731,7 @@ export class MessagesStreamTranslator {
         const frames: string[] = []
         for (const slot of [...this.textBlocks.values(), ...this.reasoningBlocks.values(), ...this.toolBlocks.values()])
           if (!slot.closed) frames.push(this.close(slot))
-        const stop = messagesStop(
-          event.reason,
-          event.raw,
-          this.toolBlocks.size > 0,
-          stopSequenceOf(event.providerMetadata),
-        )
+        const stop = messagesStop(event.reason, event.raw, this.toolBlocks.size > 0, stopSequenceOf(event.native))
         frames.push(
           messagesFrame("message_delta", {
             delta: { stop_reason: stop.stop_reason, stop_sequence: stop.stop_sequence },

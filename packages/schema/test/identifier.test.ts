@@ -42,4 +42,24 @@ describe("Identifier", () => {
       expect(id).toMatch(/^[0-9a-f]{14}[0-9A-Za-z]{12}$/)
     }
   })
+
+  for (const descending of [false, true]) {
+    test(`keeps ${descending ? "descending" : "ascending"} order across milliseconds after the counter overflows`, () => {
+      const timestamp = 2 ** 43 + (descending ? 120_000 : 90_000)
+      const ids = [
+        ...Array.from({ length: 5000 }, () => Identifier.create(descending, timestamp)),
+        Identifier.create(descending, timestamp + 1),
+        Identifier.create(descending, timestamp + 1),
+        Identifier.create(descending, timestamp + 2),
+      ].map((id) => id.slice(0, 14))
+      const sorted = ids.toSorted()
+      expect(new Set(ids).size).toBe(ids.length)
+      expect(ids).toEqual(descending ? sorted.toReversed() : sorted)
+    })
+  }
+
+  test("an explicit earlier timestamp continues the high-water sequence", () => {
+    const later = Identifier.create(false, 2 ** 43 + 150_000)
+    expect(Identifier.create(false, 1_000) > later).toBe(true)
+  })
 })

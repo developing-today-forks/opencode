@@ -412,7 +412,7 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
           const resolver = yield* ModelResolver.Service
           const nativeRefs = yield* Effect.forEach(nativeCandidates, (ref) =>
             resolver.resolveDecision(Model.Ref.parse(ref)).pipe(
-              Effect.map((model) => (model?.route.id === SystemOne.NATIVE_PROTOCOL_ID ? ref : undefined)),
+              Effect.map((model) => (model?.api.name === SystemOne.NATIVE_PROTOCOL_ID ? ref : undefined)),
               Effect.catch(() => Effect.succeed(undefined)),
             ),
           )
@@ -509,10 +509,7 @@ export const CompletionsHandler = HttpApiBuilder.group(Api, "server.completions"
             Stream.flatMap((event) => Stream.fromIterable(translator.push(event))),
             Stream.catchCause((cause) =>
               Stream.make(
-                translator.fail(
-                  streamErrorMessage(cause),
-                  streamIsQuota(cause) ? "rate_limit_error" : "api_error",
-                ),
+                translator.fail(streamErrorMessage(cause), streamIsQuota(cause) ? "rate_limit_error" : "api_error"),
               ),
             ),
             Stream.provide(services),

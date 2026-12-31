@@ -213,23 +213,23 @@ const runWithMirror = async <A, E>(
                   Location.Service.of(location({ directory: AbsolutePath.make(mirror.worktree) })),
                 ),
               ),
-            Global.node.replace(
-              Global.layerWith({
-                home: mirror.home,
-                data: mirror.data,
-                state: mirror.state,
-                config: mirror.config,
-                cache: mirror.cache,
-                tmp: mirror.tmp,
-                bin: path.join(mirror.cache, "bin"),
-                log: path.join(mirror.data, "log"),
-                repos: path.join(mirror.data, "repos"),
-              }),
-            ),
-            Config.node.replace(Config.testLayer()),
-            Environment.node.replace(hostEnvironmentLayer),
-            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
-            Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
+              Global.node.replace(
+                Global.layerWith({
+                  home: mirror.home,
+                  data: mirror.data,
+                  state: mirror.state,
+                  config: mirror.config,
+                  cache: mirror.cache,
+                  tmp: mirror.tmp,
+                  bin: path.join(mirror.cache, "bin"),
+                  log: path.join(mirror.data, "log"),
+                  repos: path.join(mirror.data, "repos"),
+                }),
+              ),
+              Config.node.replace(Config.testLayer()),
+              Environment.node.replace(hostEnvironmentLayer),
+              Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+              Formatter.node.replace(Layer.mock(Formatter.Service, { file: () => Effect.succeed(false) })),
             ],
           ),
         ),
@@ -507,13 +507,13 @@ describe("Built-in file mutation protected-path guard", () => {
           Context.add(FileMutation.Service, fileMutation),
           Context.add(Location.Service, currentLocation),
         )
-        const codeMode = CodeModeTool.create(
-          { tools: new Map() },
-          { full: true, agents: false },
-          (_, tool, input, context) => executeToolInfo(tool, input, context),
+        const codeMode = CodeModeTool.create({
+          inventory: { tools: new Map() },
+          mode: { full: true, agents: false },
+          executeTool: (_, tool, input, context) => executeToolInfo(tool, input, context),
           permission,
           services,
-        )
+        })
         const invocation = {
           sessionID,
           agent: toolIdentity.agent,
@@ -721,7 +721,9 @@ describe("Built-in file mutation protected-path guard", () => {
           cache,
           env: { OPENCHAMBER_DATA_DIR: validChamber, OPENCHAMBER_CHATS_DIR: badChatsEnv },
         })
-        expect(policy.allowedDirs, `bad OPENCHAMBER_CHATS_DIR=${badChatsEnv} must be refused`).not.toContain(badChatsEnv)
+        expect(policy.allowedDirs, `bad OPENCHAMBER_CHATS_DIR=${badChatsEnv} must be refused`).not.toContain(
+          badChatsEnv,
+        )
       }
 
       // 3. Valid non-symlink chats/: descendant allowed, chats/ entry itself locked, protective denies emitted AFTER allows.
@@ -905,7 +907,9 @@ describe("Built-in file mutation protected-path guard", () => {
     expect(sbpl).not.toContain("(?:")
     const subtreeLines = sbpl
       .split("\n")
-      .filter((line) => line.startsWith("(deny file-write* (regex #\"") && line.includes("[bB][aA][cC][kK][uU][pP](/|$)"))
+      .filter(
+        (line) => line.startsWith('(deny file-write* (regex #"') && line.includes("[bB][aA][cC][kK][uU][pP](/|$)"),
+      )
     expect(subtreeLines.length).toBeGreaterThan(0)
     for (const line of subtreeLines) {
       expect(line).not.toContain("OneDrive-Vertex")
@@ -1059,7 +1063,7 @@ describe("Built-in file mutation protected-path guard", () => {
       .split("\n")
       .find(
         (line) =>
-          line.startsWith("(deny file-write-unlink (regex #\"") &&
+          line.startsWith('(deny file-write-unlink (regex #"') &&
           line.includes(mirror.home.replaceAll(".", "\\.")) &&
           line.includes("[bB][aA][cC][kK][uU][pP]$"),
       )
@@ -1067,7 +1071,7 @@ describe("Built-in file mutation protected-path guard", () => {
       .split("\n")
       .find(
         (line) =>
-          line.startsWith("(deny file-write-create (regex #\"") &&
+          line.startsWith('(deny file-write-create (regex #"') &&
           line.includes(mirror.home.replaceAll(".", "\\.")) &&
           line.includes("[bB][aA][cC][kK][uU][pP]$"),
       )

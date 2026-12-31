@@ -1,5 +1,6 @@
 export * as ConfigMCPV1 from "./mcp.js"
 
+import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Schema } from "effect"
 import { PositiveInt } from "../../schema.js"
 import { SET_TIMEOUT_MAX_MS } from "../../util/number.js"
@@ -29,6 +30,8 @@ export const Local = Schema.Struct({
     description:
       "Timeout in ms for MCP server requests. Defaults to 5000 (5 seconds) if not specified. At most 2147483647 (~24.8 days); a larger value is rejected.",
   }),
+  // A v2 key, accepted here because tools that write MCP config for several agents still use this layout.
+  protocol: Schema.optional(ConfigMCP.Protocol),
 }).annotate({ identifier: "McpLocalConfig" })
 export type Local = Schema.Schema.Type<typeof Local>
 
@@ -69,6 +72,8 @@ export const Remote = Schema.Struct({
     description:
       "Timeout in ms for MCP server requests. Defaults to 5000 (5 seconds) if not specified. At most 2147483647 (~24.8 days); a larger value is rejected.",
   }),
+  // A v2 key, accepted here because tools that write MCP config for several agents still use this layout.
+  protocol: Schema.optional(ConfigMCP.Protocol),
 }).annotate({ identifier: "McpRemoteConfig" })
 export type Remote = Schema.Schema.Type<typeof Remote>
 

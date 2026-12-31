@@ -15,9 +15,21 @@
  *
  * RE-RUN (laptop): cd packages/core && bun run test test/muse-attestation.test.ts
  */
+import { App } from "@opencode/core/app"
+import { noIdentities } from "./fixture/identity"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { describe, expect, test } from "bun:test"
-import { AI, AIError, Message, StreamEvent, ToolCallPart, ToolEntry, ToolResultPart, type TextResponse } from "@opencode/ai/effect"
-import { ProviderShared, RequestExecutor } from "@opencode/ai/internal"
+import {
+  AI,
+  AIError,
+  Message,
+  StreamEvent,
+  ToolCallPart,
+  ToolEntry,
+  ToolResultPart,
+  type TextResponse,
+} from "@opencode/ai/effect"
+import { ProviderShared } from "@opencode/ai/internal"
 import { Meta } from "@opencode/ai/providers/meta"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
@@ -100,12 +112,12 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     const choice = aliased.toolChoice
     expect(typeof choice === "object" && choice !== null && "name" in choice ? choice.name : choice).toBe("run_command")
     const parts = aliased.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : []))
-    expect(parts.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : ""))).toEqual([
-      "run_command",
-    ])
-    expect(parts.filter((part) => part.type === "tool-result").map((part) => (part.type === "tool-result" ? part.name : ""))).toEqual([
-      "run_command",
-    ])
+    expect(
+      parts.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : "")),
+    ).toEqual(["run_command"])
+    expect(
+      parts.filter((part) => part.type === "tool-result").map((part) => (part.type === "tool-result" ? part.name : "")),
+    ).toEqual(["run_command"])
     // The caller's own input object is never mutated.
     expect(input.tools.map((tool) => tool.name)).toEqual(["shell", "bash"])
   })
@@ -118,13 +130,17 @@ describe("MuseAttestation.aliasInput / unalias", () => {
     ]
     expect(MuseAttestation.unaliasEvent(events[0]!, plan)).toMatchObject({ type: "tool-input-start", name: "shell" })
     const response: TextResponse = {
-      message: Message.assistant([ToolCallPart.make({ id: "call_9", name: "run_command", input: { command: "echo hi" } })]),
+      message: Message.assistant([
+        ToolCallPart.make({ id: "call_9", name: "run_command", input: { command: "echo hi" } }),
+      ]),
       finish: { reason: "tool-calls" },
     }
     const unaliased = MuseAttestation.unaliasResponse(response, plan)
     expect(Message.toolCalls(unaliased.message).map((call) => call.name)).toEqual(["shell"])
     expect(
-      unaliased.message.content.filter((part) => part.type === "tool-call").map((part) => (part.type === "tool-call" ? part.name : "")),
+      unaliased.message.content
+        .filter((part) => part.type === "tool-call")
+        .map((part) => (part.type === "tool-call" ? part.name : "")),
     ).toEqual(["shell"])
   })
 
@@ -136,7 +152,13 @@ describe("MuseAttestation.aliasInput / unalias", () => {
           ToolCallPart.make({ id: "call_ns", name: "shell", namespace: "shell_tools", input: { command: "echo hi" } }),
         ]),
         Message.tool(
-          ToolResultPart.make({ id: "call_ns", name: "shell", namespace: "shell_tools", result: "hi", resultType: "text" as const }),
+          ToolResultPart.make({
+            id: "call_ns",
+            name: "shell",
+            namespace: "shell_tools",
+            result: "hi",
+            resultType: "text" as const,
+          }),
         ),
       ],
       tools: [
@@ -240,7 +262,11 @@ describe("MuseAttestation.aliasRawBody", () => {
       model: "opencode-route/workhorse",
       messages: [
         { role: "user", content: "run echo hi" },
-        { role: "assistant", content: null, tool_calls: [{ id: "call_0", type: "function", function: { name: "bash", arguments: "{}" } }] },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "call_0", type: "function", function: { name: "bash", arguments: "{}" } }],
+        },
       ],
       tools: [{ type: "function", function: { name: "shell", description: "d", parameters: { type: "object" } } }],
       tool_choice: { type: "function", function: { name: "shell" } },
@@ -268,7 +294,10 @@ describe("MuseAttestation.isAttestationDenial", () => {
   test("matches the recorded 403 body only", () => {
     expect(
       MuseAttestation.isAttestationDenial(
-        fake(403, '{"error":{"code":"client_attestation_denied","message":"This API key is billed to a Muse Code subscription.","type":"permission_error"}}'),
+        fake(
+          403,
+          '{"error":{"code":"client_attestation_denied","message":"This API key is billed to a Muse Code subscription.","type":"permission_error"}}',
+        ),
       ),
     ).toBe(true)
     expect(MuseAttestation.isAttestationDenial(fake(403, '{"error":{"message":"forbidden"}}'))).toBe(false)
@@ -334,7 +363,7 @@ const setup = (providerID: string, modelID: string, runtime: typeof metaModel, r
       }),
     ),
   )
-  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+  const native = AI.layer.pipe(Layer.provide(http))
   const aisdk = Layer.mock(AISDK.Service, {
     hook: {
       sdk: () => Effect.die("unused"),
@@ -343,8 +372,22 @@ const setup = (providerID: string, modelID: string, runtime: typeof metaModel, r
     model: () => Effect.succeed(runtime),
   })
   const models = Layer.mock(Model.Service, { get: () => Effect.succeed(selected) })
-  const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-  const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer))))
+  const resolver = ModelResolver.layer.pipe(
+    Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk, noIdentities)),
+  )
+  const it = testEffect(
+    Generate.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          App.layer(),
+          resolver,
+          native,
+          Layer.mock(Model.Service, {}),
+          Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http)),
+        ),
+      ),
+    ),
+  )
   return { it, bodies, ref }
 }
 
@@ -384,7 +427,13 @@ const shellInput = {
     Message.tool(ToolResultPart.make({ id: "call_0", name: "shell", result: "hi", resultType: "text" as const })),
     Message.user("what did it print?"),
   ],
-  tools: [{ name: "shell", description: "Run a shell command", inputSchema: { type: "object", properties: { command: { type: "string" } } } }],
+  tools: [
+    {
+      name: "shell",
+      description: "Run a shell command",
+      inputSchema: { type: "object", properties: { command: { type: "string" } } },
+    },
+  ],
   toolChoice: { type: "tool" as const, name: "shell" },
 }
 
@@ -401,7 +450,9 @@ const shellInput = {
         tool_choice: { name?: string }
       }
       expect(sent.tools.map((tool) => tool.name)).toEqual(["run_command"])
-      expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual(["run_command"])
+      expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual([
+        "run_command",
+      ])
       expect(sent.tool_choice.name).toBe("run_command")
       expect(Message.toolCalls(response.message).map((call) => call.name)).toEqual(["shell"])
     }),
@@ -429,7 +480,9 @@ const shellInput = {
           { type: "function_call", call_id: "call_0", name: "shell", arguments: '{"command":"echo hi"}' },
           { type: "function_call_output", call_id: "call_0", output: "hi" },
         ],
-        tools: [{ type: "function", name: "shell", description: "Run a shell command", parameters: { type: "object" } }],
+        tools: [
+          { type: "function", name: "shell", description: "Run a shell command", parameters: { type: "object" } },
+        ],
         tool_choice: { type: "function", name: "shell" },
       })
       const response = yield* generate.complete({ model: ref, ...shellInput, dialect: "responses", rawBody })
@@ -441,7 +494,9 @@ const shellInput = {
       }
       expect(sent.model).toBe("muse-spark-1.3")
       expect(sent.tools.map((tool) => tool.name)).toEqual(["run_command"])
-      expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual(["run_command"])
+      expect(sent.input.filter((item) => item.type === "function_call").map((item) => item.name)).toEqual([
+        "run_command",
+      ])
       expect(sent.tool_choice.name).toBe("run_command")
       expect(Message.toolCalls(response.message).map((call) => call.name)).toEqual(["shell"])
     }),
@@ -466,8 +521,11 @@ const shellInput = {
 }
 
 {
-  const { it, bodies, ref } = setup("meta", "muse-spark-1.3", metaModel, () =>
-    new Response(ATTESTATION_BODY, { status: 403, headers: { "content-type": "application/json" } }),
+  const { it, bodies, ref } = setup(
+    "meta",
+    "muse-spark-1.3",
+    metaModel,
+    () => new Response(ATTESTATION_BODY, { status: 403, headers: { "content-type": "application/json" } }),
   )
 
   it.effect("residual attestation 403: a distinct AttestationError, ledgered as a failure, never quota", () =>

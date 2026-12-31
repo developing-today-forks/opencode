@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, TextPart, ToolCallPart, ToolDefinition, Usage } from "../../src/effect.js"
@@ -41,7 +42,7 @@ it.effect("Command Code route points at the CLI's own gateway endpoint, not the 
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
+    const url = (yield* Endpoint.render(internal(model.api), { request, body: compiled.body })).toString()
     expect(url).toBe("https://api.commandcode.ai/alpha/generate")
   }),
 )
@@ -55,7 +56,7 @@ it.effect("a catalog-seeded hosted Provider API baseURL never reaches the wire",
     const seededRequest = ai.request({ model: seeded, prompt: "Hello" })
     const seededCompiled = yield* compileRequest(seededRequest)
     expect(
-      Endpoint.render(seeded.api, { request: seededRequest, body: seededCompiled.body }).toString(),
+      (yield* Endpoint.render(internal(seeded.api), { request: seededRequest, body: seededCompiled.body })).toString(),
     ).toBe("https://api.commandcode.ai/alpha/generate")
     const custom = Commandcode.model("deepseek/deepseek-v4-flash", {
       apiKey: "user_fixturekey",
@@ -64,7 +65,7 @@ it.effect("a catalog-seeded hosted Provider API baseURL never reaches the wire",
     const customRequest = ai.request({ model: custom, prompt: "Hello" })
     const customCompiled = yield* compileRequest(customRequest)
     expect(
-      Endpoint.render(custom.api, { request: customRequest, body: customCompiled.body }).toString(),
+      (yield* Endpoint.render(internal(custom.api), { request: customRequest, body: customCompiled.body })).toString(),
     ).toBe("http://127.0.0.1:18904/alpha/generate")
   }),
 )
@@ -251,9 +252,7 @@ it.effect("a forced tool choice fails closed: the wire has no tool_choice field 
 it.effect("a valid UUID threadId is forwarded and an absent threadId stays absent", () =>
   Effect.gen(function* () {
     const uuid = "123e4567-e89b-42d3-a456-426614174000"
-    const compiled = yield* compileRequest(
-      ai.request({ model, prompt: "hi", native: { threadId: uuid } }),
-    )
+    const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", native: { threadId: uuid } }))
     expect((compiled.body as Record<string, never>).threadId).toBe(uuid)
     const absent = yield* compileRequest(ai.request({ model, prompt: "hi" }))
     expect((absent.body as Record<string, never>).threadId).toBeUndefined()
@@ -262,9 +261,9 @@ it.effect("a valid UUID threadId is forwarded and an absent threadId stays absen
 
 it.effect("a non-UUID threadId is rejected locally instead of silently dropped", () =>
   Effect.gen(function* () {
-    const result = yield* compileRequest(
-      ai.request({ model, prompt: "hi", native: { threadId: "not-a-uuid" } }),
-    ).pipe(Effect.result)
+    const result = yield* compileRequest(ai.request({ model, prompt: "hi", native: { threadId: "not-a-uuid" } })).pipe(
+      Effect.result,
+    )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("threadId")
   }),
@@ -276,9 +275,9 @@ it.effect("valid permissionMode values are forwarded and invalid ones are reject
       const compiled = yield* compileRequest(ai.request({ model, prompt: "hi", native: { permissionMode } }))
       expect((compiled.body as Record<string, never>).permissionMode).toBe(permissionMode)
     }
-    const result = yield* compileRequest(
-      ai.request({ model, prompt: "hi", native: { permissionMode: "yolo" } }),
-    ).pipe(Effect.result)
+    const result = yield* compileRequest(ai.request({ model, prompt: "hi", native: { permissionMode: "yolo" } })).pipe(
+      Effect.result,
+    )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("permissionMode")
   }),
@@ -287,9 +286,7 @@ it.effect("valid permissionMode values are forwarded and invalid ones are reject
 it.effect("Command Code stream: NDJSON deltas, a tool call, and finish become a real client tool call", () =>
   Effect.gen(function* () {
     const tricky = 'A "quoted" line\nsecond line — café ☃ MARKER-ALPHA-731'
-    const response = yield* generateResponse(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
+    const response = yield* generateResponse(ai.request({ model, messages: [Message.user("weather?")], tools })).pipe(
       Effect.provide(
         fixedResponse(
           ndjson(
@@ -351,9 +348,7 @@ it.effect("Command Code stream: parallel tool calls in one turn both emit, with 
 
 it.effect("Command Code stream: string-form tool input is parsed, not dropped", () =>
   Effect.gen(function* () {
-    const response = yield* generateResponse(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
+    const response = yield* generateResponse(ai.request({ model, messages: [Message.user("weather?")], tools })).pipe(
       Effect.provide(
         fixedResponse(
           ndjson(
@@ -491,12 +486,14 @@ it.effect("Command Code stream: wire reasoningTokens and provider totalTokens re
 
 it.effect("Command Code stream: an in-stream error event fails with the upstream message", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
-      Effect.provide(
-        fixedResponse(ndjson({ type: "error", error: { message: "insufficient credits", statusCode: 402 } })),
-      ),
-      Effect.result,
-    )
+    const result = yield* ai
+      .generate(ai.request({ model, prompt: "hi" }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(ndjson({ type: "error", error: { message: "insufficient credits", statusCode: 402 } })),
+        ),
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("insufficient credits")
   }),
@@ -507,10 +504,7 @@ it.effect("Command Code stream: a content-filter finish normalizes to content-fi
     const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
       Effect.provide(
         fixedResponse(
-          ndjson(
-            { type: "text-delta", text: "partial" },
-            { type: "finish", finishReason: "content-filter" },
-          ),
+          ndjson({ type: "text-delta", text: "partial" }, { type: "finish", finishReason: "content-filter" }),
         ),
       ),
     )
@@ -527,14 +521,16 @@ it.effect("Command Code stream: an error finish normalizes to error, never stop 
   }),
 )
 
-it.effect("Command Code stream: an abort event then EOF finishes as error with raw abort, partial text kept (#1755)", () =>
-  Effect.gen(function* () {
-    const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
-      Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }, { type: "abort" }))),
-    )
-    expect(response.text).toBe("partial")
-    expect(response.finish).toEqual({ reason: "error", raw: "abort" })
-  }),
+it.effect(
+  "Command Code stream: an abort event then EOF finishes as error with raw abort, partial text kept (#1755)",
+  () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "hi" })).pipe(
+        Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }, { type: "abort" }))),
+      )
+      expect(response.text).toBe("partial")
+      expect(response.finish).toEqual({ reason: "error", raw: "abort" })
+    }),
 )
 
 it.effect("Command Code stream: an unrecognized finish reason normalizes to unknown, never stop (#1755)", () =>
@@ -548,10 +544,9 @@ it.effect("Command Code stream: an unrecognized finish reason normalizes to unkn
 
 it.effect("Command Code stream: a stream ending before its finish event fails loudly, never as a silent stop", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(ai.request({ model, prompt: "hi" })).pipe(
-      Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }))),
-      Effect.result,
-    )
+    const result = yield* ai
+      .generate(ai.request({ model, prompt: "hi" }))
+      .pipe(Effect.provide(fixedResponse(ndjson({ type: "text-delta", text: "partial" }))), Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("no finish event")
   }),
@@ -559,19 +554,19 @@ it.effect("Command Code stream: a stream ending before its finish event fails lo
 
 it.effect("Command Code stream: a nameless tool-call fails loudly instead of vanishing (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
-      Effect.provide(
-        fixedResponse(
-          ndjson(
-            { type: "tool-call", toolCallId: "call_1", input: { city: "Oslo" } },
-            { type: "finish", finishReason: "tool-calls" },
+    const result = yield* ai
+      .generate(ai.request({ model, messages: [Message.user("weather?")], tools }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            ndjson(
+              { type: "tool-call", toolCallId: "call_1", input: { city: "Oslo" } },
+              { type: "finish", finishReason: "tool-calls" },
+            ),
           ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("toolName")
   }),
@@ -579,19 +574,19 @@ it.effect("Command Code stream: a nameless tool-call fails loudly instead of van
 
 it.effect("Command Code stream: an id-less tool-call fails loudly instead of emitting an empty id (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
-      Effect.provide(
-        fixedResponse(
-          ndjson(
-            { type: "tool-call", toolName: "get_weather", input: { city: "Oslo" } },
-            { type: "finish", finishReason: "tool-calls" },
+    const result = yield* ai
+      .generate(ai.request({ model, messages: [Message.user("weather?")], tools }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            ndjson(
+              { type: "tool-call", toolName: "get_weather", input: { city: "Oslo" } },
+              { type: "finish", finishReason: "tool-calls" },
+            ),
           ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("toolCallId")
   }),
@@ -599,20 +594,20 @@ it.effect("Command Code stream: an id-less tool-call fails loudly instead of emi
 
 it.effect("Command Code stream: duplicate id-less tool-calls fail on the first one (#1756)", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
-      Effect.provide(
-        fixedResponse(
-          ndjson(
-            { type: "tool-call", toolName: "get_weather", input: { city: "Oslo" } },
-            { type: "tool-call", toolName: "get_weather", input: { city: "Bergen" } },
-            { type: "finish", finishReason: "tool-calls" },
+    const result = yield* ai
+      .generate(ai.request({ model, messages: [Message.user("weather?")], tools }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            ndjson(
+              { type: "tool-call", toolName: "get_weather", input: { city: "Oslo" } },
+              { type: "tool-call", toolName: "get_weather", input: { city: "Bergen" } },
+              { type: "finish", finishReason: "tool-calls" },
+            ),
           ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("toolCallId")
   }),
@@ -620,19 +615,19 @@ it.effect("Command Code stream: duplicate id-less tool-calls fail on the first o
 
 it.effect("Command Code stream: a nameless tool-result fails loudly instead of emitting an empty name (#1804)", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
-      Effect.provide(
-        fixedResponse(
-          ndjson(
-            { type: "tool-result", toolCallId: "srv_1", output: "sunny in Oslo" },
-            { type: "finish", finishReason: "stop" },
+    const result = yield* ai
+      .generate(ai.request({ model, messages: [Message.user("weather?")], tools }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            ndjson(
+              { type: "tool-result", toolCallId: "srv_1", output: "sunny in Oslo" },
+              { type: "finish", finishReason: "stop" },
+            ),
           ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("toolName")
   }),
@@ -640,19 +635,19 @@ it.effect("Command Code stream: a nameless tool-result fails loudly instead of e
 
 it.effect("Command Code stream: an id-less tool-result fails loudly instead of emitting an empty id (#1804)", () =>
   Effect.gen(function* () {
-    const result = yield* ai.generate(
-      ai.request({ model, messages: [Message.user("weather?")], tools }),
-    ).pipe(
-      Effect.provide(
-        fixedResponse(
-          ndjson(
-            { type: "tool-result", toolName: "web_search", output: "sunny in Oslo" },
-            { type: "finish", finishReason: "stop" },
+    const result = yield* ai
+      .generate(ai.request({ model, messages: [Message.user("weather?")], tools }))
+      .pipe(
+        Effect.provide(
+          fixedResponse(
+            ndjson(
+              { type: "tool-result", toolName: "web_search", output: "sunny in Oslo" },
+              { type: "finish", finishReason: "stop" },
+            ),
           ),
         ),
-      ),
-      Effect.result,
-    )
+        Effect.result,
+      )
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("toolCallId")
   }),

@@ -104,7 +104,7 @@ const provider = (input: Partial<VcsDefinition> = {}) =>
     ...input,
   }) satisfies VcsDefinition
 
-describe("Vcs", () => {
+describe.concurrent("Vcs", () => {
   it.live("routes initialization through the requested provider before a repository exists", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -847,7 +847,7 @@ describe("Vcs", () => {
             ),
           )
         })
-        const review = (scope: string) =>
+        const review = (scope: string, full = false) =>
           Effect.gen(function* () {
             const vcs = yield* Vcs.Service
             const context = host()
@@ -857,13 +857,13 @@ describe("Vcs", () => {
             })
             return {
               diff: yield* vcs.diff("working", { untracked: "folders" }),
-              all: yield* vcs.diff("working"),
-              status: yield* vcs.status(),
-              statusAll: yield* vcs.status({ limit: 1000 }),
+              all: full ? yield* vcs.diff("working") : [],
+              status: full ? yield* vcs.status() : [],
+              statusAll: full ? yield* vcs.status({ limit: 1000 }) : [],
             }
           }).pipe(provide(path.join(directory, scope), { git: true, worktree: directory }))
 
-        const root = yield* review(".")
+        const root = yield* review(".", true)
         expect(root.diff.map((row) => row.file)).toEqual(["keep.txt", "research/"])
         expect(root.diff[1]).toMatchObject({ status: "added", additions: 0, deletions: 0 })
         // Callers that do not ask for folders, such as the TUI and plugins, still get every file.
@@ -999,6 +999,33 @@ describe("Vcs", () => {
     ),
   )
 
+  it.live("keeps default patch path prefixes when Git config changes them", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n")
+          await commitAll(directory, "initial")
+          await fs.appendFile(path.join(directory, ".git", "config"), "[diff]\n\tmnemonicPrefix = true\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n")
+          await fs.writeFile(path.join(directory, "new.txt"), "hello\n")
+        })
+        const vcs = yield* Vcs.Service
+        const diff = yield* vcs.diff("working")
+        expect(diff.map((item) => item.file)).toEqual(["keep.txt", "new.txt"])
+        expect(diff[0].patch).toContain("--- a/keep.txt\n+++ b/keep.txt\n")
+        expect(diff[1].patch).toContain("+++ b/new.txt\n")
+        yield* Effect.promise(() =>
+          fs.appendFile(
+            path.join(directory, ".git", "config"),
+            "[diff]\n\tmnemonicPrefix = false\n\tnoprefix = true\n",
+          ),
+        )
+        const plain = yield* vcs.diff("working")
+        expect(plain[0].patch).toContain("--- a/keep.txt\n+++ b/keep.txt\n")
+      }),
+    ),
+  )
+
   it.live("respects the repository's line-ending conversion", () =>
     withGit((directory) =>
       Effect.gen(function* () {
@@ -1068,13 +1095,13 @@ describe("Vcs", () => {
           await fs.writeFile(path.join(directory, "file.txt"), body.replace("line-10", "changed"))
         })
         const vcs = yield* Vcs.Service
-        expect(Vcs.diffContext()).toBe(2_147_483_647)
+        expect(Vcs.diffContext()).toBe(1_000_000)
         expect(Vcs.diffContext(0)).toBe(0)
         expect(Vcs.diffContext(3)).toBe(3)
         expect(Vcs.diffContext(-1)).toBe(0)
         expect(Vcs.diffContext(1.5)).toBe(1)
-        expect(Vcs.diffContext(Number.NaN)).toBe(2_147_483_647)
-        expect(Vcs.diffContext(Number.POSITIVE_INFINITY)).toBe(2_147_483_647)
+        expect(Vcs.diffContext(Number.NaN)).toBe(1_000_000)
+        expect(Vcs.diffContext(Number.POSITIVE_INFINITY)).toBe(1_000_000)
         const negative = yield* vcs.diff("working", { context: -1 })
         expect(negative[0].patch).toContain("changed")
         expect(negative[0].patch).not.toContain("\n line-9")
@@ -1084,6 +1111,26 @@ describe("Vcs", () => {
         const nan = yield* vcs.diff("working", { context: Number.NaN })
         expect(nan[0].patch).toContain("line-0")
         expect(nan[0].patch).toContain("line-19")
+      }),
+    ),
+  )
+
+  it.live("emits a file once when changes are far apart", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        const body = Array.from({ length: 200 }, (_, index) => `line-${index}`).join("\n") + "\n"
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "file.txt"), body)
+          await commitAll(directory, "initial")
+          await fs.writeFile(
+            path.join(directory, "file.txt"),
+            body.replace("line-20\n", "changed-20\n").replace("line-180\n", "changed-180\n"),
+          )
+        })
+        const vcs = yield* Vcs.Service
+        const diff = yield* vcs.diff("working")
+        expect(diff[0].patch.match(/^@@ /gm)).toHaveLength(1)
+        expect(diff[0]).toMatchObject({ additions: 2, deletions: 2 })
       }),
     ),
   )

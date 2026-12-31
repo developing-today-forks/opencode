@@ -1,5 +1,5 @@
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
-import { Deferred, Effect, Queue } from "effect"
+import { Deferred, Duration, Effect, Option, Queue } from "effect"
 import { Socket } from "effect/socket"
 
 export type Outbound = string | Uint8Array | Socket.CloseEvent
@@ -84,8 +84,6 @@ export const makePtyOutbox = (maxBytes: number = PTY_OUTBOX_MAX_BYTES) =>
     return outbox
   })
 
-// Outbound frames flow through one queue drained by a single writer so replay, live output, and the close
-// frame keep their order. Either side closing ends the connection normally, and every exit detaches.
 // Graceful-shutdown tracking for live PTY connections (#2284). An upgraded WebSocket outlives
 // its HTTP request, so the server drain in process.ts cannot see it through request tracking:
 // the connect handler registers one handle per connection and unregisters when runPtySocket
@@ -133,6 +131,12 @@ export const closeTrackedPtySockets = (): void => {
 export const terminateTrackedPtySockets = (): Effect.Effect<void> =>
   Effect.forEach([...ptySocketShutdownHandles], (handle) => handle.terminate, { discard: true })
 
+// Outbound frames flow through one queue drained by a single writer so replay, live output, and the close
+// frame keep their order. Either side closing ends the connection normally, and every exit detaches.
+//
+// With `keepalive`, its frame is written whenever nothing else was for `interval`. A reverse proxy drops a WebSocket
+// that carries nothing for its read timeout (nginx's is 60 seconds by default), so a terminal whose program is quiet,
+// such as a watcher, would otherwise be disconnected.
 export function runPtySocket<R>(input: {
   readonly socket: Socket.Socket
   readonly outbox: Queue.Dequeue<Outbound>
@@ -145,12 +149,18 @@ export function runPtySocket<R>(input: {
   // delivering the retained output and the overflow close frame.
   readonly onOverflow?: Effect.Effect<void>
   readonly overflowDetachAfterMs?: number
+  readonly keepalive?: { readonly frame: string; readonly interval: Duration.Input }
 }) {
+  const keepalive = input.keepalive
+  // The keepalive frame never entered the outbox, so only dequeued chunks release its byte budget.
+  const dequeue = Queue.take(input.outbox).pipe(Effect.tap((item) => Effect.sync(() => input.onDequeued?.(item))))
+  const take = keepalive
+    ? dequeue.pipe(Effect.timeoutOption(keepalive.interval), Effect.map(Option.getOrElse(() => keepalive.frame)))
+    : dequeue
   const drain = Effect.gen(function* () {
     const writer = yield* input.socket.writer
     while (true) {
-      const item = yield* Queue.take(input.outbox)
-      if (input.onDequeued) input.onDequeued(item)
+      const item = yield* take
       yield* writer.write(item)
       if (item instanceof Socket.CloseEvent) return
     }

@@ -23,7 +23,7 @@
  * (route → route chains and their `triedRefs` seeding). Scenarios that live at that altitude
  * are called out in the tests that need them.
  */
-import { AIError, TransportError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { ModelRoute } from "@opencode/core/model-route"
 import { ModelRouteAutonomy } from "@opencode/core/model-route-autonomy"
 import { ModelRouteLimits } from "@opencode/core/model-route-limits"
@@ -93,20 +93,15 @@ export const driveStep = async (input: DriveInput): Promise<DriveResult> => {
     const ready = indexes.filter((index) => {
       const target = definition.targets[index]
       const until = ModelRoute.cooldownUntil(target, now)
-      const isSkipped =
-        ModelRoute.userSkipped(target, now, scope) || (rules && ModelRoute.skipped(target, now, scope))
+      const isSkipped = ModelRoute.userSkipped(target, now, scope) || (rules && ModelRoute.skipped(target, now, scope))
       const isOverBudget = rules && ModelRoute.overBudget(target, definition.budgets?.[index], now, scope)
       const isOverLimit = ModelRoute.overLimit(definition, index, input.requestTokens)
       if (isOverLimit) overLimit.add(index)
       const credentialID = credentialOf(target)
       const limited = rules ? ModelRoute.limitedUntil(target, now, credentialID) : 0
-      const kept =
-        limited > now &&
-        ModelRoute.keepsThrough(definition.id, input.sessionID, target, now, credentialID)
+      const kept = limited > now && ModelRoute.keepsThrough(definition.id, input.sessionID, target, now, credentialID)
       const credentialUntil = credentialID ? ModelRoute.credentialCooldownUntil(target, credentialID, now) : 0
-      const quotaBlock = credentialID
-        ? ModelRoute.credentialQuotaBlocked(credentialID, now)
-        : undefined
+      const quotaBlock = credentialID ? ModelRoute.credentialQuotaBlocked(credentialID, now) : undefined
       const providerBlock = ModelRoute.providerQuotaBlocked(target, now)
       const targetProbe = until > now && ModelRoute.probeDue(target, undefined, now)
       const credentialProbe =
@@ -153,10 +148,7 @@ export const driveStep = async (input: DriveInput): Promise<DriveResult> => {
     return { claimedAt: now, token, ...(credentialClaimed && credentialID ? { credentialID } : {}) }
   }
 
-  const attemptOnce = async (
-    target: ModelRoute.Target,
-    credentialID: string | undefined,
-  ): Promise<MockSuccess> => {
+  const attemptOnce = async (target: ModelRoute.Target, credentialID: string | undefined): Promise<MockSuccess> => {
     const pending = mock.attempt(target, credentialID)
     if (timeoutMs === undefined) return pending
     const guarded = pending.then(
@@ -167,7 +159,7 @@ export const driveStep = async (input: DriveInput): Promise<DriveResult> => {
     if ("timedOut" in raced)
       // The runner's first-token timeout, verbatim (session/runner/step.ts).
       throw new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           message: `No response output within ${timeoutMs}ms`,
           transport: "http",
           operation: "request",
@@ -265,7 +257,7 @@ export const driveStep = async (input: DriveInput): Promise<DriveResult> => {
           failedAt,
           quotaClassification,
         )
-      const policyFailure = error.reason._tag === "ContentPolicy"
+      const policyFailure = error.reason._tag === "ContentFilter"
       if (policyFailure) {
         // A policy refusal never benches the target, but an outstanding probe claim must be
         // handed back or the bench's recovery stalls (#1084).

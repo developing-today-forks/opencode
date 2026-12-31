@@ -1,7 +1,7 @@
 export * as SessionOperation from "./operation.js"
 
 import type { Session } from "@opencode/schema/session"
-import { Effect } from "effect"
+import { Deferred, Effect } from "effect"
 import { Bus } from "../bus.js"
 import type { Database } from "../database/database.js"
 import { SessionCommand } from "./command.js"
@@ -27,20 +27,36 @@ export type Notify = (input: {
 // the second starter stand down. The claim is released when execution
 // settles — by then the row is consumed, and only the durable records (the
 // shell's message, the row's absence) speak for the operation.
-const claimed = new Set<string>()
+const claimed = new Map<Session.ID, Map<SessionMessage.ID, { type: string; settled: Deferred.Deferred<void> }>>()
 
-const claim = (sessionID: Session.ID, id: SessionMessage.ID) =>
+const claim = (sessionID: Session.ID, operation: SessionInbox.Operation) =>
   Effect.sync(() => {
-    const key = `${sessionID}:${id}`
-    if (claimed.has(key)) return false
-    claimed.add(key)
+    const operations = claimed.get(sessionID) ?? new Map()
+    if (operations.has(operation.id)) return false
+    operations.set(operation.id, { type: operation.type, settled: Deferred.makeUnsafe<void>() })
+    claimed.set(sessionID, operations)
     return true
   })
 
 const release = (sessionID: Session.ID, id: SessionMessage.ID) =>
-  Effect.sync(() => {
-    claimed.delete(`${sessionID}:${id}`)
+  Effect.suspend(() => {
+    const operations = claimed.get(sessionID)
+    const operation = operations?.get(id)
+    operations?.delete(id)
+    if (operations?.size === 0) claimed.delete(sessionID)
+    return operation ? Deferred.succeed(operation.settled, undefined) : Effect.void
   })
+
+const commands = (sessionID: Session.ID) =>
+  [...(claimed.get(sessionID)?.values() ?? [])].filter((operation) => operation.type === "command")
+
+/** Whether an admitted user command is still executing, so the Session may yet receive the work it admits. */
+export const commandRunning = (sessionID: Session.ID) => Effect.sync(() => commands(sessionID).length > 0)
+
+export const awaitCommands = (sessionID: Session.ID) =>
+  Effect.suspend(() =>
+    Effect.forEach(commands(sessionID), (operation) => Deferred.await(operation.settled), { discard: true }),
+  )
 
 /**
  * Executes one admitted shell or command operation and consumes its inbox
@@ -77,20 +93,18 @@ export const run = Effect.fn("SessionOperation.run")(function* (input: {
 }) {
   const sessionID = input.session.id
   const operation = input.operation
-  if (!(yield* claim(sessionID, operation.id))) return
+  if (!(yield* claim(sessionID, operation))) return
   // Consuming the row is the operation's terminal record: it is sequenced
   // after the body, not ensured, so a start-claim, definition, or notice
   // failure leaves the row pending for the next drain instead of consuming
   // an operation that never ran and never left a notice. A row the
   // projector already consumed (a duplicate delivery) is not an error.
-  const consume = input.bus
-    .publish(SessionEvent.InboxDelivered, { sessionID, inboxID: operation.id })
-    .pipe(
-      Effect.catchDefect((defect) =>
-        defect instanceof SessionInbox.LifecycleConflict ? Effect.void : Effect.die(defect),
-      ),
-      Effect.asVoid,
-    )
+  const consume = input.bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: operation.id }).pipe(
+    Effect.catchDefect((defect) =>
+      defect instanceof SessionInbox.LifecycleConflict ? Effect.void : Effect.die(defect),
+    ),
+    Effect.asVoid,
+  )
   yield* Effect.gen(function* () {
     if (operation.type === "shell") {
       if (yield* input.started(operation.id)) return
@@ -127,7 +141,9 @@ export const run = Effect.fn("SessionOperation.run")(function* (input: {
       skills: operation.payload.skills,
       delivery: operation.delivery,
     }).pipe(
-      Effect.catchTag("Command.NotFoundError", (error) => failed(input.notify, operation.payload.command, error.message)),
+      Effect.catchTag("Command.NotFoundError", (error) =>
+        failed(input.notify, operation.payload.command, error.message),
+      ),
       Effect.catchTag("Command.ExecutionError", (error) =>
         failed(input.notify, operation.payload.command, error.message),
       ),

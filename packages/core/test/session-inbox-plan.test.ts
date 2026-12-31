@@ -65,6 +65,30 @@ describe("SessionInbox.plan", () => {
     })
   })
 
+  test("shells and commands never hold back the input admitted behind them", () => {
+    for (const delivery of ["steer", "queue"] as const) {
+      const operations = [
+        {
+          id: SessionMessage.ID.make("msg_shell"),
+          type: "shell",
+          delivery,
+          payload: SessionInbox.ShellPayload.make({ command: "sleep 1" }),
+        },
+        {
+          id: SessionMessage.ID.make("msg_command"),
+          type: "command",
+          delivery,
+          payload: SessionInbox.CommandPayload.make({ command: "review", text: "" }),
+        },
+      ] as const
+      for (const reach of reaches) expect(SessionInbox.plan(operations, reach)).toEqual({ _tag: "Empty" })
+      expect(SessionInbox.plan([...operations, prompt("a", delivery)], "input")).toEqual({
+        _tag: "Promote",
+        items: [prompt("a", delivery)],
+      })
+    }
+  })
+
   test("steers go ahead of earlier queued input", () => {
     const pending = [prompt("q", "queue"), compaction("qc", "queue"), prompt("s", "steer")]
     for (const reach of reaches)

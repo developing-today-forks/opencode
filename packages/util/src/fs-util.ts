@@ -128,10 +128,10 @@ export namespace FSUtil {
 
       const ensureDir = Effect.fn("FileSystem.ensureDir")(function* (path: string) {
         yield* fs.makeDirectory(path, { recursive: true }).pipe(
-          // Bun on Windows can throw EEXIST here despite recursive mode.
-          // https://github.com/oven-sh/bun/issues/21901
+          // Bun on Windows can throw EEXIST here despite recursive mode (oven-sh/bun#21901),
+          // and CreateDirectoryW returns ERROR_ACCESS_DENIED (EPERM) on existing volume roots.
           Effect.catchIf(
-            (error) => error.reason._tag === "AlreadyExists",
+            (error) => error.reason._tag === "AlreadyExists" || isAccessDenied(error),
             (error) => isDir(path).pipe(Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(error)))),
           ),
         )
@@ -149,14 +149,13 @@ export namespace FSUtil {
             (e) => e.reason._tag === "NotFound",
             () =>
               Effect.gen(function* () {
-                yield* fs.makeDirectory(dirname(path), { recursive: true })
+                yield* ensureDir(dirname(path))
                 yield* write
               }),
           ),
         )
         if (mode) yield* fs.chmod(path, mode)
       })
-
 
       // Design #1345 (phase 1, #1346): the shared atomic-replace contract.
       // Replace, never truncate: content lands in a temp file beside the
@@ -258,8 +257,7 @@ export namespace FSUtil {
           }
           inputPrefix = join(inputPrefix, inputSegments[index])
           if (inputSegments.slice(index + 1).includes(".."))
-            inputUnsafe =
-              (yield* fs.readLink(inputPrefix).pipe(Effect.orElseSucceed(() => undefined))) !== undefined
+            inputUnsafe = (yield* fs.readLink(inputPrefix).pipe(Effect.orElseSucceed(() => undefined))) !== undefined
         }
         if (inputUnsafe)
           return yield* Effect.fail(
@@ -331,7 +329,7 @@ export namespace FSUtil {
             ? existingMode === undefined
               ? 0o600
               : existingMode & 0o600
-            : existingMode ?? options?.freshMode ?? 0o600
+            : (existingMode ?? options?.freshMode ?? 0o600)
         // The temp is private and unique: a short pid + random basename in
         // the target's directory (its length never depends on the target's
         // name, so a near-limit basename still fits), created exclusively
@@ -363,8 +361,7 @@ export namespace FSUtil {
           // An existing target without the owner-write bit is read-only:
           // route the replacement through the failure-safe guard above
           // (#2329) instead of a bare rename.
-          const readonlyMode =
-            existingMode !== undefined && (existingMode & 0o200) === 0 ? existingMode : undefined
+          const readonlyMode = existingMode !== undefined && (existingMode & 0o200) === 0 ? existingMode : undefined
           if (readonlyMode === undefined) yield* renameWithRetry(temp, target)
           else yield* replaceReadonlyTarget(temp, target, readonlyMode)
           created = false
@@ -502,6 +499,18 @@ export namespace FSUtil {
       .replace(/^\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
       .replace(/^\/cygdrive\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
       .replace(/^\/mnt\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
+  }
+
+  /**
+   * Expand a leading `~`, `~/` and, for Windows homes, `~\` to `home`. Anything else, including `~user`, is returned unchanged.
+   * Uses the path rules of `home` (falling back to the host platform) so a Windows home stays `\`-separated on POSIX
+   * and a POSIX home keeps literal `~\` names intact.
+   */
+  export function expandHome(input: string, home: string) {
+    if (input === "~") return home
+    const rules = path.posix.isAbsolute(home) ? path.posix : path.win32.isAbsolute(home) ? path.win32 : path
+    if (!input.startsWith("~/") && !(rules.sep === "\\" && input.startsWith("~\\"))) return input
+    return rules.join(home, input.slice(2))
   }
 
   export const ignoredDirectories = ["node_modules", ".git", ".venv", "venv", "__pycache__"]

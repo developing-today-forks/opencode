@@ -40,7 +40,7 @@ import { Effect } from "effect"
 import { Headers } from "effect/http"
 import { readBoundedResponseText } from "@opencode/util/http-body"
 import { Text } from "@opencode/util/text"
-import { AIError, AuthenticationError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
 
 export const AUTH_PATH_ENV_VAR = "MUSE_AUTH_PATH"
@@ -233,7 +233,7 @@ const loadKeyEffect = (sources?: CredentialSources) =>
     try: () => loadKey(sources),
     catch: (cause: unknown) =>
       new AIError({
-        reason: new AuthenticationError({
+        reason: new AIError.Authentication({
           message: cause instanceof Error ? cause.message : String(cause),
           cause,
         }),

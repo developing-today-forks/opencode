@@ -27,7 +27,7 @@
 // the owner of the stored credential.
 import { Effect } from "effect"
 import { Headers } from "effect/http"
-import { AIError, AuthenticationError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import { Auth, MissingCredentialError } from "../route/auth.js"
 
 export const API_KEY_ENV_VAR = "MISTRAL_API_KEY"
@@ -309,7 +309,7 @@ export const vibeAuth = (input: {
       Effect.mapError(
         (cause) =>
           new AIError({
-            reason: new AuthenticationError({
+            reason: new AIError.Authentication({
               message: cause instanceof Error ? cause.message : String(cause),
               cause,
             }),

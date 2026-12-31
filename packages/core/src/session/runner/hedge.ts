@@ -1,6 +1,6 @@
 export * as SessionHedge from "./hedge.js"
 
-import { AIError, ProviderInternalError, StreamEvent } from "@opencode/ai/effect"
+import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { type Cause, Deferred, Effect, Exit, Fiber, Option, Queue, type Scope, Stream } from "effect"
 
 /** Events that mean the model has started answering. Nothing is published, and no tool runs, before
@@ -32,7 +32,8 @@ export const MAX_LEG_BUFFER_EVENTS = 4096
 /** The explicit failure a leg ends with when its buffered events exceed the bound. */
 export const bufferOverflow = (bound: number) =>
   new AIError({
-    reason: new ProviderInternalError({
+    reason: new AIError.Provider({
+      problem: "internal",
       message: `session hedge leg buffered more than ${bound} events before they could be consumed; failing the leg instead of buffering without limit`,
     }),
   })

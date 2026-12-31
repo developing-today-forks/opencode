@@ -5,7 +5,7 @@ import { Bus } from "@opencode/core/bus"
 import { PluginVcsBranchList } from "@opencode/core/plugin/vcs/branch-list"
 import { PluginVcsStatusList } from "@opencode/core/plugin/vcs/status-list"
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { VcsInitNotSupportedError } from "@opencode/protocol/groups/vcs"
 import { Effect } from "effect"
@@ -44,7 +44,10 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
               return new ServiceUnavailableError({ service: providerID, message: "VCS initialization failed" })
             }),
           )
-          const resolved = yield* project.resolve(directory, { local: location.workspaceID === undefined })
+          const resolved = yield* project.resolve(directory, {
+            local: location.workspaceID === undefined,
+            workspaceID: location.workspaceID,
+          })
           if (!resolved.vcs)
             return yield* new ServiceUnavailableError({ service: providerID, message: "VCS initialization failed" })
           yield* locations.invalidate(
@@ -84,7 +87,10 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
         response(
           Effect.gen(function* () {
             const vcs = yield* Vcs.Service
-            return yield* vcs.branches({ search: ctx.query.search, limit: PluginVcsBranchList.branchListLimit(ctx.query.limit) })
+            return yield* vcs.branches({
+              search: ctx.query.search,
+              limit: PluginVcsBranchList.branchListLimit(ctx.query.limit),
+            })
           }),
         ),
       )

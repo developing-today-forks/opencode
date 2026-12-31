@@ -164,11 +164,6 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.oauth.status",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
-            return yield* new IntegrationNotFoundError({
-              integrationID: ctx.params.integrationID,
-              message: `Integration not found: ${ctx.params.integrationID}`,
-            })
           return yield* response(
             service.oauth
               .status({
@@ -192,11 +187,6 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.oauth.complete",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
-            return yield* new IntegrationNotFoundError({
-              integrationID: ctx.params.integrationID,
-              message: `Integration not found: ${ctx.params.integrationID}`,
-            })
           yield* service.oauth
             .complete({
               integrationID: ctx.params.integrationID,
@@ -232,24 +222,27 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.oauth.cancel",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
-            return yield* new IntegrationNotFoundError({
-              integrationID: ctx.params.integrationID,
-              message: `Integration not found: ${ctx.params.integrationID}`,
-            })
+          // An attempt outlives a plugin reload that drops its integration, so it is cancelled before the integration
+          // is looked up.
           yield* service.oauth
             .cancel({
               integrationID: ctx.params.integrationID,
               attemptID: ctx.params.attemptID,
             })
             .pipe(
-              Effect.mapError(
-                (error) =>
-                  new IntegrationAttemptNotFoundError({
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  if (!(yield* service.get(ctx.params.integrationID)))
+                    return yield* new IntegrationNotFoundError({
+                      integrationID: ctx.params.integrationID,
+                      message: `Integration not found: ${ctx.params.integrationID}`,
+                    })
+                  return yield* new IntegrationAttemptNotFoundError({
                     integrationID: error.integrationID,
                     attemptID: error.attemptID,
                     message: `OAuth attempt not found: ${error.attemptID}`,
-                  }),
+                  })
+                }),
               ),
             )
           return HttpApiSchema.NoContent.make()
@@ -287,11 +280,6 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.command.status",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
-            return yield* new IntegrationNotFoundError({
-              integrationID: ctx.params.integrationID,
-              message: `Integration not found: ${ctx.params.integrationID}`,
-            })
           return yield* response(
             service.command
               .status({
@@ -315,24 +303,27 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.command.cancel",
         Effect.fnUntraced(function* (ctx) {
           const service = yield* Integration.Service
-          if (!(yield* service.get(ctx.params.integrationID)))
-            return yield* new IntegrationNotFoundError({
-              integrationID: ctx.params.integrationID,
-              message: `Integration not found: ${ctx.params.integrationID}`,
-            })
+          // An attempt outlives a plugin reload that drops its integration, so it is cancelled before the integration
+          // is looked up.
           yield* service.command
             .cancel({
               integrationID: ctx.params.integrationID,
               attemptID: ctx.params.attemptID,
             })
             .pipe(
-              Effect.mapError(
-                (error) =>
-                  new IntegrationAttemptNotFoundError({
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  if (!(yield* service.get(ctx.params.integrationID)))
+                    return yield* new IntegrationNotFoundError({
+                      integrationID: ctx.params.integrationID,
+                      message: `Integration not found: ${ctx.params.integrationID}`,
+                    })
+                  return yield* new IntegrationAttemptNotFoundError({
                     integrationID: error.integrationID,
                     attemptID: error.attemptID,
                     message: `Command attempt not found: ${error.attemptID}`,
-                  }),
+                  })
+                }),
               ),
             )
           return HttpApiSchema.NoContent.make()

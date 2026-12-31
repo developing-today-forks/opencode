@@ -1,5 +1,6 @@
 import { AIError, ToolFailure } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
 import { PlatformError } from "effect"
 import { AppProcess } from "@opencode/util/process"
@@ -14,6 +15,9 @@ import { ModelResolver } from "../model-resolver.js"
 import { ModelRetry } from "../model-retry.js"
 import { Workspace } from "../workspace.js"
 import { SessionRunnerModel } from "./runner/model.js"
+import { legacyNames } from "./legacy-names.js"
+
+export { legacyNames }
 
 const tokenSharingMessages = {
   subscription_sharing_user_not_eligible:
@@ -38,6 +42,21 @@ const FREE_USAGE_LIMIT_MESSAGE =
   "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."
 const BUDGET_LIMIT_MESSAGE = "Workspace usage limit reached. Model use is paused until the limit resets."
 const MODEL_BUDGET_LIMIT_MESSAGE = "You've reached the spend limit for this model. Switch models to keep going."
+const CERTIFICATE_HINT =
+  "\n\nIf this certificate is trusted elsewhere, the OpenCode background service may have started before it changed. " +
+  "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
+
+// Keep the typed cause available to the runner while showing the note before the resolved failure.
+export class ToolFailureWithNote extends Tool.Error {
+  readonly sessionError: SessionError.Error
+
+  constructor(failure: Tool.Error, note: string) {
+    const resolved = toSessionError(failure)
+    const message = `${note}\n\n${resolved.message}`
+    super({ message, error: failure.error, metadata: failure.metadata })
+    this.sessionError = { ...resolved, message }
+  }
+}
 
 export interface SessionErrorContext {
   /** The integration method that minted the credential which served the failed request
@@ -53,53 +72,49 @@ export interface SessionErrorContext {
 }
 
 export function toSessionError(cause: unknown, context?: SessionErrorContext): SessionError.Error {
+  if (cause instanceof ToolFailureWithNote) return cause.sessionError
   if (cause instanceof AIError) {
     // ChatGPT's usage limit arrives in HTTP and stream errors alike, whatever their reason, so its code decides the type.
     if (cause.reason.body?.includes("subscription_sharing_usage_limit_exceeded"))
       return providerError("provider.chatgpt-limit", cause.reason, context)
     if (cause.reason.body?.includes("subscription_sharing_workplace_individual_usage_limit_exceeded"))
       return providerError("provider.chatgpt-workspace-limit", cause.reason, context)
-    switch (cause.reason._tag) {
-      case "RateLimit":
-        return providerError("provider.rate-limit", cause.reason, context)
-      case "Authentication":
-        return providerError("provider.auth", cause.reason, context)
-      case "QuotaExceeded":
-        if (cause.reason.body?.includes("FreeUsageLimitError"))
-          return { ...providerError("provider.free-limit", cause.reason), message: FREE_USAGE_LIMIT_MESSAGE }
-        if (cause.reason.body?.includes("BudgetLimitError")) return budgetLimit(cause.reason)
-        if (cause.reason.body?.includes("GoUsageLimitError")) return goLimit(cause.reason)
-        return providerError("provider.quota", cause.reason, context)
-      case "ContentPolicy":
-        return providerError("provider.content-filter", cause.reason, context)
-      case "Transport":
-        if (ModelRetry.isUnreachable(cause)) return unreachable(cause.reason)
-        return providerError("provider.transport", cause.reason, context)
-      case "ProviderInternal":
-        return providerError("provider.internal", cause.reason, context)
-      case "InvalidProviderOutput":
-        return providerError("provider.invalid-output", cause.reason, context)
-      case "InvalidRequest":
-        return providerError("provider.invalid-request", cause.reason, context)
-      case "UnsupportedOperation":
-        return providerError("provider.unsupported-operation", cause.reason, context)
-      case "UnknownProvider":
-        return providerError("provider.unknown", cause.reason, context)
-      case "Timeout":
-        return providerError("provider.timeout", cause.reason, context)
-      default: {
-        const exhaustive: never = cause.reason
-        return exhaustive
-      }
+    const reason = cause.reason
+    // OpenCode Console refuses a lapsed, paused or ended Go subscription with 403 and says why in its metadata, so it
+    // reads as Go's standing, not as a credential to replace.
+    if (reason._tag === "Authentication" && reason.http?.status === 403) {
+      const refusal = GoRefusal.decode(reason.body)
+      if (refusal?.reason !== undefined && refusal.workspace !== undefined)
+        return providerError("provider.go-access", reason, context)
     }
+    if (reason._tag === "QuotaExceeded") {
+      // Console says the workspace has Go when its free limit refuses a client still on a free model. The refusal is
+      // about which model is selected, not Go's standing, so it gets its own type and a step the client can offer.
+      if (reason.body?.includes("FreeLimitGoActiveError"))
+        return {
+          ...providerError("provider.go-active", reason, context),
+          message: "Free usage limit reached. Switch to an OpenCode Go model to keep going.",
+        }
+      if (reason.body?.includes("FreeUsageLimitError"))
+        return { ...providerError("provider.free-limit", reason), message: FREE_USAGE_LIMIT_MESSAGE }
+      if (reason.body?.includes("BudgetLimitError")) return budgetLimit(reason)
+      if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
+    }
+    if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
+    return providerError(legacyNames(reason).type, reason, context)
   }
   if (cause instanceof Permission.BlockedError) return { type: "permission.rejected", message: cause.message }
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }
   if (cause instanceof ToolFailure || cause instanceof Tool.Error) {
     if (cause.error === undefined) return { type: "tool.execution", message: cause.message }
-    // A machine failure says why, however the tool wrapped it; every other cause keeps the tool's curated message.
+    // A machine failure says why, however the tool wrapped it; other file failures keep the tool's message and type.
     const machine = machineMessage(cause.error)
     if (machine !== undefined) return { type: "tool.execution", message: machine }
+    if (cause.error instanceof Environment.Failed)
+      return {
+        type: "tool.execution",
+        message: cause.error.message === "" ? cause.message : `${cause.message}: ${cause.error.message}`,
+      }
     // The canonical error is the sole model-visible representation, so a cause
     // with no message must not erase the tool's curated failure message.
     const unwrapped = toSessionError(cause.error, context)
@@ -182,14 +197,15 @@ function providerError(type: string, reason: AIError["reason"], context?: Sessio
   const provider = typeof named.provider === "string" ? named.provider : context?.model?.providerID
   const model = typeof named.model === "string" ? named.model : context?.model?.id
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
+  const message =
+    (context?.credentialMethodID === "chatgpt-token-sharing"
+      ? credentialMethodMismatchMessage(reason.body, status)
+      : undefined) ??
+    Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ??
+    reason.message
   return {
     type,
-    message:
-      (context?.credentialMethodID === "chatgpt-token-sharing"
-        ? credentialMethodMismatchMessage(reason.body, status)
-        : undefined) ??
-      Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ??
-      reason.message,
+    message: ModelRetry.isCertificateFailure(reason) ? message + CERTIFICATE_HINT : message,
     ...(status === undefined ? {} : { status }),
     ...(provider === undefined ? {} : { provider }),
     ...(model === undefined ? {} : { model }),
@@ -199,8 +215,7 @@ function providerError(type: string, reason: AIError["reason"], context?: Sessio
 }
 
 /**
- * The message of a machine failure, through the wrappers a tool may have put around it. A local failure has no
- * machine error anywhere in its cause, so its text is untouched.
+ * The message of a machine failure, through the wrappers a tool may have put around it.
  */
 const machineMessage = (error: unknown): string | undefined => {
   if (error instanceof Machine.NotSent || error instanceof Machine.Unknown || error instanceof Machine.ProcessLost)

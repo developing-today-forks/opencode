@@ -29,6 +29,7 @@ const controllableExecution = makeGlobalNode({
       isActive: (sessionID) => Effect.succeed(activeSessions.has(sessionID)),
       resume: (sessionID) => Effect.sync(() => activeSessions.add(sessionID)),
       wake: () => Effect.void,
+      poke: () => Effect.void,
       interrupt: (sessionID) => Effect.sync(() => activeSessions.delete(sessionID)),
       awaitIdle: () => Effect.void,
     }),

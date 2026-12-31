@@ -1,5 +1,6 @@
 export * as SessionContext from "./context.js"
 
+import type { Message, ToolDefinition } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer, Option, Schema } from "effect"
@@ -7,8 +8,12 @@ import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
+import { CodeModeFile } from "../codemode/file.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
+import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { BlobStore } from "../blob-store.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -44,12 +49,22 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
+import { SessionBlob } from "./blob.js"
+import type { AttachmentPaths } from "./runner/to-llm-message.js"
+import { SubagentDepth } from "./subagent-depth.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  /**
+   * Tools offered partway through the conversation, after the history a side thread copied, instead of in the leading
+   * tool list, so the thread keeps the main session's cached prompt prefix. They still run through `tools`.
+   */
+  readonly added?: ReadonlyArray<ToolDefinition>
+  readonly replModeKey?: string
 }
 
 export interface Loaded {
@@ -58,7 +73,12 @@ export interface Loaded {
   readonly model: SessionRunnerModel.Resolved
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  /** Stored sequence numbers by message ID, for anchoring in-place tool updates. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
+  readonly added?: ReadonlyArray<ToolDefinition>
+  /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
+  readonly attachmentPaths?: AttachmentPaths
 }
 
 /**
@@ -70,6 +90,11 @@ export interface Loaded {
 export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
+  /** Replay a primary checkpoint without tool or instruction preflight. A skipped native checkpoint returns undefined. */
+  readonly replay: (
+    sessionID: SessionSchema.ID,
+    checkpoint: SessionMessage.ID,
+  ) => Effect.Effect<ReadonlyArray<Message> | undefined, AgentNotFoundError | SessionRunnerModel.Error>
   /** Resolves the model and active history for that selection. `chosen` is a route member a
    * turn already continues on (the next member after a failure with output): resolving again
    * could choose a different member, so it is kept — unless the active history has outgrown
@@ -79,6 +104,11 @@ export interface Interface {
     selection: Selection,
     chosen?: SessionRunnerModel.Resolved,
   ) => Effect.Effect<Loaded, SessionRunnerModel.Error>
+  /**
+   * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
+   * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -111,6 +141,8 @@ const layer = Layer.effect(
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const blobs = yield* BlobStore.Service
+    const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -161,7 +193,7 @@ const layer = Layer.effect(
      * fails — returns undefined and keeps the chosen member, so automatic compaction
      * still gets its chance, the same degrade the sized initial resolution makes. */
     const fitContinuation = Effect.fn("SessionContext.fitContinuation")(function* (
-      selection: Selection,
+      selection: Pick<Selection, "session" | "agent" | "tools">,
       chosen: SessionRunnerModel.Resolved,
       initial: Loaded["initial"],
       messages: ReadonlyArray<SessionMessage.Info>,
@@ -206,7 +238,12 @@ const layer = Layer.effect(
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
-      const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
+      // Never use persistent reasoning just to generate a session title.
+      const titleSession =
+        session.model?.variant === "persistent"
+          ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
+          : session
+      const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
         Effect.orElseSucceed(() => undefined),
       )
       const candidate = yield* Effect.gen(function* () {
@@ -240,23 +277,31 @@ const layer = Layer.effect(
       return { agent, primary, selected }
     })
 
-    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+    const selectSession = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       if (session.location.directory !== location.directory || session.location.workspaceID !== location.workspaceID)
         return yield* Effect.interrupt
+      return session
+    })
 
-      yield* mcpTools.flush
+    const selectAgent = Effect.fnUntraced(function* (session: SessionSchema.Info) {
       const agent = yield* agents.select(session.agent)
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
+      return { ...agent, info: agent.info }
+    })
+
+    const select = Effect.fn("SessionContext.select")(function* (sessionID: SessionSchema.ID) {
+      const session = yield* selectSession(sessionID)
+      yield* mcpTools.flush
+      const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(Permission.effectiveRules(agent.info.permissions, session))
-      const [selected, hasWebSearch, fullCodeMode, opencodeApi, agentsFlag, agentsImplementation] = yield* Effect.all(
+      const [selected, hasWebSearch, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.catalog).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
-          flags.enabled("full_codemode"),
-          flags.enabled("opencode_api"),
+          flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
           agentRunner.current,
         ],
@@ -266,23 +311,39 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
-      const toolPolicy = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      const full = (yield* flags.fullCodeMode(policyModel)) && Tool.codeModeAvailable(policy)
+      const mode = {
+        full,
+        agents: codeModeAgents,
+        ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
+      }
+      const side = !!session.fork && (yield* store.sideParent(sessionID)) !== undefined
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full, side })
       // A detached session has no one to answer a question, so the tool is hidden by its effective name as well as
       // its permission action: a plugin override cannot re-expose `question` under a different action.
-      if (session.detached) toolPolicy.hidden.add("question")
-      const tools = yield* registry.snapshot(policy, {
+      if (session.detached) available.hidden.add("question")
+      // A broken parent chain keeps the tool offered; launching from it is refused with the reason.
+      const delegate =
+        !Permission.Policy.isActionDenied(policy, "subagent") &&
+        (yield* SubagentDepth.reached(session, store, config).pipe(Effect.orElseSucceed(() => undefined))) === undefined
+      if (!delegate) available.hidden.add("subagent")
+      const snapshot = yield* registry.snapshot(policy, {
         mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
         api: Context.make(
           CodeModeApi.Service,
-          environment.id === Environment.localID ? (opencodeApi ? api : CodeModeApi.disabled) : CodeModeApi.unavailable,
+          environment.id === Environment.localID ? api : CodeModeApi.unavailable,
         ).pipe(Context.add(Location.Service, location)),
-        agents: Context.make(CodeModeAgents.Service, agentRunner),
-        // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
-        tools: toolPolicy,
+        agents: agentRunner,
+        // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
+        tools: available,
       })
+      const added = side ? snapshot.definitions.filter((definition) => definition.name === "handoff") : []
+      const tools =
+        added.length === 0
+          ? snapshot
+          : { ...snapshot, definitions: snapshot.definitions.filter((definition) => !added.includes(definition)) }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -299,16 +360,15 @@ const layer = Layer.effect(
       )
       return {
         session,
-        agent: { ...agent, info: agent.info },
+        agent,
         // Ordered from most to least shared across sessions so the baseline stays a reusable
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
+          SessionSystemPrompt.instructions(agent.info.system ? undefined : tools),
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(
-            codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
-          ),
+          CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -321,6 +381,8 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(added.length === 0 ? {} : { added }),
+        ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
     })
 
@@ -341,87 +403,64 @@ const layer = Layer.effect(
       }))
     })
 
-    const load = Effect.fn("SessionContext.load")(function* (
-      selection: Selection,
-      chosen?: SessionRunnerModel.Resolved,
+    const attachmentPaths = Effect.fn("SessionContext.attachmentPaths")(function* (
+      messages: ReadonlyArray<SessionMessage.Info>,
     ) {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.attachmentPaths(blobs, messages)
+    })
+
+    // Resolves the model a primary request runs on and reads the history it replays. A `turn` carries what only a
+    // live request has: the tools that size a routed request and the member it already continues on.
+    const primaryHistory = Effect.fnUntraced(function* (
+      session: SessionSchema.Info,
+      agent: Selection["agent"],
+      instructions?: Instructions.List,
+      turn?: { readonly tools: Tool.Snapshot; readonly chosen?: SessionRunnerModel.Resolved },
+    ) {
+      const read = (boundary: SessionHistory.Boundary) =>
+        SessionHistory.entriesForRunner(db, session.id, instructions, boundary)
       // A route member a turn already continues on is kept: resolving again could choose
       // another member. The one exception is a member the grown history no longer fits
       // (#2680): fitContinuation walks its fallback chain to a later member that fits.
-      if (chosen) {
-        const history = yield* SessionHistory.entriesForRunner(
-          db,
-          selection.session.id,
-          selection.instructions,
-          chosen.ref,
+      if (turn?.chosen) {
+        const history = yield* read(turn.chosen)
+        const fitted = yield* fitContinuation(
+          { session, agent, tools: turn.tools },
+          turn.chosen,
+          history.initial,
+          history.entries.map((entry) => entry.message),
         )
-        const messages = history.entries.map((entry) => entry.message)
-        const fitted = yield* fitContinuation(selection, chosen, history.initial, messages)
-        if (!fitted) {
-          return {
-            session: selection.session,
-            agent: selection.agent,
-            model: chosen,
-            initial: history.initial,
-            messages,
-            tools: selection.tools,
-          }
-        }
+        if (!fitted) return { model: turn.chosen, history }
         // The substitute replays a different native-compaction boundary — a window only
-        // replays on the model that made it — so the history is re-read on its ref.
-        const refit = yield* SessionHistory.entriesForRunner(
-          db,
-          selection.session.id,
-          selection.instructions,
-          fitted.ref,
-        )
-        return {
-          session: selection.session,
-          agent: selection.agent,
-          model: fitted,
-          initial: refit.initial,
-          messages: refit.entries.map((entry) => entry.message),
-          tools: selection.tools,
-        }
+        // replays on the model that made it — so the history is re-read for it.
+        return { model: fitted, history: yield* read(fitted) }
       }
-      const request = { kind: "primary" as const, agent: selection.agent.id }
+      const request = { kind: "primary" as const, agent: agent.id }
       // A routed model resolves to a leaf whose per-target context ceiling can only filter live turns if resolution
       // knows the request size (#891). For a route the history is read first, shaped for the route's own entry, and
       // sized with compaction's accounting; that size is threaded into the single resolution. Every other selection
       // keeps the original order and passes no size, so unknown sizes never filter and plain models are unaffected.
-      const selected = yield* models.select(selection.session, model.catalog).pipe(Effect.option)
-      const route =
-        Option.isSome(selected) && ModelRoute.definition(selected.value.info) !== undefined ? selected.value : undefined
-      if (!route) {
-        const resolved = yield* resolveModel(selection.session, request)
-        const history = yield* SessionHistory.entriesForRunner(
-          db,
-          selection.session.id,
-          selection.instructions,
-          resolved.ref,
-        )
-        return {
-          session: selection.session,
-          agent: selection.agent,
-          model: resolved,
-          initial: history.initial,
-          messages: history.entries.map((entry) => entry.message),
-          tools: selection.tools,
-        }
+      const selected = turn
+        ? Option.getOrUndefined(yield* models.select(session, model.catalog).pipe(Effect.option))
+        : undefined
+      const route = selected && ModelRoute.definition(selected.info) !== undefined ? selected : undefined
+      if (!turn || !route) {
+        const resolved = yield* resolveModel(session, request)
+        return { model: resolved, history: yield* read(resolved) }
       }
       const ref = Model.Ref.make({
         providerID: route.info.providerID,
         id: route.info.id,
         ...(route.variant === undefined ? {} : { variant: route.variant }),
       })
-      const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, ref)
-      const messages = history.entries.map((entry) => entry.message)
+      const history = yield* read({ ref })
       const requestTokens = SessionCompaction.estimateHistoryRequest({
-        agent: selection.agent,
+        agent,
         model: { ref, capabilities: route.info.capabilities },
-        tools: selection.tools,
+        tools: turn.tools,
         initial: history.initial,
-        messages,
+        messages: history.entries.map((entry) => entry.message),
       })
       // If the sized resolution fails, automatic compaction — which runs after load and
       // exists precisely to shrink an oversized history — must still get its chance, so
@@ -431,20 +470,60 @@ const layer = Layer.effect(
       // then fails to initialize: resolveRoute surfaces that as the target's own error
       // (e.g. ModelConfigurationError), not RouteUnavailableError. If the unsized
       // resolution also fails, that error surfaces unchanged.
-      const resolved = yield* resolveModel(selection.session, request, requestTokens).pipe(
-        Effect.catch(() => resolveModel(selection.session, request)),
+      const resolved = yield* resolveModel(session, request, requestTokens).pipe(
+        Effect.catch(() => resolveModel(session, request)),
       )
+      return { model: resolved, history }
+    })
+
+    const primary = Effect.fnUntraced(function* (
+      session: SessionSchema.Info,
+      agent: Selection["agent"],
+      instructions?: Instructions.List,
+      turn?: { readonly tools: Tool.Snapshot; readonly chosen?: SessionRunnerModel.Resolved },
+    ) {
+      const { model, history } = yield* primaryHistory(session, agent, instructions, turn)
+      const messages = history.entries.map((entry) => entry.message)
+      const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
       return {
-        session: selection.session,
-        agent: selection.agent,
-        model: resolved,
+        model,
         initial: history.initial,
         messages,
-        tools: selection.tools,
+        messageSeqs,
+        attachmentPaths: yield* attachmentPaths(messages),
       }
     })
 
-    return Service.of({ select, load, resolveModel, selectTitle, request })
+    const replay = Effect.fn("SessionContext.replay")(function* (
+      sessionID: SessionSchema.ID,
+      checkpoint: SessionMessage.ID,
+    ) {
+      const session = yield* selectSession(sessionID)
+      const agent = yield* selectAgent(session)
+      const loaded = yield* primary(session, agent)
+      // Nothing is sent on this resolution, so a bench probe claim it took is handed back (#1478).
+      releaseProbeClaim(loaded.model)
+      if (loaded.messages[0]?.id !== checkpoint) return
+      return SessionModelRequest.replay(loaded).messages
+    })
+
+    const load = Effect.fn("SessionContext.load")(function* (
+      selection: Selection,
+      chosen?: SessionRunnerModel.Resolved,
+    ) {
+      return {
+        session: selection.session,
+        agent: selection.agent,
+        tools: selection.tools,
+        added: selection.added,
+        ...(yield* primary(selection.session, selection.agent, selection.instructions, {
+          tools: selection.tools,
+          chosen,
+        })),
+      }
+    })
+
+    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
   }),
 )
 
@@ -460,11 +539,13 @@ const minimalVariant = (info: Model.Info) =>
 
 /**
  * `none` and `minimal` always reduce reasoning. `low` can enable reasoning on a model whose default
- * does not reason, so it is only used when it ranks below the variant the session selected.
+ * does not reason, so it is only used when it ranks below the session's effective variant (falling
+ * back to `info.experimental?.defaultVariant` when unset or `"default"`).
  */
 const lowerVariant = (info: Model.Info, selected: Model.VariantID | undefined) => {
+  const effective = selected === undefined || selected === "default" ? info.experimental?.defaultVariant : selected
   const rank = (id: Model.VariantID | undefined) => info.variants.findIndex((item) => item.id === id)
-  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(selected)))
+  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(effective)))
 }
 
 export const node = makeLocationNode({
@@ -472,8 +553,10 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    Config.node,
     Model.node,
     Database.node,
     Environment.node,

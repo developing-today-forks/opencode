@@ -41,7 +41,7 @@ import { Effect } from "effect"
 import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
-import { type LLMRequest, SystemPart } from "../schema/index.js"
+import { SystemPart, type TextRequest } from "../schema/index.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
 
 const ADAPTER = "claude-code-messages"
@@ -79,7 +79,7 @@ export const stripGitRepoEnvLine = (text: string): string =>
     .filter((line) => !GIT_REPO_ENV_LINE.test(line))
     .join("\n")
 
-const fromRequest = Effect.fn("ClaudeCodeMessages.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("ClaudeCodeMessages.fromRequest")(function* (request: TextRequest) {
   // Strip the git-repo env line from the system parts (#1819): with that
   // one line present, subscription-OAuth requests are classified as a
   // third-party app and refused (HTTP 400, billed to extra usage); the
@@ -98,7 +98,8 @@ const fromRequest = Effect.fn("ClaudeCodeMessages.fromRequest")(function* (reque
 
 export const protocol = Protocol.make({
   id: ADAPTER,
-  body: { schema: AnthropicMessages.AnthropicMessagesBody, from: fromRequest },
+  body: { from: fromRequest },
+  nativeKeys: AnthropicMessages.nativeKeys,
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
 })

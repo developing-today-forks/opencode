@@ -63,6 +63,7 @@ const executionLayer = Layer.effect(
       resume: coordinator.run,
       interrupt: (sessionID) => coordinator.interrupt(sessionID),
       awaitIdle: coordinator.awaitIdle,
+      poke: () => Effect.void,
       wake: (sessionID) =>
         Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
     })
@@ -71,7 +72,16 @@ const executionLayer = Layer.effect(
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, SessionStore.node, Session.node, SessionExecution.node, LocationServiceMap.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionProjector.node,
+      SessionInbox.node,
+      SessionStore.node,
+      Session.node,
+      SessionExecution.node,
+      LocationServiceMap.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       SessionExecution.node.replace(executionLayer.pipe(Layer.provide(controlLayer))),
@@ -130,6 +140,7 @@ const setup = Effect.gen(function* () {
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => Effect.void),
         Effect.asVoid,
+        Effect.orDie,
       )
   const started = (id: SessionMessage.ID) =>
     store.message(id).pipe(
@@ -174,10 +185,7 @@ const recover = (fixture: Effect.Success<typeof setup>, id: SessionMessage.ID) =
   })
 
 const poll = <A>(effect: Effect.Effect<A>, until: (value: A) => boolean) =>
-  effect.pipe(
-    Effect.repeat({ until, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeout("5 seconds"),
-  )
+  effect.pipe(Effect.repeat({ until, schedule: Schedule.spaced("10 millis") }), Effect.timeout("5 seconds"))
 
 const inboxTypes = (fixture: Effect.Success<typeof setup>) =>
   fixture.session.inbox(fixture.created.id).pipe(Effect.map((items) => items.map((item) => item.type)))
@@ -186,11 +194,13 @@ const readMarker = (fixture: Effect.Success<typeof setup>) =>
   Effect.promise(() => fs.readFile(fixture.marker, "utf8").catch(() => ""))
 
 const interruption = (fixture: Effect.Success<typeof setup>) =>
-  fixture.session.inbox(fixture.created.id).pipe(
-    Effect.map((items) =>
-      items.find((item) => item.type === "synthetic" && item.payload.metadata?.["state"] === "interrupted"),
-    ),
-  )
+  fixture.session
+    .inbox(fixture.created.id)
+    .pipe(
+      Effect.map((items) =>
+        items.find((item) => item.type === "synthetic" && item.payload.metadata?.["state"] === "interrupted"),
+      ),
+    )
 
 describe("Session command recovery", () => {
   it.live("auto-starts a command admitted but never started", () =>
@@ -304,7 +314,7 @@ describe("Session command recovery", () => {
               throw new Error("start-claim database failure")
             }
           }
-          const value = (target as Record<PropertyKey, unknown>)[prop]
+          const value = (target as unknown as Record<PropertyKey, unknown>)[prop]
           return typeof value === "function" ? value.bind(target) : value
         },
       })

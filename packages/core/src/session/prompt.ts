@@ -38,7 +38,6 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   /** Renders template variables for skills whose frontmatter opts in with `vars`. */
   render?: (text: string) => Effect.Effect<string>
 }) {
-  const fs = yield* FSUtil.Service
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
   const event = yield* hooks.trigger("session", "prompt", {
@@ -53,13 +52,25 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const input = event.prompt
+  const prompt = yield* materialize(event.prompt, { stage: true, render: request.render })
+  return {
+    type: "user",
+    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    delivery: event.delivery,
+  } satisfies SessionInbox.Item
+})
+
+export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
+  input: PromptInput.Prompt,
+  options: { stage: boolean; render?: (text: string) => Effect.Effect<string> },
+) {
   const files = input.files
-    ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
+    ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
     : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined
+    const fs = yield* FSUtil.Service
     const skillService = yield* Skill.Service
     const prepared = new Map<Skill.ID, Skill.Name>()
     return yield* Effect.forEach(requested, (attachment) =>
@@ -72,7 +83,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
         prepared.set(skill.id, skill.name)
         const instructions = yield* skillService.instructions(skill.id)
         const files = yield* skillService.files(skill.id)
-        const content = skill.vars && request.render ? yield* request.render(instructions) : instructions
+        const content = skill.vars && options.render ? yield* options.render(instructions) : instructions
         return {
           id: skill.id,
           name: skill.name,
@@ -82,21 +93,12 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       }),
     )
   })
-  return {
-    type: "user",
-    payload: SessionInbox.UserPayload.make({
-      text: input.text,
-      agents: input.agents,
-      files,
-      skills: selected?.length ? selected : undefined,
-      metadata: event.metadata,
-    }),
-    delivery: event.delivery,
-  } satisfies SessionInbox.Item
+  return { text: input.text, agents: input.agents, files, skills: selected?.length ? selected : undefined }
 })
 
 const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (
   input: PromptInput.FileAttachment,
+  stage: boolean,
 ) {
   // Stored blob bytes were normalized when first admitted, so a `media:` ref re-admits them unchanged.
   const ref = Schema.decodeUnknownOption(SessionStored.Ref)(input.uri)
@@ -114,21 +116,27 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
   const label = attachmentLabel(input)
   const resolved = input.uri.startsWith("data:")
     ? {
-        bytes: yield* decodeDataURL(input.uri, label),
+        ...(yield* decodeDataURL(input.uri, label)),
         source: input.source ?? { type: "inline" as const },
         start: undefined,
         end: undefined,
         name: undefined,
         mime: undefined,
+        declared: input.uri.slice(5, input.uri.indexOf(",")).split(";")[0].trim().toLowerCase(),
       }
-    : yield* readFileAttachment(input.uri)
+    : { ...(yield* readFileAttachment(input.uri)), base64: undefined }
   if (resolved.bytes.byteLength > MAX_ATTACHMENT_BYTES)
     return yield* new AttachmentError({
       uri: label,
       message: `Attachment exceeds the ${MAX_ATTACHMENT_BYTES} byte limit: ${label}`,
     })
 
-  const mime = resolved.mime ?? Mime.detect(resolved.bytes)
+  const detected = resolved.mime ?? Mime.detect(resolved.bytes)
+  const fileName = resolved.name ?? input.name
+  const mime =
+    detected === "application/octet-stream"
+      ? fallbackMime(resolved.declared, fileName ? FSUtil.mimeType(fileName) : undefined)
+      : detected
   const content =
     mime === "text/plain" && resolved.start !== undefined
       ? Buffer.from(
@@ -139,8 +147,12 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
             .join("\n"),
         )
       : resolved.bytes
-  const normalized = yield* normalizeImageAttachment(input, Buffer.from(content).toString("base64"), mime)
-  return FileAttachment.create({
+  const base64 =
+    content === resolved.bytes && resolved.base64 !== undefined
+      ? resolved.base64
+      : Buffer.from(content).toString("base64")
+  const normalized = yield* normalizeImageAttachment(input, base64, mime)
+  const attachment = FileAttachment.create({
     data: normalized.data,
     mime: normalized.mime,
     source: resolved.source,
@@ -148,6 +160,8 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     description: input.description,
     mention: input.mention,
   })
+  if (stage) yield* SessionBlob.stage(attachment)
+  return attachment
 })
 
 const normalizeImageAttachment = Effect.fn("SessionPrompt.normalizeImageAttachment")(function* (
@@ -212,6 +226,7 @@ const readFileAttachment = Effect.fn("SessionPrompt.readFileAttachment")(functio
       end: undefined,
       name: path.basename(target),
       mime: "application/x-directory",
+      declared: undefined,
     }
   }
   if (info.type !== "File") return yield* new AttachmentError({ uri, message: `Attachment is not a file: ${uri}` })
@@ -223,7 +238,15 @@ const readFileAttachment = Effect.fn("SessionPrompt.readFileAttachment")(functio
   const bytes = yield* fs
     .readFile(target)
     .pipe(Effect.mapError(() => new AttachmentError({ uri, message: `Unable to read attachment: ${uri}` })))
-  return { bytes, source: { type: "uri" as const, uri }, start, end, name: path.basename(target), mime: undefined }
+  return {
+    bytes,
+    source: { type: "uri" as const, uri },
+    start,
+    end,
+    name: path.basename(target),
+    mime: undefined,
+    declared: undefined,
+  }
 })
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -240,10 +263,11 @@ function decodeDataURL(uri: string, label: string) {
       if (comma === -1) throw new Error("Invalid data URL")
       const metadata = uri.slice(5, comma)
       const payload = uri.slice(comma + 1)
-      if (!metadata.split(";").some((part) => part.toLowerCase() === "base64")) return decodePercentPayload(payload)
+      if (!metadata.split(";").some((part) => part.toLowerCase() === "base64"))
+        return { bytes: decodePercentPayload(payload), base64: undefined }
       const bytes = Buffer.from(payload, "base64")
       if (bytes.toString("base64") !== payload) throw new Error("Non-canonical base64")
-      return bytes
+      return { bytes, base64: payload }
     },
     catch: () => new AttachmentError({ uri: label, message: `Invalid attachment data URL: ${label}` }),
   })
@@ -278,6 +302,21 @@ function decodePercentPayload(payload: string) {
   }
   flush()
   return Buffer.from(bytes)
+}
+
+// Unrecognized bytes take the client's declared type, then the file extension's. Sniffing already recognizes every image,
+// PDF and UTF-8 text the session can use, so those labels are not trusted on bytes it rejected.
+function fallbackMime(...candidates: Array<string | undefined>) {
+  return (
+    candidates.find(
+      (mime) =>
+        mime &&
+        mime !== "application/octet-stream" &&
+        !mime.startsWith("image/") &&
+        mime !== "application/pdf" &&
+        !Mime.isTextual(mime),
+    ) ?? "application/octet-stream"
+  )
 }
 
 function positiveInt(value: string | null) {

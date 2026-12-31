@@ -5,7 +5,7 @@
   [36mopencode login [flags] [<target>][0m
 
 [1mARGUMENTS[0m
-  [32mtarget[0m [2mstring[0m    Integration ID, name, or well-known provider URL[2m (optional)[0m
+  [32mtarget[0m [2mstring[0m    Integration ID, name, well-known provider URL, or claude-code[2m (optional)[0m
 
 [1mFLAGS[0m
   [32m--method[0m [2mstring[0m    Authentication method ID

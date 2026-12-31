@@ -2,11 +2,13 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import { define } from "@opencode/plugin/effect/plugin"
 import { expiresInSeconds } from "./expires.js"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
+import { Model } from "../../model.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
@@ -23,6 +25,10 @@ const clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 const issuer = "https://auth.openai.com"
 const callbackBindAttempts = 10
 const callbackBindRetryDelay = 200
+
+export const CallbackBindRetryDelay = Context.Reference<number>("@opencode/OpenAI/CallbackBindRetryDelay", {
+  defaultValue: () => callbackBindRetryDelay,
+})
 const pollingSafetyMargin = 3000
 const codexBaseURL = "https://chatgpt.com/backend-api/codex"
 const browserMethodID = Integration.MethodID.make("chatgpt-browser")
@@ -32,11 +38,6 @@ const headlessMethodID = Integration.MethodID.make("chatgpt-headless")
 const codexDisallowed = new Set(["gpt-5.6"])
 // The image models the Codex client generates and edits with on the Codex login.
 const codexImageModels = new Set(["gpt-image-2"])
-
-type Pkce = {
-  verifier: string
-  challenge: string
-}
 
 type TokenResponse = {
   id_token: string
@@ -62,12 +63,12 @@ const browser = (app: App.Info, integrationID: Integration.ID) =>
     method: {
       id: browserMethodID,
       type: "oauth",
-      label: "Codex browser (legacy)",
+      label: "Codex browser",
     },
     authorize: () =>
       Effect.gen(function* () {
-        const pkce = yield* Effect.promise(generatePKCE)
-        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)).buffer)
+        const pkce = yield* OauthLoopback.pkce()
+        const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
         // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
         const { createServer } = yield* Effect.promise(() => import("node:http"))
@@ -77,7 +78,7 @@ const browser = (app: App.Info, integrationID: Integration.ID) =>
             response.writeHead(404).end("Not found")
             return
           }
-          const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+          const error = url.searchParams.get("error_description") || url.searchParams.get("error")
           const value = url.searchParams.get("code")
           if (error) {
             Deferred.doneUnsafe(code, Exit.fail(new Error(error)))
@@ -129,21 +130,23 @@ function callbackPorts() {
 
 function listen(server: Server) {
   const { primary, fallback } = callbackPorts()
-  return bind(server, primary).pipe(
-    Effect.as(primary),
-    Effect.catchIf(addressInUse, () =>
-      cancel(primary).pipe(
-        Effect.ignore,
-        Effect.andThen(Effect.sleep(callbackBindRetryDelay)),
-        Effect.andThen(bindWithRetry(server, primary, callbackBindAttempts - 1)),
-        Effect.as(primary),
-        Effect.catchIf(addressInUse, () =>
-          bindWithRetry(server, fallback, callbackBindAttempts).pipe(
-            Effect.as(fallback),
-            Effect.catchIf(addressInUse, () =>
-              Effect.fail(
-                new Error(
-                  `OpenAI browser login needs local port ${primary} or ${fallback}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+  return Effect.flatMap(CallbackBindRetryDelay, (retryDelay) =>
+    bind(server, primary).pipe(
+      Effect.as(primary),
+      Effect.catchIf(addressInUse, () =>
+        cancel(primary).pipe(
+          Effect.ignore,
+          Effect.andThen(Effect.sleep(retryDelay)),
+          Effect.andThen(bindWithRetry(server, primary, callbackBindAttempts - 1, retryDelay)),
+          Effect.as(primary),
+          Effect.catchIf(addressInUse, () =>
+            bindWithRetry(server, fallback, callbackBindAttempts, retryDelay).pipe(
+              Effect.as(fallback),
+              Effect.catchIf(addressInUse, () =>
+                Effect.fail(
+                  new Error(
+                    `OpenAI browser login needs local port ${primary} or ${fallback}, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.`,
+                  ),
                 ),
               ),
             ),
@@ -154,11 +157,11 @@ function listen(server: Server) {
   )
 }
 
-function bindWithRetry(server: Server, port: number, attempts: number): Effect.Effect<void, Error> {
+function bindWithRetry(server: Server, port: number, attempts: number, retryDelay: number): Effect.Effect<void, Error> {
   return bind(server, port).pipe(
     Effect.catchIf(
       (error) => addressInUse(error) && attempts > 1,
-      () => Effect.sleep(callbackBindRetryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1))),
+      () => Effect.sleep(retryDelay).pipe(Effect.andThen(bindWithRetry(server, port, attempts - 1, retryDelay))),
     ),
   )
 }
@@ -208,7 +211,7 @@ const headless = (app: App.Info, integrationID: Integration.ID) =>
     method: {
       id: headlessMethodID,
       type: "oauth",
-      label: "Codex device code (legacy)",
+      label: "Codex device code",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -241,7 +244,11 @@ const headless = (app: App.Info, integrationID: Integration.ID) =>
                 const data = (yield* Effect.tryPromise({
                   try: async () =>
                     JSON.parse(
-                      await readBoundedResponseText(response, oauthMaxResponseBytes, () => new Error(`OAuth response exceeded ${oauthMaxResponseBytes} bytes`)),
+                      await readBoundedResponseText(
+                        response,
+                        oauthMaxResponseBytes,
+                        () => new Error(`OAuth response exceeded ${oauthMaxResponseBytes} bytes`),
+                      ),
                     ),
                   catch: (cause) => cause,
                 })) as {
@@ -325,21 +332,26 @@ export const OpenAIPlugin = define({
           })
         })
         yield* ctx.model.transform((models) => {
+          if (!chatgpt) return
           for (const model of models.list(ids.providerID)) {
             // ChatGPT-plan tokens only authorize codex-eligible models, and the
             // subscription covers usage, so hide the rest and zero the cost.
             models.update(model.providerID, model.id, (draft) => {
-              if (!chatgpt) return
+              const apiID = draft.modelID ?? draft.id
               if (plan.current) {
-                if (plan.current.has(draft.id)) draft.cost = []
-                else draft.enabled = false
+                if (!plan.current.has(draft.id)) {
+                  draft.enabled = false
+                  return
+                }
+                const modalities = plan.current.get(draft.id)
+                if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+                draft.cost = []
                 return
               }
               if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
                 draft.enabled = false
                 return
               }
-              const apiID = draft.modelID ?? draft.id
               if (draft.type === "image") {
                 if (codexImageModels.has(apiID)) draft.cost = []
                 else draft.enabled = false
@@ -381,7 +393,7 @@ export const OpenAIPlugin = define({
           Effect.sync(() => {
             delete evt.options.maxTokens
           })
-        for (const name of ["context", "compaction"] as const)
+        for (const name of ["context", "compaction", "generate"] as const)
           yield* ctx.session.hook(name, omitOutputLimit, { providerID: ids.providerID })
         yield* ProviderRefresh.onSwitch(
           ids.integrationID,
@@ -396,7 +408,7 @@ function headers(contentType: string, app: App.Info) {
   return { "Content-Type": contentType, "User-Agent": App.useragent(app) }
 }
 
-function exchange(code: string, redirect: string, pkce: Pkce, app: App.Info) {
+function exchange(code: string, redirect: string, pkce: OauthLoopback.Pkce, app: App.Info) {
   return request<TokenResponse>(`${issuer}/oauth/token`, {
     method: "POST",
     headers: headers("application/x-www-form-urlencoded", app),
@@ -463,18 +475,7 @@ function credential(methodID: Integration.MethodID, tokens: TokenResponse) {
   })
 }
 
-async function generatePKCE(): Promise<Pkce> {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-  const verifier = Array.from(crypto.getRandomValues(new Uint8Array(43)), (byte) => chars[byte % chars.length]).join("")
-  const challenge = base64UrlEncode(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)))
-  return { verifier, challenge }
-}
-
-function base64UrlEncode(buffer: ArrayBuffer) {
-  return Buffer.from(buffer).toString("base64url")
-}
-
-function authorizeURL(redirect: string, pkce: Pkce, state: string) {
+function authorizeURL(redirect: string, pkce: OauthLoopback.Pkce, state: string) {
   return `${issuer}/oauth/authorize?${new URLSearchParams({
     response_type: "code",
     client_id: clientID,

@@ -95,8 +95,12 @@ export const Plugin = define({
               : []),
           ]
         : []
-      for (const file of new Set(candidates)) {
-        const updates = yield* watcher.subscribe({ path: file, type: "file" })
+      for (const [directory, files] of Map.groupBy(candidates, (file) => path.dirname(file))) {
+        const updates = yield* watcher.subscribe({
+          path: directory,
+          type: "entries",
+          names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
+        })
         yield* updates.pipe(Stream.runForEach(publish), Effect.forkScoped({ startImmediately: true }))
       }
 
@@ -126,7 +130,7 @@ export const Plugin = define({
       // Relative patterns search upward from the location to the project root. Without
       // project discovery they resolve against the global config directory instead.
       const match = Effect.fn("ConfigInstructionPlugin.match")(function* (source: string) {
-        const expanded = source.startsWith("~/") ? path.join(global.home, source.slice(2)) : source
+        const expanded = FSUtil.expandHome(source, global.home)
         const options = { absolute: true, include: "file", dot: true } as const
         if (path.isAbsolute(expanded)) {
           // Keep literal directories working as before. When no literal parent exists, treat
@@ -277,7 +281,7 @@ export const Plugin = define({
               loaded.current.type === "available" ? loaded.current.files.map((item) => item.path) : "unavailable",
           })
         },
-        (effect, ..._args: [file?: string]) => lock.withPermit(effect),
+        (effect, _file?: string) => lock.withPermit(effect),
       )
 
       // Editor saves arrive as bursts of watcher events; settle before rescanning once. Subscribe
@@ -385,7 +389,9 @@ export function resolveInstructionRedirect(current: string, location: string): s
   if (destination.protocol !== "http:" && destination.protocol !== "https:")
     throw new Error(`instruction url redirect to unsupported protocol: ${destination.protocol}`)
   if (isLocalOrPrivateHost(destination.hostname) && !isLocalOrPrivateHost(new URL(current).hostname))
-    throw new Error(`instruction url redirect to a local or private destination is not allowed: ${destination.hostname}`)
+    throw new Error(
+      `instruction url redirect to a local or private destination is not allowed: ${destination.hostname}`,
+    )
   if (new URL(current).protocol === "https:" && destination.protocol === "http:")
     throw new Error(`instruction url redirect from https to http is not allowed: ${destination.toString()}`)
   return destination.toString()
@@ -451,7 +457,8 @@ function expandIPv6(host: string): number[] | undefined {
     for (const part of side.split(":")) {
       if (part.includes(".")) {
         const v4 = part.split(".").map(Number)
-        if (v4.length !== 4 || v4.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return undefined
+        if (v4.length !== 4 || v4.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255))
+          return undefined
         groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3])
       } else {
         if (!/^[0-9a-fA-F]{1,4}$/.test(part)) return undefined

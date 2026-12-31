@@ -53,6 +53,7 @@ const eolBytes = new TextEncoder().encode(EOL)
 export async function streamResponseBody(
   response: Response,
   write: (chunk: Uint8Array) => void | Promise<void>,
+  sink?: NodeJS.WritableStream,
 ): Promise<{ bytes: number; endsWithEol: boolean }> {
   let bytes = 0
   let tail = new Uint8Array(0)
@@ -75,6 +76,9 @@ export async function streamResponseBody(
     }
   } else {
     const reader = response.body.getReader()
+    // A stream such as `/api/event` never ends on its own, so stop reading once the output closes (`| head -1`).
+    const stop = () => void reader.cancel().catch(() => {})
+    sink?.once("error", stop).once("close", stop)
     try {
       for (;;) {
         const { done, value } = await reader.read()
@@ -89,11 +93,14 @@ export async function streamResponseBody(
       // streaming into nowhere, then surface the original failure.
       await reader.cancel().catch(() => undefined)
       throw error
+    } finally {
+      sink?.off("error", stop).off("close", stop)
     }
   }
   return {
     bytes,
-    endsWithEol: bytes > 0 && tail.byteLength === eolBytes.length && tail.every((byte, index) => byte === eolBytes[index]),
+    endsWithEol:
+      bytes > 0 && tail.byteLength === eolBytes.length && tail.every((byte, index) => byte === eolBytes[index]),
   }
 }
 
@@ -178,6 +185,7 @@ export async function fetchApi(
   body: string | undefined,
   write: (chunk: Uint8Array) => void | Promise<void>,
   timeoutMs = API_REQUEST_TIMEOUT_MS,
+  sink?: NodeJS.WritableStream,
 ) {
   const signal = AbortSignal.timeout(timeoutMs)
   try {
@@ -187,7 +195,7 @@ export async function fetchApi(
       body,
       signal,
     })
-    const output = await streamResponseBody(response, write)
+    const output = await streamResponseBody(response, write, sink)
     return { response, output }
   } catch (cause) {
     if (signal.aborted) throw new Error(`Timed out after ${timeoutMs}ms waiting for ${request.method} ${request.path}`)
@@ -207,54 +215,77 @@ export default Runtime.handler(
     const headers = new Headers(Service.headers(endpoint))
     for (const header of input.header) {
       const index = header.indexOf(":")
-      if (index < 1) return yield* Effect.fail(new Error(`Invalid header, expected name:value: ${header}`))
+      if (index < 1) return yield* Effect.fail(new Error("Invalid header, expected name:value"))
       headers.set(header.slice(0, index).trim(), header.slice(index + 1).trim())
     }
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
     const { response, output } = yield* Effect.tryPromise(() =>
-      fetchApi(endpoint, request, headers, body, async (chunk) => {
-        // Respect stdout backpressure: when the write buffer is full,
-        // wait for it to drain before streamResponseBody reads more.
-        if (!process.stdout.write(chunk)) {
-          // Wait for drain, but settle on error/close too: a consumer that
-          // closes its pipe early emits EPIPE/close and never drains (and
-          // the global stdout handler in index.ts swallows EPIPE), so a
-          // drain-only wait would hang the handler forever. Rejecting here
-          // makes streamResponseBody cancel the response read.
-          await new Promise<void>((resolve, reject) => {
-            const cleanup = () => {
-              process.stdout.off("drain", onDrain)
-              process.stdout.off("error", onError)
-              process.stdout.off("close", onClose)
-            }
-            const onDrain = () => {
-              cleanup()
-              resolve()
-            }
-            const onError = (error: Error) => {
-              cleanup()
-              reject(error)
-            }
-            const onClose = () => {
-              cleanup()
-              reject(new Error("stdout closed before it drained"))
-            }
-            process.stdout.once("drain", onDrain)
-            process.stdout.once("error", onError)
-            process.stdout.once("close", onClose)
-          })
-        }
-      }),
+      fetchApi(
+        endpoint,
+        request,
+        headers,
+        body,
+        (chunk) => writeChunk(process.stdout, chunk),
+        API_REQUEST_TIMEOUT_MS,
+        process.stdout,
+      ),
     )
-    if (output.bytes > 0 && !output.endsWithEol) process.stdout.write(EOL)
+    endLine(process.stdout, output, process.stdout.isTTY === true)
     if (!response.ok) {
       process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
       process.exitCode = 1
     }
   }),
 )
+
+// Write each chunk as it arrives so streaming responses such as `/api/event` show up before they end. A missing final
+// newline is only added for a terminal, so output redirected to a file or pipe (e.g. a `/api/fs/read` download) is
+// written byte for byte.
+export async function writeBody(
+  body: ReadableStream<Uint8Array> | null,
+  output: NodeJS.WritableStream,
+  newline = true,
+) {
+  if (!body) return
+  endLine(output, await streamResponseBody(new Response(body), (chunk) => writeChunk(output, chunk), output), newline)
+}
+
+function endLine(output: NodeJS.WritableStream, written: { bytes: number; endsWithEol: boolean }, newline: boolean) {
+  if (newline && written.bytes > 0 && !written.endsWithEol && output.writable) output.write(EOL)
+}
+
+// Respect output backpressure: when the write buffer is full, wait for it to drain before streamResponseBody reads
+// more.
+async function writeChunk(output: NodeJS.WritableStream, chunk: Uint8Array) {
+  if (output.write(chunk) || !output.writable) return
+  // Wait for drain, but settle on error/close too: a consumer that closes its pipe early emits EPIPE/close and never
+  // drains (and the global stdout handler in index.ts swallows EPIPE), so a drain-only wait would hang the handler
+  // forever. Rejecting here makes streamResponseBody cancel the response read.
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      output.off("drain", onDrain)
+      output.off("error", onError)
+      output.off("close", onClose)
+    }
+    const onDrain = () => {
+      cleanup()
+      resolve()
+    }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    const onClose = () => {
+      cleanup()
+      reject(new Error("stdout closed before it drained"))
+    }
+    output.once("drain", onDrain)
+    output.once("error", onError)
+    output.once("close", onClose)
+  })
+}
 
 export function resolveOperation(spec: OpenApi, operationID: string, params: Record<string, string>) {
   for (const [path, operations] of Object.entries(spec.paths ?? {})) {

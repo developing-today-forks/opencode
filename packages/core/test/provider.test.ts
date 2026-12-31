@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
 import { ConfigMigrateV1 } from "@opencode/core/v1/config/migrate"
-import { ai } from "@opencode/ai/effect"
-import { compileRequest } from "@opencode/ai/testing"
+import { ai, type Model } from "@opencode/ai/effect"
+import { compileRequest } from "../../ai/test/lib/testing"
+import { ProviderPackages } from "@opencode/core/provider-packages"
+import { check } from "../script/provider-packages.js"
 
 describe("Provider timeouts (#972)", () => {
   test("passes valid timeouts through unchanged, including the largest honourable one", () => {
@@ -42,6 +47,20 @@ describe("Provider timeouts (#972)", () => {
 })
 
 describe("Provider", () => {
+  test("generated provider package registry matches @opencode/ai", async () => {
+    expect(await check()).toEqual([])
+  })
+
+  test("derives auth, provider/api metadata, and legacy aliases from ProviderPackages", () => {
+    expect(ProviderPackages.get("@opencode/ai/providers/google-vertex/transcriptions")?.auth).toBe("access-token")
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/anthropic")).toBe(true)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/amazon-bedrock")).toBe(false)
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google-vertex/gemini")).toBe(false)
+    expect(ProviderPackages.get("@opencode/ai/providers/openai-compatible-responses")?.api).toBe("responses")
+    expect(ProviderPackages.load("@opencode-ai/ai/providers/openai")).toBeFunction()
+    expect(ProviderPackages.usesAPIKeyAuth("@opencode/ai/providers/google/images")).toBe(false)
+  })
+
   test("bundles every native provider entrypoint that exports model()", async () => {
     const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
     const entrypoints = await Promise.all(
@@ -54,43 +73,48 @@ describe("Provider", () => {
         }),
     )
     const packages = entrypoints.filter((specifier) => specifier !== undefined).toSorted()
+    // Core keeps loading removed hyphenated paths mapped onto their replacement entrypoints.
+    const legacy = ["@opencode/ai/providers/openai-compatible-responses"]
 
     expect(packages.filter((specifier) => !Provider.builtinPackages.has(specifier))).toEqual([])
-    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual(packages)
-    for (const specifier of packages) {
+    expect(Array.from(Provider.builtinPackages).toSorted()).toEqual([...packages, ...legacy].toSorted())
+    for (const specifier of [...packages, ...legacy]) {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
     }
   })
 
-  test("loads every @opencode/ai entrypoint the bundled models.dev snapshot names", async () => {
-    const manifest = await Bun.file(path.join(import.meta.dir, "../../ai/package.json")).json()
-    const snapshot: Record<
-      string,
-      { models?: Record<string, { api?: Record<string, { sdk?: { opencodeai?: string } }> }> }
-    > = await Bun.file(path.join(import.meta.dir, "../src/models-dev/snapshot.txt")).json()
+  test("loads every @opencode/ai entrypoint core routes from the bundled models.dev snapshot", async () => {
+    const snapshots = await Effect.runPromise(
+      ModelsDev.decodeSnapshot(await Bun.file(path.join(import.meta.dir, "../src/models-dev/snapshot.txt")).text()),
+    )
+    // Only what routing keeps: models whose entrypoint this build can't load are skipped, not listed.
     const specifiers = new Set(
-      Object.values(snapshot)
-        .flatMap((provider) => Object.values(provider.models ?? {}))
-        // A transcription model's `transcriptions` API names the entrypoint its caller loads, not a Provider package.
-        .flatMap((model) =>
-          Object.entries(model.api ?? {}).flatMap(([name, api]) => (name === "transcriptions" ? [] : [api])),
-        )
-        .map((api) => api.sdk?.opencodeai)
+      snapshots
+        .flatMap((snapshot) => [snapshot.info.package, ...snapshot.models.map((model) => model.package)])
         .filter((specifier): specifier is string => specifier?.startsWith("@opencode/ai/") === true),
     )
-    // `@opencode/ai` exports no protocol entrypoints, so Core skips the APIs that name them.
-    const protocolOnly = new Set(["@opencode/ai/protocols/openai-decisions"])
 
-    expect(
-      [...specifiers].filter(
-        (specifier) =>
-          !protocolOnly.has(specifier) && !(`.${specifier.slice("@opencode/ai".length)}` in manifest.exports),
-      ),
-    ).toEqual([])
-    expect([...specifiers].filter((specifier) => !Provider.builtinPackages.has(specifier)).toSorted()).toEqual(
-      [...protocolOnly].filter((specifier) => specifiers.has(specifier)),
-    )
+    expect([...specifiers].filter((specifier) => !Provider.builtinPackages.has(specifier)).toSorted()).toEqual([])
+    for (const specifier of specifiers) {
+      const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
+      expect(loaded.model).toBeFunction()
+    }
+  })
+
+  test("retries a provider package whose earlier load failed", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opencode-provider-"))
+    const file = path.join(dir, "provider.mjs")
+    const specifier = pathToFileURL(file).href
+    try {
+      const failed = await Effect.runPromiseExit(Provider.loadPackage(specifier))
+      expect(failed._tag).toBe("Failure")
+      await Bun.write(file, "export function model() {}")
+      const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
+      expect(loaded.model).toBeFunction()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   test("keeps loading the hyphenated provider paths existing configs reference", async () => {
@@ -179,7 +203,9 @@ describe("Provider", () => {
       "muse-spark-1.3",
       Provider.nativeSettings({ apiKey: "fixture", options: { reasoning_effort: "high" } }),
     )
-    const compiled = await Effect.runPromise(compileRequest(ai.request({ model, prompt: "Hi" })))
+    const compiled = await Effect.runPromise(
+      compileRequest(ai.request({ model: model as Model<"language">, prompt: "Hi" })),
+    )
     expect((compiled.body as { reasoning?: { effort?: string } }).reasoning?.effort).toBe("high")
   })
 
@@ -189,7 +215,9 @@ describe("Provider", () => {
       "gemini-3.8-flash",
       Provider.nativeSettings({ accessToken: "fixture-token", options: { reasoning_effort: "low" } }),
     )
-    const compiled = await Effect.runPromise(compileRequest(ai.request({ model, prompt: "Hi" })))
+    const compiled = await Effect.runPromise(
+      compileRequest(ai.request({ model: model as Model<"language">, prompt: "Hi" })),
+    )
     const body = compiled.body as {
       model?: string
       request?: { generationConfig?: { thinkingConfig?: { thinkingLevel?: string } } }
@@ -215,9 +243,13 @@ describe("Provider", () => {
 
     const loaded = await Effect.runPromise(Provider.loadPackage("@opencode/ai/providers/google"))
     const model = loaded.model("gemini-3.1-flash", Provider.nativeSettings({ apiKey: "fixture", ...variant?.settings }))
-    const compiled = await Effect.runPromise(compileRequest(ai.request({ model, prompt: "Hi" })))
-    expect((compiled.body as { generationConfig?: { thinkingConfig?: { thinkingLevel?: string } } }).generationConfig
-      ?.thinkingConfig?.thinkingLevel).toBe("high")
+    const compiled = await Effect.runPromise(
+      compileRequest(ai.request({ model: model as Model<"language">, prompt: "Hi" })),
+    )
+    expect(
+      (compiled.body as { generationConfig?: { thinkingConfig?: { thinkingLevel?: string } } }).generationConfig
+        ?.thinkingConfig?.thinkingLevel,
+    ).toBe("high")
   })
 
   test("inherits shared and loose settings without provider-only policies", () => {

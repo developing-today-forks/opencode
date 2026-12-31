@@ -76,7 +76,10 @@ export const validateProvenance = Effect.fn("DatabaseMigration.validateProvenanc
     return { status: "foreign", reason: "Database is not empty and has no session table" }
   }
   if (!names.has("project")) {
-    return { status: "foreign", reason: "Database has a session table without OpenCode project table; refusing foreign database" }
+    return {
+      status: "foreign",
+      reason: "Database has a session table without OpenCode project table; refusing foreign database",
+    }
   }
 
   const projectCols = new Set(
@@ -87,13 +90,11 @@ export const validateProvenance = Effect.fn("DatabaseMigration.validateProvenanc
   }
 
   const sessionCols = new Set(
-    (
-      yield* db.all<{ name: string }>(
-        sessionTable === "session_v2"
-          ? sql`SELECT name FROM pragma_table_info('session_v2')`
-          : sql`SELECT name FROM pragma_table_info('session')`,
-      )
-    ).map((col) => col.name),
+    (yield* db.all<{ name: string }>(
+      sessionTable === "session_v2"
+        ? sql`SELECT name FROM pragma_table_info('session_v2')`
+        : sql`SELECT name FROM pragma_table_info('session')`,
+    )).map((col) => col.name),
   )
   if (!SESSION_COLUMNS.every((col) => sessionCols.has(col))) {
     return { status: "foreign", reason: `Database ${sessionTable} table does not match OpenCode schema` }
@@ -169,6 +170,14 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
   })
 }
 
+// SessionSearchIndex creates runtime session_search* triggers and the
+// session_search_source view outside migrations on session_v2, session_message,
+// and session_part. Any migration that rebuilds or renames those tables, or
+// drops/renames an indexed column, must drop all session_search* triggers and
+// views first (otherwise Linux/Windows fail with legacy_alter_table = OFF, and
+// macOS silently orphans the remaining triggers with legacy_alter_table = ON).
+// SessionSearchIndex.ensure detects the missing objects and recreates/rebuilds
+// the index on next startup.
 export function applyOnly(db: Database, input: Migration[]) {
   return Effect.gen(function* () {
     yield* db.run(

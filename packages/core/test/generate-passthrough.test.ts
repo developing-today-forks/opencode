@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
-import { AI, LanguageModel, Message } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { App } from "@opencode/core/app"
+import { noIdentities } from "./fixture/identity"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { languageModel } from "../../ai/test/lib/model"
+import { AI, Message, type Model as AIModel } from "@opencode/ai/effect"
+import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
 import { CohereChat } from "@opencode/ai/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Generate } from "@opencode/core/generate"
@@ -93,7 +96,7 @@ const messagesSSE = (text: string) =>
   )
 
 /** A Generate service wired to a fake provider endpoint that records every outbound body. */
-const setup = (runtime: LanguageModel, respond: (body: string, index: number) => Response) => {
+const setup = (runtime: AIModel<"language">, respond: (body: string, index: number) => Response) => {
   const bodies: string[] = []
   const http = Layer.succeed(
     HttpClient.HttpClient,
@@ -105,7 +108,7 @@ const setup = (runtime: LanguageModel, respond: (body: string, index: number) =>
       }),
     ),
   )
-  const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+  const native = AI.layer.pipe(Layer.provide(http))
   const aisdk = Layer.mock(AISDK.Service, {
     hook: {
       sdk: () => Effect.die("unused"),
@@ -113,17 +116,31 @@ const setup = (runtime: LanguageModel, respond: (body: string, index: number) =>
     },
     model: () => Effect.succeed(runtime),
   })
-  const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-  const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer))))
+  const resolver = ModelResolver.layer.pipe(
+    Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk, noIdentities)),
+  )
+  const it = testEffect(
+    Generate.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          App.layer(),
+          resolver,
+          native,
+          Layer.mock(Model.Service, {}),
+          Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http)),
+        ),
+      ),
+    ),
+  )
   return { it, bodies }
 }
 
-const chatRuntime = LanguageModel.make({
+const chatRuntime = languageModel({
   id: "gemini",
   provider: "test-provider",
   api: OpenAIChat.api.with({ baseURL: "https://example.test/v1" }),
 })
-const messagesRuntime = LanguageModel.make({
+const messagesRuntime = languageModel({
   id: "gemini",
   provider: "test-provider",
   api: AnthropicMessages.api.with({ baseURL: "https://example.test/v1" }),
@@ -136,16 +153,14 @@ const capturing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     ModelRouteLog.setSink((event) => {
       if (event.kind === "attempt") attempts.push(event.row)
     })
-    const value = yield* effect.pipe(
-      Effect.ensuring(Effect.sync(() => ModelRouteLog.setSink(undefined))),
-    )
+    const value = yield* effect.pipe(Effect.ensuring(Effect.sync(() => ModelRouteLog.setSink(undefined))))
     return { value, attempts }
   })
 
 // ------------------------------------------------------------ dialect detection
 
-const resolvedWith = (api: LanguageModel["api"]): Resolved => ({
-  model: LanguageModel.make({
+const resolvedWith = (api: Parameters<typeof languageModel>[0]["api"]): Resolved => ({
+  model: languageModel({
     id: "gemini",
     provider: "test-provider",
     api: api.with({ baseURL: "https://example.test/v1" }),
@@ -315,10 +330,13 @@ const rawChat = `{"model":"gemini", "stream":true,  "messages":[{"role":"user","
 {
   const { it, bodies } = setup(chatRuntime, (body, index) =>
     index === 0
-      ? new Response(JSON.stringify({ error: { message: "unknown field: vendor_extension", type: "invalid_request_error" } }), {
-          status: 400,
-          headers: { "content-type": "application/json" },
-        })
+      ? new Response(
+          JSON.stringify({ error: { message: "unknown field: vendor_extension", type: "invalid_request_error" } }),
+          {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          },
+        )
       : chatSSE("OK"),
   )
   it.effect("retries once through translation when the provider rejects the verbatim shape", () =>

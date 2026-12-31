@@ -1,6 +1,6 @@
 export * as SessionRunnerRetry from "./retry.js"
 
-import { AIError, TransportError, type StreamEvent } from "@opencode/ai/effect"
+import { AIError, type StreamEvent } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
@@ -87,7 +87,11 @@ export const routeBudget = (): RouteBudget => {
       Effect.map((ms) => (ms <= delay ? timeError : attempts >= MAX_ROUTE_ATTEMPTS ? attemptError : undefined)),
     )
   const start: RouteBudget["start"] = elapsedClock.pipe(
-    Effect.tap((now) => Effect.sync(() => { deadline ??= now + Duration.toMillis(ROUTE_RETRY_WINDOW) })),
+    Effect.tap((now) =>
+      Effect.sync(() => {
+        deadline ??= now + Duration.toMillis(ROUTE_RETRY_WINDOW)
+      }),
+    ),
     Effect.asVoid,
   )
   const within: RouteBudget["within"] = (effect) =>
@@ -100,10 +104,11 @@ export const routeBudget = (): RouteBudget => {
     )
   const stop = (error: SessionError.Error) =>
     new AIError({
-      reason: new TransportError({
+      reason: new AIError.Network({
         transport: "http",
         operation: "request",
         code: "RetryBudgetExceeded",
+        delivery: "rejected",
         message: error.message,
       }),
     })
@@ -120,10 +125,12 @@ export const routeBudget = (): RouteBudget => {
         return source.pipe(
           Stream.interruptWhen(
             Effect.sleep(ms).pipe(
-              Effect.andThen(Effect.suspend(() => {
-                state.expired = true
-                return Effect.fail(stop(timeError))
-              })),
+              Effect.andThen(
+                Effect.suspend(() => {
+                  state.expired = true
+                  return Effect.fail(stop(timeError))
+                }),
+              ),
             ),
           ),
         )
