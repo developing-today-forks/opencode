@@ -5,7 +5,7 @@ import { HttpContext, Message, ai } from "../src/effect.js"
 import { RequestExecutor } from "../src/route/executor.js"
 import { WebSocketTransport } from "../src/route/transport/index.js"
 import { OpenAI } from "../src/providers/openai.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
@@ -31,7 +31,7 @@ it.effect("completes buffered generation when its finish usage observer throws",
     expect(inputs).toEqual([5])
     expect(Message.text(response.message)).toBe("Hello back")
     expect(response.usage?.inputTokens).toBe(5)
-  }).pipe(Effect.provide(TestLLM.testLayer())),
+  }).pipe(Effect.provide(TestLLM.layer())),
 )
 
 const limited = dynamicResponse((input) =>
@@ -168,15 +168,14 @@ describe("StreamOptions.onResponse over the websocket transport", () => {
           "x-ratelimit-reset-requests": "30s",
         },
       })
-      const executor = WebSocketTransport.makeDirect({
-        open: () =>
-          Effect.succeed({
-            http: handshake,
-            sendText: () => Effect.void,
-            messages: Stream.empty,
-            close: Effect.void,
-          }),
-      })
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({
+          http: handshake,
+          send: () => Effect.void,
+          receive: Stream.empty,
+          close: Effect.void,
+        }),
+      )
       const execution = yield* executor.execute({
         id: "exchange",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
@@ -199,9 +198,9 @@ describe("StreamOptions.onResponse over the websocket transport", () => {
 
   it.effect("carries nothing when the handshake exposes no response metadata", () =>
     Effect.gen(function* () {
-      const executor = WebSocketTransport.makeDirect({
-        open: () => Effect.succeed({ sendText: () => Effect.void, messages: Stream.empty, close: Effect.void }),
-      })
+      const executor = WebSocketTransport.makeDirect(() =>
+        Effect.succeed({ send: () => Effect.void, receive: Stream.empty, close: Effect.void }),
+      )
       const execution = yield* executor.execute({
         id: "exchange",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises"
+import { collect } from "../../ai/src/loop"
 import path from "node:path"
 import { expect } from "bun:test"
-import { ai, StreamEvent, type TextResponse } from "@opencode/ai/effect"
+import { StreamEvent, type TextResponse } from "@opencode/ai/effect"
 import { Generate, type CompletionInput } from "@opencode/core/generate"
 import { Embeddings, type EmbedInput } from "@opencode/core/embeddings"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -19,7 +20,7 @@ const events = [
 ]
 /** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
 const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
-  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  const collected = Effect.runSync(collect(Stream.fromIterable(events)))
   return {
     message: collected.message,
     finish: collected.finish,
@@ -38,6 +39,8 @@ const fake = makeLocationNode({
     Generate.Service.of({
       image: () => Effect.die("unused"),
       decisions: () => Effect.die("unused"),
+      transcription: () => Effect.die("unused"),
+      speech: () => Effect.die("unused"),
       video: {
         start: () => Effect.die("unused"),
         status: () => Effect.die("unused"),

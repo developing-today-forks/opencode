@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolDefinition } from "../../src/effect.js"
@@ -31,7 +32,7 @@ it.effect("Vibe route points at the binary's endpoint", () =>
   Effect.gen(function* () {
     const request = ai.request({ model, prompt: "Hello" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(model.api, { request, body: compiled.body }).toString()
+    const url = (yield* Endpoint.render(internal(model.api), { request, body: compiled.body })).toString()
     expect(url).toBe("https://api.mistral.ai/v1/chat/completions")
   }),
 )
@@ -292,10 +293,9 @@ it.effect("absent credential fails with the not-signed-in guidance, before any r
     const unsigned = Vibe.configure({
       sources: { env: {}, readFile: () => undefined, keyringLookup: async () => undefined },
     }).model("mistral-vibe-cli-latest")
-    const result = yield* ai.generate(ai.request({ model: unsigned, prompt: "hi" })).pipe(
-      Effect.provide(fixedResponse(sseEvents(chunk({ content: "unreachable" }, "stop")))),
-      Effect.result,
-    )
+    const result = yield* ai
+      .generate(ai.request({ model: unsigned, prompt: "hi" }))
+      .pipe(Effect.provide(fixedResponse(sseEvents(chunk({ content: "unreachable" }, "stop")))), Effect.result)
     expect(result._tag).toBe("Failure")
     if (result._tag === "Failure") expect(JSON.stringify(result.failure)).toContain("vibe --setup")
   }),

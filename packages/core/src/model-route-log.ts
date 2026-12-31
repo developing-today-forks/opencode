@@ -1,13 +1,32 @@
 export * as ModelRouteLog from "./model-route-log.js"
 
 import { createHash } from "node:crypto"
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm"
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm"
 import { alias } from "drizzle-orm/sqlite-core"
 import { Effect, Layer, Queue } from "effect"
 import { AIError, type HttpContext, type Usage } from "@opencode/ai/effect"
 import type { Model } from "@opencode/schema/model"
 import { SessionUsage } from "./session/usage.js"
-import { RequestExecutor, type StreamOptions } from "@opencode/ai/internal"
+import { legacyNames } from "./session/legacy-names.js"
+import type { StreamOptions } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ModelRouteLimits } from "./model-route-limits.js"
 import { Text } from "./util/text.js"
@@ -139,7 +158,14 @@ export const accounting = (
     const counts = usage.map((value) => (value ? bucket(value) : undefined))
     if (counts.length && counts.every((count) => count !== undefined)) return counts.reduce((a, b) => a + b, 0)
   }
-  const costs = usage.map((value) => SessionUsage.ledgerCost(value ?? undefined, catalog ?? []))
+  const costs = usage.map((value) =>
+    SessionUsage.ledgerCost(
+      value === null
+        ? undefined
+        : { ...value, cost: value.cost === undefined ? undefined : { usd: value.cost, source: "provider" as const } },
+      catalog ?? [],
+    ),
+  )
   // A known subtotal isn't the price of the whole request when any finish lacks evidence.
   const cost =
     costs.length && costs.every((value) => value !== undefined) ? costs.reduce((a, b) => a + b, 0) : undefined
@@ -372,6 +398,13 @@ const redactBody = (body: string) =>
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[REDACTED]")
     .replace(/(\b[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:)[^\s/@]+@/g, "$1[REDACTED]@")
 
+/** The ledger keeps the reason names it has always stored, which its reports and demotion replay query. */
+const ledgerTag = (reason: Record<string, unknown>) => {
+  if (typeof reason._tag !== "string") return undefined
+  // A name that is no current reason tag, such as one read back from the ledger, maps to nothing and is kept.
+  return (legacyNames(reason as unknown as AIError["reason"]) as { tag?: string }).tag ?? reason._tag
+}
+
 export const failureFields = (reason: unknown, options?: { readonly captureBody?: boolean }) => {
   const value = (reason ?? {}) as Record<string, unknown>
   const http = value.http as { status?: unknown; headers?: unknown } | undefined
@@ -392,7 +425,7 @@ export const failureFields = (reason: unknown, options?: { readonly captureBody?
         }
       : undefined
   return {
-    error_tag: typeof value._tag === "string" ? value._tag : undefined,
+    error_tag: ledgerTag(value),
     error_code: typeof value.code === "string" ? value.code : undefined,
     error_status: typeof http?.status === "number" ? http.status : undefined,
     error_message: typeof value.message === "string" ? value.message : undefined,

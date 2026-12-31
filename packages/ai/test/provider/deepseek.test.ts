@@ -79,10 +79,10 @@ describe("DeepSeek provider", () => {
       expect(response.text).toBe("")
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
       expect(response.finish.raw).toBe("tool_calls")
-      expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
         deepseek: { reasoningField: "reasoning_content" },
       })
-      expect(response.usage?.providerMetadata).toEqual({
+      expect(response.usage?.native).toEqual({
         deepseek: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 },
       })
     }),
@@ -98,9 +98,7 @@ describe("DeepSeek provider", () => {
         prompt_cache_miss_tokens: 7,
         completion_tokens_details: { reasoning_tokens: 4 },
       }
-      const response = yield* generateResponse(
-        ai.request({ id: "req_deepseek_2", model, prompt: "Say hello." }),
-      ).pipe(
+      const response = yield* generateResponse(ai.request({ id: "req_deepseek_2", model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -120,7 +118,7 @@ describe("DeepSeek provider", () => {
       expect(response.usage?.nonCachedInputTokens).toBe(7)
       expect(response.usage?.reasoningTokens).toBe(4)
       expect(response.usage?.totalTokens).toBe(18)
-      expect(response.usage?.providerMetadata).toEqual({ deepseek: usage })
+      expect(response.usage?.native).toEqual({ deepseek: usage })
     }),
   )
 

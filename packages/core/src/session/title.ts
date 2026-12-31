@@ -2,7 +2,6 @@ export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { AI, AIError, Message, SystemPart, type Usage } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Context, Data, DateTime, Effect, Exit, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -23,8 +22,8 @@ import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
 
 const MAX_LENGTH = 100
-const MAX_CONTEXT_LENGTH = 8_000
-const MAX_FIRST_MESSAGE_LENGTH = 2_000
+const MAX_CONTEXT_LENGTH = 16_000
+const MAX_FIRST_MESSAGE_LENGTH = 10_000
 // The title moved on while the model was naming it; the newer title wins.
 class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
 
@@ -45,7 +44,7 @@ export const truncateRecentContextText = (recent: string, budget: number) => Tex
 
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
 const messagePrompt = (text: string, currentTitle?: string) =>
-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+  `Here is the first message of the conversation:\n\n<message>\n${TextBoundary.head(text, MAX_FIRST_MESSAGE_LENGTH)}\n</message>\n\n${
     currentTitle
       ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
       : "Reply with only the title."
@@ -66,13 +65,13 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
-    // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
-    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // Generations in flight per session, with the renames committed meanwhile (even ones that keep the same text).
+    const inFlight = new Map<SessionSchema.ID, Set<{ renames: number }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
       Effect.sync(() =>
         inFlight.get(event.data.sessionID)?.forEach((watch) => {
-          watch.renamed = true
+          watch.renames++
         }),
       ),
     )
@@ -141,7 +140,7 @@ export const layer = Layer.effect(
         releaseProbeClaim(input.model)
         return prepared.event.result
       }
-      const metadataKey = Api.record(prepared.request.model.api).metadataKey ?? prepared.request.model.provider
+      const metadataKey = prepared.request.model.api.metadataKey ?? prepared.request.model.provider
       // The attempt clock starts when the request is ready to send, so preparation time
       // (plugin hooks) never lands in the health samples (#1486), mirroring the runner.
       const startedAt = Date.now()
@@ -160,11 +159,11 @@ export const layer = Layer.effect(
         (snapshot) =>
           ModelRoute.observeRateLimit(input.model.ref, snapshot, Date.now(), input.model.routing?.credentialID),
       )
-      yield* llm.stream(prepared.request, observed.options(prepared.options)).pipe(
+      yield* llm.stream(prepared.request, observed.options({ ...prepared.options, retry: false })).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
           if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
-            const phase = event.providerMetadata?.[metadataKey]?.phase
+            const phase = event.native?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
@@ -179,12 +178,15 @@ export const layer = Layer.effect(
           }
           return Effect.void
         }),
-        Effect.catchTag("AI.Error", (cause) =>
-          Effect.sync(() => {
-            failed = true
-            error = cause
-          }),
-        ),
+        Effect.catchTag("AI.Error", (cause) => {
+          failed = true
+          error = cause
+          return Effect.logWarning("session title generation failed", {
+            sessionID: input.session.id,
+            model: input.model.ref,
+            cause,
+          })
+        }),
         Effect.onInterrupt(() =>
           Effect.sync(() => {
             interrupted = true
@@ -195,12 +197,15 @@ export const layer = Layer.effect(
         ),
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            const tokens = observed.done(interrupted ? "interrupted" : failed || Exit.isFailure(exit) ? "failure" : "success", {
-              failure: error ?? (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined),
-              outputStarted: chunks.length > 0,
-              tokens: usage?.tokens,
-              usage: rawUsage,
-            })
+            const tokens = observed.done(
+              interrupted ? "interrupted" : failed || Exit.isFailure(exit) ? "failure" : "success",
+              {
+                failure: error ?? (Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined),
+                outputStarted: chunks.length > 0,
+                tokens: usage?.tokens,
+                usage: rawUsage,
+              },
+            )
             ModelRoute.recordUsage(input.model.ref, tokens)
           }),
         ),
@@ -220,7 +225,7 @@ export const layer = Layer.effect(
         // A context-overflow rejection is request-specific, not model ill-health: the
         // runner excludes it from health accounting (runner/step.ts), so the title path
         // does too — the claim is released below instead of benching a healthy target.
-        if (!interrupted && failed && !(error instanceof AIError && error.details.kind === "context-overflow"))
+        if (!interrupted && failed && !(error instanceof AIError && error.reason._tag === "ContextOverflow"))
           ModelRoute.failed(
             routing.target,
             routing.policy,
@@ -262,7 +267,7 @@ export const layer = Layer.effect(
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const watch = { renamed: false }
+          const watch = { renames: 0 }
           inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
           return watch
         }),
@@ -314,9 +319,8 @@ export const layer = Layer.effect(
       // as the fallback, its claim already settled inside attempt and this is a no-op.
       if (selection.primary) releaseProbeClaim(selection.primary)
       if (!title) return
-      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || watch.renames > 0 || current.title !== session.title || current.title === truncate(title)) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
@@ -324,7 +328,8 @@ export const layer = Layer.effect(
             sessionID: session.id,
             title: truncate(title),
           },
-          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+          // Projectors run before this hook in the same transaction, so this rename is the only one when nothing else renamed the session; other session events are not a rename.
+          { commit: () => (watch.renames === 1 ? Effect.void : Effect.fail(new TitleChanged())) },
         )
         .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
     }, Effect.scoped)

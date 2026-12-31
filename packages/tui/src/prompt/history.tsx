@@ -1,13 +1,19 @@
 import path from "path"
+import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
+import { readdir, rm, stat } from "node:fs/promises"
+import { pathToFileURL } from "node:url"
 import { measureEditText, type WidthMethod } from "@opentui/core"
-import { onMount } from "solid-js"
+import { onMount, useContext } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import type { PromptInput } from "@opencode/schema"
 import type { Types } from "effect"
+import { ClientContext } from "../context/client"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
+import { readText } from "../util/persistence"
 import { createJsonlFile, mergeLoadedEntries } from "./jsonl"
 import { promptOffsetIndex } from "./display"
+import { keptVideoExtension } from "../component/prompt/local-attachment"
 
 export type PastedText = {
   text: string
@@ -18,8 +24,10 @@ export type PastedText = {
   }
 }
 
-// `path` is the local file a pasted attachment was read from. It stays in the TUI.
-export type PromptFile = Types.DeepMutable<PromptInput.FileAttachment> & { path?: string }
+// `path` is the local file a pasted attachment was read from. `server` is the origin of the server whose machine a
+// `file:` uri without a path or an `@` mention names a file on, recorded when history or the stash keeps it, and "" for
+// an entry written before that. Both stay in the TUI.
+export type PromptFile = Types.DeepMutable<PromptInput.FileAttachment> & { path?: string; server?: string }
 
 export type PromptInfo = Types.DeepMutable<Pick<PromptInput.Prompt, "text" | "agents" | "skills">> & {
   files?: PromptFile[]
@@ -127,6 +135,108 @@ export function removePrompt(
   }
 }
 
+/** Where history and the stash keep the videos they were given as bytes. */
+export function promptMediaDirectory(state: string) {
+  return path.join(state, "prompt-media")
+}
+
+/** The identity history and the stash record a server's files under: its URL's origin, or "" when it has none. */
+export function promptServer(url: string | undefined) {
+  return (url && URL.parse(url)?.origin) || ""
+}
+
+// History and the stash never keep an image's or a video's bytes. One keeps its local file as a `file://` uri, and one
+// without a file gets one under `state` now, so an entry written right after a restore has it too. Sending reads it again. A
+// server's own file keeps the server it came from, `server` unless it was recalled from another.
+export function persistablePrompt(prompt: PromptInfo, state: string, server: string): PromptInfo {
+  return {
+    ...prompt,
+    files: prompt.files?.map((file) => {
+      if (isServerFile(file)) return { ...file, server: file.server ?? server }
+      const video = /^data:((?:video|image)\/[^;,]+);base64,/.exec(file.uri)
+      if (!video) return file
+      // A kept file pruned since the bytes were read back is written again from them.
+      const gone = file.path && path.dirname(file.path) === promptMediaDirectory(state) && !existsSync(file.path)
+      const local =
+        (gone ? undefined : file.path) ??
+        writeVideo(promptMediaDirectory(state), file.uri.slice(video[0].length), video[1]!)
+      return local ? { ...file, uri: pathToFileURL(local).href, path: local } : file
+    }),
+  }
+}
+
+// A `file:` uri without a local path or an `@` mention: a file the server read from its own machine.
+function isServerFile(file: PromptFile) {
+  return file.uri.startsWith("file:") && !file.path && !file.mention?.text.startsWith("@")
+}
+
+// Named for its content, written once. A file that cannot be written keeps its bytes rather than being dropped.
+function writeVideo(directory: string, base64: string, mime: string) {
+  const bytes = Buffer.from(base64, "base64")
+  const file = path.join(directory, Bun.SHA256.hash(bytes, "hex") + keptVideoExtension(mime))
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`
+  try {
+    if (existsSync(file)) {
+      touch(file)
+      return file
+    }
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(temporary, bytes)
+    renameSync(temporary, file)
+    return file
+  } catch {
+    void rm(temporary, { force: true }).catch(() => {})
+    return undefined
+  }
+}
+
+/**
+ * Restarts the grace window of each kept video `prompt` names, for a prompt put back in the composer: the stash entry
+ * it came from may have been the last to name them.
+ */
+export function keepPromptMedia(prompt: PromptInfo, state: string) {
+  prompt.files?.forEach((file) => {
+    if (file.path && path.dirname(file.path) === promptMediaDirectory(state)) touch(file.path)
+  })
+}
+
+// Long enough for a draft in another window to reach history or the stash.
+const PROMPT_MEDIA_GRACE_MS = 24 * 60 * 60 * 1000
+
+function touch(file: string) {
+  const now = new Date()
+  try {
+    utimesSync(file, now, now)
+  } catch {}
+}
+
+/**
+ * Deletes the kept videos that no history or stash entry names. A file is named for its content, so its name in either
+ * file's text is a reference. A file written within the grace window may belong to another window's draft and stays,
+ * and nothing is deleted when either file cannot be read.
+ */
+export async function prunePromptMedia(state: string) {
+  const directory = promptMediaDirectory(state)
+  const names = await readdir(directory).catch(() => [])
+  if (names.length === 0) return
+  const [history, stash] = await Promise.all(
+    ["prompt-history.jsonl", "prompt-stash.jsonl"].map((name) =>
+      readText(path.join(state, name)).catch((error) => (error?.code === "ENOENT" ? "" : undefined)),
+    ),
+  )
+  if (history === undefined || stash === undefined) return
+  await Promise.all(
+    names
+      .filter((name) => !history.includes(name) && !stash.includes(name))
+      .map(async (name) => {
+        const file = path.join(directory, name)
+        const info = await stat(file).catch(() => undefined)
+        if (!info?.isFile() || Date.now() - info.mtimeMs < PROMPT_MEDIA_GRACE_MS) return
+        await rm(file, { force: true }).catch(() => {})
+      }),
+  )
+}
+
 export const MAX_HISTORY_ENTRIES = 50
 
 export function parsePromptHistory(text: string) {
@@ -153,23 +263,29 @@ export function parsePromptInfo(value: unknown): PromptInfo | undefined {
   if (!value || typeof value !== "object") return
   const input = value as Record<string, unknown>
   if (typeof input.text !== "string" || !Array.isArray(input.pasted)) return
-  return input as PromptInfo
+  const prompt = input as PromptInfo
+  // Every TUI on this machine shares these files, whatever server it talks to, so a server's file keeps where it came
+  // from, unknown for an entry written before that was recorded.
+  return {
+    ...prompt,
+    files: prompt.files?.map((file) => (isServerFile(file) ? { ...file, server: file.server ?? "" } : file)),
+  }
 }
 
 const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimpleContext({
   name: "PromptHistory",
   init: () => {
     const paths = useTuiPaths()
+    const client = useContext(ClientContext)
     const historyPath = path.join(paths.state, "prompt-history.jsonl")
     const file = createJsonlFile<PromptInfo>({
       file: historyPath,
+      // The same file key and lock directory as the Rust TUI.
       locks: path.join(paths.state, "locks"),
       parse: parsePromptHistory,
       serialize: (entries) => (entries.length > 0 ? entries.map((line) => JSON.stringify(line)).join("\n") + "\n" : ""),
     })
-
-    const [store, setStore] = createStore({ history: [] as PromptInfo[] })
-
+    const loaded = Promise.withResolvers<void>()
     onMount(async () => {
       // Rewrite valid retained entries to self-heal corruption and enforce the limit.
       // The rewrite re-reads under the file lock, so entries another TUI
@@ -186,28 +302,44 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
         "history",
         mergeLoadedEntries(lines, [...store.history], (entry) => JSON.stringify(entry), MAX_HISTORY_ENTRIES),
       )
+      await prunePromptMedia(paths.state)
+      loaded.resolve()
     })
 
+    const [store, setStore] = createStore({ history: [] as PromptInfo[] })
+
+    // Trim what the file holds now, never this terminal's cached list, so a full history keeps what other terminals
+    // saved since this one loaded. Returns whether an entry was dropped.
+    async function persist(entry: PromptInfo) {
+      let trimmed = false
+      await file.update((current) => {
+        if (isDuplicateEntry(current.at(-1), entry)) return undefined
+        trimmed = current.length >= MAX_HISTORY_ENTRIES
+        return [...current, entry].slice(-MAX_HISTORY_ENTRIES)
+      })
+      return trimmed
+    }
+
     return {
+      /** Settles once the entries are read and the kept videos none of them name are pruned. */
+      loaded: loaded.promise,
       get entries() {
         return store.history
       },
+      /** Returns once the entry is written, and the kept videos it no longer names are pruned. */
       append(item: PromptInfo) {
-        const entry = structuredClone(unwrap(item))
-        if (isDuplicateEntry(store.history.at(-1), entry)) return
+        const entry = structuredClone(persistablePrompt(unwrap(item), paths.state, promptServer(client?.url)))
+        if (isDuplicateEntry(store.history.at(-1), entry)) return Promise.resolve()
         setStore(
           produce((draft) => {
             draft.history.push(entry)
-            if (draft.history.length > MAX_HISTORY_ENTRIES) {
-              draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
-            }
+            if (draft.history.length > MAX_HISTORY_ENTRIES) draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
           }),
         )
 
-        file
-          .update((current) => {
-            if (isDuplicateEntry(current.at(-1), entry)) return undefined
-            return [...current, entry].slice(-MAX_HISTORY_ENTRIES)
+        return persist(entry)
+          .then(async (rewritten) => {
+            if (rewritten) await prunePromptMedia(paths.state)
           })
           .catch(() => {})
       },
@@ -241,9 +373,10 @@ export function usePromptHistory(currentDraft = emptyPrompt) {
       return restored
     },
     reset,
+    loaded: history.loaded,
     append(item: PromptInfo) {
       reset()
-      history.append(item)
+      return history.append(item)
     },
   }
 }

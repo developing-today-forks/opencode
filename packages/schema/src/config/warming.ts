@@ -10,7 +10,7 @@ export class Info extends Schema.Class<Info>("Config.Warming")({
   interval: Schema.Union([Schema.Literal("auto"), Schema.DurationFromString])
     .annotate({
       description:
-        'Idle time between keep-alive requests (default: "auto"). "auto" uses 90% of the model\'s cache.ttl, or 4 minutes when it has none.',
+        'Idle time between keep-alive requests (default: "auto"). "auto" warms models with explicit prompt caching at 90% of cache.ttl (or 4 minutes when unset) and skips other models.',
     })
     .pipe(optional),
   duration: Schema.DurationFromString.annotate({

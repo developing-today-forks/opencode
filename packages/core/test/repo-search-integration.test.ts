@@ -45,7 +45,7 @@ import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { Cause, Deferred, Duration, Effect, Layer, Queue, Schema, Stream } from "effect"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
-import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
+import PROMPT_DEEPSEEK from "../src/plugin/system-prompt/deepseek.txt"
 import { withEnv } from "./fixture/env"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
 import { offlineModels } from "./fixture/models"
@@ -636,6 +636,10 @@ describeSearch("repo_search full Instance acceptance", () => {
           expect(buildNames.includes(RepoSearchTool.name)).toBe(withOffered)
           expect(exploreNames.includes(RepoSearchTool.name)).toBe(withOffered)
 
+          // No prompt template places tool guidance, so an offered tool's line follows whichever prompt applies.
+          const guided = (prompt: string) =>
+            withOffered ? `${prompt}\n\n${SessionSystemPrompt.REPO_SEARCH_GUIDANCE}` : prompt
+
           const cases = [
             {
               label: "gpt",
@@ -643,17 +647,15 @@ describeSearch("repo_search full Instance acceptance", () => {
               modelID: "gpt-5",
               initial: SessionSystemPrompt.make(buildNames),
               tools: buildTools,
-              expected: SessionSystemPrompt.render(PROMPT_GPT, buildNames),
+              expected: guided(SessionSystemPrompt.render(PROMPT_GPT)),
             },
             {
-              label: "kimi",
+              label: "deepseek",
               agent: Agent.defaultID,
-              modelID: "kimi-k2",
+              modelID: "deepseek-v4",
               initial: SessionSystemPrompt.make(buildNames),
               tools: buildTools,
-              expected: withOffered
-                ? `${SessionSystemPrompt.render(PROMPT_KIMI, buildNames)}\n\n${SessionSystemPrompt.REPO_SEARCH_GUIDANCE}`
-                : SessionSystemPrompt.render(PROMPT_KIMI, buildNames),
+              expected: guided(SessionSystemPrompt.render(PROMPT_DEEPSEEK)),
             },
             {
               label: "explore",

@@ -221,6 +221,9 @@ const makeLayer = (options: Options = {}) =>
       }
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
+      // A terminal's session never changes, so commands such as typed input need not look it up each time:
+      // on Linux the daemon answers `get` by scanning /proc for the foreground process.
+      const sessions = new Map<Pty.ID, Session.ID>()
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
@@ -236,8 +239,13 @@ const makeLayer = (options: Options = {}) =>
         const parsed = parseID(id)
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pty") return yield* new NotFoundError({ ptyID: id })
-        return withOrigin(toInfo(found))
+        if (found?.mode !== "pty") {
+          sessions.delete(id)
+          return yield* new NotFoundError({ ptyID: id })
+        }
+        const info = withOrigin(toInfo(found))
+        sessions.set(id, info.sessionID)
+        return info
       })
 
       const create = Effect.fn("PersistentPty.create")(function* (
@@ -277,6 +285,7 @@ const makeLayer = (options: Options = {}) =>
         const created = toInfo(response.process)
         if (input.origin !== undefined) origins.set(created.id, input.origin)
         const terminal = withOrigin(created)
+        sessions.set(terminal.id, terminal.sessionID)
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       })
@@ -284,10 +293,16 @@ const makeLayer = (options: Options = {}) =>
       // Sends a terminal command that answers "ok" and optionally marks the terminal as its session's current one.
       const command = (id: Pty.ID, op: string, body: object, select = true) =>
         Effect.gen(function* () {
-          const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const known = sessions.get(id)
+          const sessionID = known ?? (yield* get(id)).sessionID
+          const response = yield* request(daemon, { op, id: fromID(id), ...body }).pipe(
+            // The daemon refuses a terminal it no longer has; look it up so that surfaces as NotFoundError.
+            Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+              known === undefined ? Effect.fail(error) : get(id).pipe(Effect.andThen(Effect.fail(error))),
+            ),
+          )
           if (response.type !== "ok") return yield* unexpected(response)
-          if (select) current.set(terminal.sessionID, id)
+          if (select) current.set(sessionID, id)
         })
 
       const write = Effect.fn("PersistentPty.write")((id: Pty.ID, data: string, attachmentID?: string) =>
@@ -368,6 +383,7 @@ const makeLayer = (options: Options = {}) =>
         if (response.type !== "ok") return yield* unexpected(response)
         origins.delete(id)
         if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
+        sessions.delete(id)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined
       })
@@ -380,6 +396,7 @@ const makeLayer = (options: Options = {}) =>
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
         origins.clear()
+        sessions.clear()
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })

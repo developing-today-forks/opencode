@@ -253,7 +253,7 @@ test.skipIf(!catchesSigterm)(
     // Boot the successor before stopping so registering it does not race the accelerated grace window.
     const successor = fixture.spawn("controlled")
     await fixture.waitForStarts(1)
-    const stopping = run(stop({ file: registration }, { stopPollAttempts: 50 }))
+    const stopping = run(stop({ file: registration }, { stopTimeout: 1_000 }))
 
     try {
       await fixture.waitForFile(registration + ".unregistered")
@@ -455,6 +455,14 @@ test("reports a contender terminated by a signal", async () => {
       }),
     ),
   ).rejects.toThrow(/Server process (terminated by|exited with code)/)
+})
+
+test.skipIf(process.platform === "win32")("points an illegal instruction at the CPU requirements", async () => {
+  await using fixture = await serviceFixture()
+  await expect(
+    // A shell, not the Bun fixture: Bun's crash handler intercepts SIGILL.
+    run(ensure({ file: fixture.registration, version: "test", command: ["sh", "-c", "kill -ILL $$"] })),
+  ).rejects.toThrow(/terminated by SIGILL\. .*#illegal-instruction-at-startup/)
 })
 
 test("reports a slow contender that eventually fails", async () => {

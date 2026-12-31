@@ -6,9 +6,10 @@ import {
   RGBA,
   TextareaRenderable,
   type CliRenderer,
+  type Clock,
   type RootRenderable,
 } from "@opentui/core"
-import { createTestRenderer } from "@opentui/core/testing"
+import { createTestRenderer, ManualClock } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
 import type { FormInfo } from "@opencode/client/promise"
@@ -173,10 +174,12 @@ async function renderFooter(
     onFormReply?: (input: unknown) => void
     miniSettings?: MiniSettings
     mono?: boolean
+    clock?: Clock
     onStatus?: (status: string) => void
     onMiniSettingChange?: (change: MiniSettingChange) => void
     queuedPrompts?: FooterQueuedPrompt[]
     onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
+    findFiles?: (query: string) => Promise<string[]>
   } = {},
 ) {
   const [view, setView] = createSignal<FooterView>(input.view ?? { type: "prompt" })
@@ -192,7 +195,7 @@ async function renderFooter(
       <Keymap.Provider config={config}>
         <RunFooterView
           directory={() => "/tmp"}
-          findFiles={async () => []}
+          findFiles={input.findFiles ?? (async () => [])}
           agents={() => input.agents ?? []}
           references={() => []}
           commands={() => input.commands ?? []}
@@ -240,7 +243,13 @@ async function renderFooter(
         <Harness />
       </box>
     ),
-    { width: input.width ?? 100, height: input.height ?? 8, kittyKeyboard: true, exitOnCtrlC: false },
+    {
+      width: input.width ?? 100,
+      height: input.height ?? 8,
+      kittyKeyboard: true,
+      exitOnCtrlC: false,
+      clock: input.clock,
+    },
   )
 
   return {
@@ -634,8 +643,10 @@ test("direct footer preserves a partial multi-field form draft across permission
           status: "running",
         },
       ],
-      details: {}, permissions: [], forms: []
-    }
+      details: {},
+      permissions: [],
+      forms: [],
+    },
   })
 
   try {
@@ -1478,6 +1489,26 @@ test("undo leaves the queue and input alone when cancellation fails", async () =
   }
 })
 
+test("mini applies the current line range to a file suggestion while a lookup is pending", async () => {
+  let pending = false
+  const app = await renderFooter({
+    // Once `pending` is set, lookups never resolve.
+    findFiles: () => (pending ? new Promise<string[]>(() => {}) : Promise.resolve(["notes.txt"])),
+  })
+  try {
+    await app.renderOnce()
+    await app.mockInput.typeText("explain @notes.txt#1")
+    await app.waitForFrame((frame) => frame.includes("@notes.txt#1"))
+    pending = true
+    app.mockInput.pressKey("2")
+    app.mockInput.pressTab()
+    await app.renderOnce()
+    expect(app.renderer.currentFocusedEditor?.plainText).toBe("explain @notes.txt#12 ")
+  } finally {
+    app.cleanup()
+  }
+})
+
 test("undo retains mentioned files when the prompt is sent again", async () => {
   const submitted: RunPrompt[] = []
   const app = await renderFooter({
@@ -2252,11 +2283,14 @@ test("configured agent color paints the label, prompt rail, and working marker",
 })
 
 test("spinner repaints keep the prompt instance, cursor state, and footer height stable", async () => {
+  const clock = new ManualClock()
   const app = await renderFooter({
     tuiConfig: createTuiResolvedConfig({ animations: true }),
     state: { phase: "running" },
+    clock,
   })
   try {
+    app.renderer.pause()
     await app.renderOnce()
     await app.mockInput.typeText("draft")
     await app.renderOnce()
@@ -2265,7 +2299,7 @@ test("spinner repaints keep the prompt instance, cursor state, and footer height
     const height = app.renderer.footerHeight
     const frames = new Set<string>()
     for (let index = 0; index < 8; index++) {
-      await Bun.sleep(40)
+      clock.advance(40)
       await app.renderOnce()
       expect(app.renderer.currentFocusedEditor).toBe(editor)
       expect(editor?.plainText).toBe("draft")

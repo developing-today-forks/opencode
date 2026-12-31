@@ -25,10 +25,13 @@
  *
  * RE-RUN (laptop): cd packages/server && bun run test test/facade-parity.test.ts
  */
+import { OpenAIDecisions, SystemOne as SystemOneProtocol } from "@opencode/ai/protocols"
+import { collect } from "../../ai/src/loop"
+import { bind } from "../../ai/test/lib/model"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
-import { ai, DecisionModel, StreamEvent, type TextResponse } from "@opencode/ai/effect"
+import { StreamEvent, type TextResponse } from "@opencode/ai/effect"
 import { Generate, type CompletionInput } from "@opencode/core/generate"
 import { Embeddings } from "@opencode/core/embeddings"
 import { Model } from "@opencode/core/model"
@@ -49,7 +52,7 @@ const events = [
 ]
 /** Fold a canonical event sequence into the `TextResponse` a non-streaming call returns, through the real collector. */
 const responseOf = (events: ReadonlyArray<StreamEvent>): TextResponse => {
-  const collected = Effect.runSync(ai.collect(Stream.fromIterable(events)))
+  const collected = Effect.runSync(collect(Stream.fromIterable(events)))
   return {
     message: collected.message,
     finish: collected.finish,
@@ -72,6 +75,8 @@ const fake = makeLocationNode({
     Generate.Service,
     Generate.Service.of({
       image: () => Effect.die("unused"),
+      transcription: () => Effect.die("unused"),
+      speech: () => Effect.die("unused"),
       decisions: (input) => {
         nativeDecisionCalls.push(input)
         return Effect.succeed({
@@ -101,7 +106,8 @@ const fake = makeLocationNode({
         if (mode === "quota") return Effect.fail(new Generate.QuotaError({ message: QUOTA_MESSAGE }))
         if (mode === "failure") return Effect.fail(new Generate.UnavailableError({ message: "upstream exploded" }))
         if (mode === "credits") return Effect.fail(new Generate.UnavailableError({ message: CREDIT_MESSAGE }))
-        if (mode === "selection") return Effect.fail(new Generate.ModelSelectionError({ message: "no candidate for model" }))
+        if (mode === "selection")
+          return Effect.fail(new Generate.ModelSelectionError({ message: "no candidate for model" }))
         return Effect.succeed(response)
       },
       stream: (input) => {
@@ -109,7 +115,8 @@ const fake = makeLocationNode({
         if (mode === "quota") return Stream.fail(new Generate.QuotaError({ message: QUOTA_MESSAGE }))
         if (mode === "failure") return Stream.fail(new Generate.UnavailableError({ message: "upstream exploded" }))
         if (mode === "credits") return Stream.fail(new Generate.UnavailableError({ message: CREDIT_MESSAGE }))
-        if (mode === "selection") return Stream.fail(new Generate.ModelSelectionError({ message: "no candidate for model" }))
+        if (mode === "selection")
+          return Stream.fail(new Generate.ModelSelectionError({ message: "no candidate for model" }))
         return Stream.fromIterable(events)
       },
     }),
@@ -136,7 +143,9 @@ const setup = Effect.gen(function* () {
   const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-facade-parity-")))
   const global = path.join(tmp.path, "global")
   yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-  yield* Effect.promise(() => fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ model: "base/default" })))
+  yield* Effect.promise(() =>
+    fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ model: "base/default" })),
+  )
   return yield* ServerFetch.make(
     {
       database: { path: ":memory:" },
@@ -203,31 +212,33 @@ it.live("chat streaming: role chunk, usage-bearing finish chunk, [DONE]", () =>
   }),
 )
 
-it.live("quota failure, non-streaming: 429 rate_limit_error, reset hint preserved in the message, no Retry-After header (#1441)", () =>
-  Effect.gen(function* () {
-    mode = "quota"
-    const handler = yield* setup
-    const res = yield* post(handler, "http://opencode.local/v1/chat/completions", {
-      model: "workhorse",
-      messages: [{ role: "user", content: "hi" }],
-    })
-    // Door recordings for the same upstream quota failure:
-    //   route proxy: 502 {error:{message:"leaf HTTP 429: …", type:"proxy_error"}}
-    //   muse:        429, upstream error body verbatim (rate_limit_error)
-    //   codex:       500 {error:{message:"Codex execution failed: …"}} (no type)
-    // Façade (this assertion, #1441): the design §2 quota shape —
-    // 429 with the reset hint preserved inside the message. This is a
-    // spec-conformant divergence from the route-proxy DOOR, which
-    // itself still answers 502 for the same failure (recorded above);
-    // the door side is not re-recorded, the façade follows the spec.
-    expect(res.status).toBe(429)
-    expect(res.headers.get("retry-after")).toBeNull()
-    const body = (yield* Effect.promise(() => res.json())) as { error: { message: string; type: string } }
-    expect(body.error.type).toBe("rate_limit_error")
-    expect(body.error.message).toContain("Subscription quota exhausted")
-    expect(body.error.message).toContain("resets at 2026-11-03T04:00:00Z")
-    mode = "ok"
-  }),
+it.live(
+  "quota failure, non-streaming: 429 rate_limit_error, reset hint preserved in the message, no Retry-After header (#1441)",
+  () =>
+    Effect.gen(function* () {
+      mode = "quota"
+      const handler = yield* setup
+      const res = yield* post(handler, "http://opencode.local/v1/chat/completions", {
+        model: "workhorse",
+        messages: [{ role: "user", content: "hi" }],
+      })
+      // Door recordings for the same upstream quota failure:
+      //   route proxy: 502 {error:{message:"leaf HTTP 429: …", type:"proxy_error"}}
+      //   muse:        429, upstream error body verbatim (rate_limit_error)
+      //   codex:       500 {error:{message:"Codex execution failed: …"}} (no type)
+      // Façade (this assertion, #1441): the design §2 quota shape —
+      // 429 with the reset hint preserved inside the message. This is a
+      // spec-conformant divergence from the route-proxy DOOR, which
+      // itself still answers 502 for the same failure (recorded above);
+      // the door side is not re-recorded, the façade follows the spec.
+      expect(res.status).toBe(429)
+      expect(res.headers.get("retry-after")).toBeNull()
+      const body = (yield* Effect.promise(() => res.json())) as { error: { message: string; type: string } }
+      expect(body.error.type).toBe("rate_limit_error")
+      expect(body.error.message).toContain("Subscription quota exhausted")
+      expect(body.error.message).toContain("resets at 2026-11-03T04:00:00Z")
+      mode = "ok"
+    }),
 )
 
 it.live("quota failure on the responses door, non-streaming: 429 rate_limit_error with the reset hint (#1441)", () =>
@@ -246,22 +257,27 @@ it.live("quota failure on the responses door, non-streaming: 429 rate_limit_erro
   }),
 )
 
-it.live("quota failure on the messages door, non-streaming: 429 rate_limit_error in the Anthropic envelope (#1441)", () =>
-  Effect.gen(function* () {
-    mode = "quota"
-    const handler = yield* setup
-    const res = yield* post(handler, "http://opencode.local/v1/messages", {
-      model: "workhorse",
-      max_tokens: 64,
-      messages: [{ role: "user", content: "hi" }],
-    })
-    expect(res.status).toBe(429)
-    const body = (yield* Effect.promise(() => res.json())) as { type: string; error: { message: string; type: string } }
-    expect(body.type).toBe("error")
-    expect(body.error.type).toBe("rate_limit_error")
-    expect(body.error.message).toContain("resets at 2026-11-03T04:00:00Z")
-    mode = "ok"
-  }),
+it.live(
+  "quota failure on the messages door, non-streaming: 429 rate_limit_error in the Anthropic envelope (#1441)",
+  () =>
+    Effect.gen(function* () {
+      mode = "quota"
+      const handler = yield* setup
+      const res = yield* post(handler, "http://opencode.local/v1/messages", {
+        model: "workhorse",
+        max_tokens: 64,
+        messages: [{ role: "user", content: "hi" }],
+      })
+      expect(res.status).toBe(429)
+      const body = (yield* Effect.promise(() => res.json())) as {
+        type: string
+        error: { message: string; type: string }
+      }
+      expect(body.type).toBe("error")
+      expect(body.error.type).toBe("rate_limit_error")
+      expect(body.error.message).toContain("resets at 2026-11-03T04:00:00Z")
+      mode = "ok"
+    }),
 )
 
 it.live("non-quota upstream failure, non-streaming: still 502 server_error (#1441)", () =>
@@ -353,8 +369,18 @@ it.live("attestation case over HTTP: shell/bash tools reach generation verbatim"
       model: "workhorse",
       messages: [{ role: "user", content: "run echo hi" }],
       tools: [
-        { type: "function", function: { name: "shell", description: "Run a shell command", parameters: { type: "object", properties: {} } } },
-        { type: "function", function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } } },
+        {
+          type: "function",
+          function: {
+            name: "shell",
+            description: "Run a shell command",
+            parameters: { type: "object", properties: {} },
+          },
+        },
+        {
+          type: "function",
+          function: { name: "bash", description: "Run a bash command", parameters: { type: "object", properties: {} } },
+        },
       ],
     })
     expect(res.status).toBe(200)
@@ -386,7 +412,15 @@ it.live("responses streaming: full §5 grammar over HTTP, completed output persi
     const parsed = text
       .split("\n\n")
       .filter(Boolean)
-      .map((chunk) => JSON.parse(chunk.split("\n").find((l) => l.startsWith("data: "))!.slice(6)) as Record<string, unknown>)
+      .map(
+        (chunk) =>
+          JSON.parse(
+            chunk
+              .split("\n")
+              .find((l) => l.startsWith("data: "))!
+              .slice(6),
+          ) as Record<string, unknown>,
+      )
     expect(parsed.map((data) => data.type)).toEqual([
       "response.created",
       "response.in_progress",
@@ -436,7 +470,9 @@ it.live("unknown previous_response_id: 404 with code response_not_found", () =>
     // route door 404s the whole /v1/responses path (proxy_error, no
     // code); the muse door relays whatever its upstream answers.
     expect(res.status).toBe(404)
-    const body = (yield* Effect.promise(() => res.json())) as { error: { message: string; type: string; code?: string } }
+    const body = (yield* Effect.promise(() => res.json())) as {
+      error: { message: string; type: string; code?: string }
+    }
     expect(body.error.type).toBe("invalid_request_error")
     expect(body.error.code).toBe("response_not_found")
   }),
@@ -502,7 +538,12 @@ const fakeSystemOne = makeLocationNode({
           )
         return Effect.succeed({
           answers: {
-            probe: { type: "choice", choice: "blue", probabilities: { blue: 0.8947, table: 0.1053 }, confidence: 0.6232 },
+            probe: {
+              type: "choice",
+              choice: "blue",
+              probabilities: { blue: 0.8947, table: 0.1053 },
+              confidence: 0.6232,
+            },
           },
         })
       },
@@ -550,48 +591,54 @@ const systemOneProtocols = new Map<string, string>([
 
 const setupSystemOneWithModels = (catalog: readonly Model.Info[] = systemOneCatalog) =>
   Effect.gen(function* () {
-  const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-facade-parity-systemone-")))
-  const global = path.join(tmp.path, "global")
-  yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
-  yield* Effect.promise(() => fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ model: "base/default" })))
-  const fakeModels = Layer.mock(Model.Service, {
-    catalog: () => Effect.succeed(catalog.filter((model) => (model.type ?? "chat") === "chat")),
-    available: (types) =>
-      Effect.succeed(
-        catalog.filter((model) => !model.hidden && (types === undefined || types.includes(model.type ?? "chat"))),
-      ),
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-facade-parity-systemone-")))
+    const global = path.join(tmp.path, "global")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ model: "base/default" })),
+    )
+    const fakeModels = Layer.mock(Model.Service, {
+      catalog: () => Effect.succeed(catalog.filter((model) => (model.type ?? "chat") === "chat")),
+      available: (types) =>
+        Effect.succeed(
+          catalog.filter((model) => !model.hidden && (types === undefined || types.includes(model.type ?? "chat"))),
+        ),
+    })
+    const fakeResolver = Layer.mock(ModelResolver.Service, {
+      resolveDecision: (ref) => {
+        const routeID = systemOneProtocols.get(`${ref.providerID}/${ref.id}`)
+        if (routeID === undefined) return Effect.succeed(undefined)
+        return Effect.succeed(
+          bind<"decision">(
+            (routeID === "system-one" ? SystemOneProtocol.api : OpenAIDecisions.api) as Parameters<
+              typeof bind<"decision">
+            >[0],
+            ref.providerID,
+            {
+              id: ref.id,
+            },
+          ),
+        )
+      },
+    })
+    return yield* ServerFetch.make(
+      {
+        database: { path: ":memory:" },
+        config: { directory: global },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      },
+      {
+        overrides: [
+          Generate.node.replace(fake),
+          Embeddings.node.replace(fakeEmbeddings),
+          SystemOne.node.replace(fakeSystemOne),
+          Model.node.replace(fakeModels),
+          ModelResolver.node.replace(fakeResolver),
+        ],
+      },
+    )
   })
-  const fakeResolver = Layer.mock(ModelResolver.Service, {
-    resolveDecision: (ref) => {
-      const routeID = systemOneProtocols.get(`${ref.providerID}/${ref.id}`)
-      if (routeID === undefined) return Effect.succeed(undefined)
-      return Effect.succeed(
-        DecisionModel.make({
-          id: ref.id,
-          provider: ref.providerID,
-          route: { id: routeID, generate: () => Effect.die("unused") },
-        }),
-      )
-    },
-  })
-  return yield* ServerFetch.make(
-    {
-      database: { path: ":memory:" },
-      config: { directory: global },
-      fs: { filewatcher: false },
-      models: { fetch: false },
-    },
-    {
-      overrides: [
-        Generate.node.replace(fake),
-        Embeddings.node.replace(fakeEmbeddings),
-        SystemOne.node.replace(fakeSystemOne),
-        Model.node.replace(fakeModels),
-        ModelResolver.node.replace(fakeResolver),
-      ],
-    },
-  )
-})
 
 const setupSystemOne = setupSystemOneWithModels()
 
@@ -726,7 +773,9 @@ it.live("systemone: only configured decision routes are accepted and the error m
     })
     expect(unconfiguredRoute.status).toBe(400)
     const unconfiguredBody = (yield* Effect.promise(() => unconfiguredRoute.json())) as { error: string }
-    expect(unconfiguredBody.error.split("accepted models are ")[1]).not.toContain("opencode-route/decision-not-configured")
+    expect(unconfiguredBody.error.split("accepted models are ")[1]).not.toContain(
+      "opencode-route/decision-not-configured",
+    )
   }),
 )
 
@@ -943,7 +992,10 @@ it.live("systemone: hostile model is a 400 with the door's refusal message (#241
 it.live("systemone: missing token answers the door's 401 envelope", () =>
   Effect.gen(function* () {
     const handler = yield* setupSystemOne
-    const res = yield* post(handler, "http://opencode.local/v1/systemone", { ...probeBody, state: { fake: "missing-token" } })
+    const res = yield* post(handler, "http://opencode.local/v1/systemone", {
+      ...probeBody,
+      state: { fake: "missing-token" },
+    })
     expect(res.status).toBe(401)
     const body = (yield* Effect.promise(() => res.json())) as { error: string }
     expect(body).toEqual({ error: "Missing Cloudflare AI inference API token" })
@@ -953,11 +1005,17 @@ it.live("systemone: missing token answers the door's 401 envelope", () =>
 it.live("systemone: upstream failure answers the door's status + envelope; timeout is 504", () =>
   Effect.gen(function* () {
     const handler = yield* setupSystemOne
-    const res502 = yield* post(handler, "http://opencode.local/v1/systemone", { ...probeBody, state: { fake: "upstream-502" } })
+    const res502 = yield* post(handler, "http://opencode.local/v1/systemone", {
+      ...probeBody,
+      state: { fake: "upstream-502" },
+    })
     expect(res502.status).toBe(502)
     const body502 = (yield* Effect.promise(() => res502.json())) as { error: string; details: unknown }
     expect(body502.error).toBe("Cloudflare Workers AI Clef execution failed")
-    const res504 = yield* post(handler, "http://opencode.local/v1/systemone", { ...probeBody, state: { fake: "timeout" } })
+    const res504 = yield* post(handler, "http://opencode.local/v1/systemone", {
+      ...probeBody,
+      state: { fake: "timeout" },
+    })
     expect(res504.status).toBe(504)
     const body504 = (yield* Effect.promise(() => res504.json())) as { error: string }
     expect(body504).toEqual({ error: "Cloudflare Workers AI Clef request timed out" })
@@ -976,7 +1034,6 @@ it.live("systemone: /v1/models carries the Clef floor alongside the route models
     ])
   }),
 )
-
 
 // ------------------------------------------------------------ claude-code door (#1412)
 //

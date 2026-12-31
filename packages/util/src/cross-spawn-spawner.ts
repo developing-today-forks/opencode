@@ -5,6 +5,7 @@ import { ProtectedPaths } from "./protected-paths.js"
 import {
   Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -13,6 +14,7 @@ import {
   PlatformError,
   Predicate,
   Redacted,
+  Result,
   Sink,
   Stream,
 } from "effect"
@@ -37,8 +39,6 @@ import { Teardown } from "./teardown.js"
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
 export const RELEASE_FORCE_KILL_AFTER = "3 seconds"
 
-const DEFAULT_POST_EXIT_DRAIN_MS = 1000
-
 /**
  * Milliseconds that stdout and stderr keep draining after a child exits while its pipes are still open, read once per
  * spawn. Afterwards capture stops and undelivered output is discarded, so a detached descendant that inherited the
@@ -47,9 +47,11 @@ const DEFAULT_POST_EXIT_DRAIN_MS = 1000
  * trusted command with finite output that leaves no descendant holding its pipes, such as a file inventory, since
  * such a descendant would hold completion open until `kill` or the scope closes, which restore the default bound.
  */
-export const PostExitDrainMs = Context.Reference<number | false>("@opencode/util/CrossSpawnSpawner/PostExitDrainMs", {
-  defaultValue: () => DEFAULT_POST_EXIT_DRAIN_MS,
-})
+export const PostExitDrainMs = Context.Reference<number | false | undefined>(
+  "@opencode/util/CrossSpawnSpawner/PostExitDrainMs",
+  // Unset takes `CaptureDeadline`.
+  { defaultValue: () => undefined },
+)
 
 // Process groups of running children. Exiting without stopping them (a shutdown deadline, a second signal, a
 // crash) would orphan them, so a synchronous exit hook kills whatever is left.
@@ -67,7 +69,7 @@ const killGroups = () =>
 const unwrap = (value: string | Redacted.Redacted<string>): string =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value
 
-/** Merge process environment overrides using the host platform's deletion rules. */
+/** Merge process environment overrides using the host platform's name-matching rules. */
 export const mergeEnvironment = (
   inherited: NodeJS.ProcessEnv,
   overrides: ChildProcess.CommandOptions["env"],
@@ -76,19 +78,14 @@ export const mergeEnvironment = (
 ): Record<string, string | undefined> | undefined => {
   if (overrides === undefined) return extendEnv ? inherited : undefined
   const result: Record<string, string | undefined> = extendEnv ? { ...inherited } : {}
+  // Windows ignores case in variable names. A child given two spellings keeps only one, which could be the host's.
+  if (isWindows) {
+    const names = new Set(Object.keys(overrides).map((name) => name.toUpperCase()))
+    for (const name of Object.keys(result)) if (names.has(name.toUpperCase())) delete result[name]
+  }
   for (const [key, value] of Object.entries(overrides)) {
-    if (value === undefined) {
-      if (isWindows) {
-        const normalized = key.toLowerCase()
-        for (const inheritedKey of Object.keys(result)) {
-          if (inheritedKey.toLowerCase() === normalized) delete result[inheritedKey]
-        }
-      } else {
-        delete result[key]
-      }
-    } else {
-      result[key] = unwrap(value)
-    }
+    if (value === undefined) delete result[key]
+    else result[key] = unwrap(value)
   }
   return result
 }
@@ -437,7 +434,14 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const closed = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      const proc = launch(file, command.args.map(unwrap), opts)
+      // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
+      // which can't pass it on.
+      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      if (Result.isFailure(launched)) {
+        resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
+        return
+      }
+      const proc = launched.success
       let settle = () => {}
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
@@ -498,7 +502,7 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
         // A caller that opted out for finite output gets the default deadline back once termination is requested, so
         // `kill` and scope release still finish when a descendant holds the pipes.
         if (drain === false) yield* Deferred.await(terminating)
-        const deadline = drain === false ? DEFAULT_POST_EXIT_DRAIN_MS : drain
+        const deadline = typeof drain === "number" ? drain : yield* CaptureDeadline
         if ((yield* Effect.timeoutOption(Deferred.await(closed), deadline))._tag === "Some") return
         yield* Deferred.succeed(stopOutput, undefined)
         discard(proc.stdout)
@@ -752,6 +756,19 @@ const layer: Layer.Layer<ChildProcessSpawner, never, FileSystem.FileSystem | Pat
   ChildProcessSpawner,
   makeCrossSpawnSpawner,
 )
+
+export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/CrossSpawnSpawner/CaptureDeadline", {
+  defaultValue: () => "1 second",
+})
+
+/** Spawns a process through `cross-spawn` for callers that need a raw `ChildProcess` (such as Windows `.cmd`/`.bat` launchers). */
+export function spawn(
+  command: string,
+  args: readonly string[],
+  options: NodeChildProcess.SpawnOptions,
+): NodeChildProcess.ChildProcess {
+  return launch(command, args, options)
+}
 
 export const node = makeGlobalNode({ service: ChildProcessSpawner, layer, deps: [filesystem, path] })
 

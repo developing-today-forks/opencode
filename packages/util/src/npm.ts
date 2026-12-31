@@ -68,6 +68,26 @@ export async function isInstallablePackage(pkg: string) {
   return (await parse(pkg)) !== undefined
 }
 
+/**
+ * What `pkg` installs: a registry package's name (for an alias, the real package's), a local source's absolute path,
+ * or a Git or URL source as npm records it (`github:acme/plugin`, `git+https://…`), which no package name or path
+ * matches. Undefined when npm can't parse it.
+ */
+export async function installs(pkg: string) {
+  const { default: npa } = await import("npm-package-arg")
+  try {
+    const result = npa(pkg)
+    // npm only aliases registry packages, as `name@npm:<spec>`.
+    const spec = result.type === "alias" ? npa(result.rawSpec.slice("npm:".length)) : result
+    if (spec.registry) return spec.name ?? undefined
+    // Arborist resolves a local spec against the working directory too, so this is the path it installs.
+    if (spec.type === "file" || spec.type === "directory") return spec.fetchSpec ?? undefined
+    return spec.saveSpec ?? undefined
+  } catch {
+    return
+  }
+}
+
 export async function cacheKey(pkg: string) {
   return key(pkg, await parse(pkg))
 }
@@ -122,8 +142,7 @@ async function parse(pkg: string): Promise<Target | undefined> {
 }
 
 function key(pkg: string, target: Target | undefined) {
-  if (target?.type === "git")
-    return `git-${target.slug}-${createHash("sha256").update(pkg).digest("hex").slice(0, 12)}`
+  if (target?.type === "git") return `git-${target.slug}-${createHash("sha256").update(pkg).digest("hex").slice(0, 12)}`
   if (target?.type === "registry") return sanitize(`${target.name}@${target.spec}`)
   return sanitize(pkg)
 }
@@ -193,13 +212,13 @@ const layer = Layer.effect(
       return latest ? path.join(dir, latest) : undefined
     })
     const mkdir = (dir: string) =>
-      fs.makeDirectory(dir, { recursive: true }).pipe(
-        Effect.mapError((cause) => new InstallFailedError({ dir, cause })),
-      )
+      fs
+        .makeDirectory(dir, { recursive: true })
+        .pipe(Effect.mapError((cause) => new InstallFailedError({ dir, cause })))
     const remove = (target: string, dir: string) =>
-      fs.remove(target, { recursive: true, force: true }).pipe(
-        Effect.mapError((cause) => new InstallFailedError({ dir, cause })),
-      )
+      fs
+        .remove(target, { recursive: true, force: true })
+        .pipe(Effect.mapError((cause) => new InstallFailedError({ dir, cause })))
     const rename = (from: string, to: string, dir: string) =>
       fs.rename(from, to).pipe(Effect.mapError((cause) => new InstallFailedError({ dir, cause })))
     const installedName = Effect.fnUntraced(function* (pkg: string, dir: string, target?: Target) {
@@ -221,7 +240,10 @@ const layer = Layer.effect(
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(PackageJson)), Effect.option)
         return Option.isSome(manifest) ? manifest.value.version : undefined
       }
-      for (const file of [path.join(root, "package-lock.json"), path.join(root, "node_modules", ".package-lock.json")]) {
+      for (const file of [
+        path.join(root, "package-lock.json"),
+        path.join(root, "node_modules", ".package-lock.json"),
+      ]) {
         const lock = yield* afs
           .readJson(file)
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(PackageLock)), Effect.option)
@@ -236,7 +258,7 @@ const layer = Layer.effect(
         .readJson(path.join(dir, "package.json"))
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(PackageJson)), Effect.option)
       const manifestVersion = Option.isSome(manifest) ? manifest.value.version : undefined
-      const revision = target ? (yield* installedRevision(root, name, target)) ?? manifestVersion : undefined
+      const revision = target ? ((yield* installedRevision(root, name, target)) ?? manifestVersion) : undefined
       const version = target?.type === "git" ? revision : manifestVersion
       return {
         directory: dir,
@@ -252,6 +274,10 @@ const layer = Layer.effect(
         const options = {
           ...(yield* NpmConfig.load(input.config ?? input.dir)),
           ...(input.update ? { preferOnline: true, noGitRevCache: true } : {}),
+          // Arborist resolves an added dist-tag with the default (abbreviated) manifest, then fetches the full
+          // packument for the same package to build the tree. Asking for full metadata up front lets the
+          // second lookup reuse the first packument instead of downloading the package document twice.
+          fullMetadata: true,
           // Audit reports are unused here, but Arborist waits for them before completing an install.
           audit: false,
           windowsHide: true,
@@ -374,7 +400,9 @@ const layer = Layer.effect(
           const maximumAge = name.startsWith(".staging-") ? stagingRetention : retention
           if (!Number.isFinite(timestamp) || keep.has(name) || now - timestamp <= maximumAge) return Effect.void
           return remove(path.join(dir, name), dir).pipe(
-            Effect.catchCause((cause) => Effect.logWarning("failed to remove stale npm generation", { dir, name, cause })),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("failed to remove stale npm generation", { dir, name, cause }),
+            ),
           )
         },
         { concurrency: "unbounded", discard: true },
@@ -495,7 +523,9 @@ const layer = Layer.effect(
         if (files.length === 1) return Option.some(path.join(binDir, files[0]))
 
         const packageName = target?.name ?? pkg
-        const pkgJson = yield* afs.readJson(path.join(dir, "node_modules", packageName, "package.json")).pipe(Effect.option)
+        const pkgJson = yield* afs
+          .readJson(path.join(dir, "node_modules", packageName, "package.json"))
+          .pipe(Effect.option)
 
         if (Option.isSome(pkgJson)) {
           const parsed = pkgJson.value as { bin?: string | Record<string, string> }

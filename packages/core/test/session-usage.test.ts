@@ -17,12 +17,21 @@ test("ledger cost keeps missing usage/prices unknown and explicit reported zero 
   expect(SessionUsage.ledgerCost(new Usage({}), costs)).toBeUndefined()
   // Output-only usage cannot establish the fresh-input charge; explicit input zero can.
   expect(SessionUsage.ledgerCost(new Usage({ outputTokens: 10 }), costs)).toBeUndefined()
-  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 0, outputTokens: 10 }), costs)).toBe(Money.USD.make(0.00002))
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 0, outputTokens: 10 }), costs)).toBe(
+    Money.USD.make(0.00002),
+  )
   expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000 }), [])).toBeUndefined()
-  expect(SessionUsage.ledgerCost(new Usage({ cost: 0 }), [])).toBe(Money.USD.zero)
-  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0.25 }), costs)).toBe(Money.USD.make(0.25))
+  expect(SessionUsage.ledgerCost(new Usage({ cost: { usd: 0, source: "provider" } }), [])).toBe(Money.USD.zero)
+  expect(
+    SessionUsage.ledgerCost(
+      new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: 0.25, source: "provider" } }),
+      costs,
+    ),
+  ).toBe(Money.USD.make(0.25))
   expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000 }), costs)).toBeUndefined()
-  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, outputTokens: 0 }), costs)).toBe(Money.USD.make(1))
+  expect(SessionUsage.ledgerCost(new Usage({ nonCachedInputTokens: 1_000_000, outputTokens: 0 }), costs)).toBe(
+    Money.USD.make(1),
+  )
 })
 
 test("prices the tokens from the catalog when the endpoint reports no cost", () => {
@@ -30,33 +39,41 @@ test("prices the tokens from the catalog when the endpoint reports no cost", () 
 })
 
 test("records the cost the endpoint reports instead of the catalog price", () => {
-  expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0.25 }), costs).cost).toBe(
-    Money.USD.make(0.25),
-  )
+  expect(
+    SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: 0.25, source: "provider" } }), costs)
+      .cost,
+  ).toBe(Money.USD.make(0.25))
 })
 
 test("falls back to the catalog price instead of throwing on a non-finite reported cost", () => {
   for (const cost of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-    expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost }), costs).cost).toBe(
-      Money.USD.make(1),
-    )
+    expect(
+      SessionUsage.record(
+        new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: cost, source: "provider" } }),
+        costs,
+      ).cost,
+    ).toBe(Money.USD.make(1))
     // The decision-generate path shares this guard: a non-finite cost yields no reported cost, not a throw.
-    expect(SessionUsage.reportedCost(new Usage({ cost }))).toBeUndefined()
+    expect(SessionUsage.reportedCost(new Usage({ cost: { usd: cost, source: "provider" } }))).toBeUndefined()
   }
 })
 
 test("falls back to the catalog price on a negative reported cost", () => {
   // Chosen rule: a negative reported cost is not authoritative (mirroring billedAmount's >= 0 rule);
   // it falls back to catalog pricing rather than persisting as negative session spend.
-  expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: -0.25 }), costs).cost).toBe(
-    Money.USD.make(1),
-  )
-  expect(SessionUsage.reportedCost(new Usage({ cost: -0.25 }))).toBeUndefined()
-  expect(SessionUsage.reportedCost(new Usage({ cost: 0.25 }))).toBe(Money.USD.make(0.25))
+  expect(
+    SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: -0.25, source: "provider" } }), costs)
+      .cost,
+  ).toBe(Money.USD.make(1))
+  expect(SessionUsage.reportedCost(new Usage({ cost: { usd: -0.25, source: "provider" } }))).toBeUndefined()
+  expect(SessionUsage.reportedCost(new Usage({ cost: { usd: 0.25, source: "provider" } }))).toBe(Money.USD.make(0.25))
 })
 
 test("keeps a reported zero cost, as for a request a subscription covered", () => {
-  const recorded = SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000, cost: 0 }), costs)
+  const recorded = SessionUsage.record(
+    new Usage({ nonCachedInputTokens: 1_000_000, cost: { usd: 0, source: "provider" } }),
+    costs,
+  )
   expect(recorded).toEqual({
     tokens: { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     cost: Money.USD.zero,
@@ -226,13 +243,11 @@ test("negative catalog prices are unknown, not negative spend or known savings (
   expect(recorded.cost).toBe(Money.USD.zero)
   expect(recorded.costKnown).toBe(false)
   // A negative rate for a bucket with no tokens does not poison a priced total.
-  expect(SessionUsage.knownCost(negative, { ...usage, input: 0, cache: { read: 0, write: 0 } })).toBe(
-    Money.USD.zero,
-  )
+  expect(SessionUsage.knownCost(negative, { ...usage, input: 0, cache: { read: 0, write: 0 } })).toBe(Money.USD.zero)
 })
 
 test("aggregating costs past the finite range is unknown, not a thrown defect (#3212)", () => {
-  const huge = SessionUsage.record(new Usage({ cost: Number.MAX_VALUE }), [])
+  const huge = SessionUsage.record(new Usage({ cost: { usd: Number.MAX_VALUE, source: "provider" } }), [])
   const summed = SessionUsage.add(huge, huge)
   expect(summed.cost).toBe(Money.USD.zero)
   expect(summed.costKnown).toBe(false)

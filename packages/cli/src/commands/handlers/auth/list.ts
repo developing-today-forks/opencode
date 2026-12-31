@@ -1,5 +1,6 @@
 import { EOL } from "node:os"
 import { Effect } from "effect"
+import type { IntegrationInfo } from "@opencode/client"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { createClient, loadIntegrations } from "./shared"
@@ -33,27 +34,7 @@ const list = Effect.fn("cli.auth.list")(function* (input) {
     )
     return
   }
-  const rows = integrations.flatMap((integration) => {
-    // Connections are ordered active-first, matching auth switch's "(active)" convention.
-    const active = integration.connections.find((connection) => connection.type === "credential")
-    return integration.connections.map((connection) => ({
-      integration: integration.name,
-      source: connection.type === "credential" ? connection.label : connection.name,
-      type: connection.type === "credential" ? "stored" : "environment",
-      detail:
-        connection.type === "credential" && connection === active ? openaiMethodDetail(integration.id, connection.methodID) : undefined,
-    }))
-  })
-  if (rows.length === 0) {
-    process.stdout.write("No authenticated integrations" + EOL)
-    return
-  }
-  const width = Math.max(...rows.map((row) => row.integration.length)) + 2
-  process.stdout.write(
-    rows
-      .map((row) => row.integration.padEnd(width) + row.source.padEnd(28) + row.type + (row.detail ? ` ${row.detail}` : ""))
-      .join(EOL) + EOL,
-  )
+  process.stdout.write(formatConnections(integrations) + EOL)
 })
 
 /**
@@ -70,4 +51,34 @@ function openaiMethodDetail(integrationID: string, methodID: string | undefined)
   if (integrationID !== "openai" || !methodID) return undefined
   const backend = openaiMethodBackends[methodID]
   return backend ? `active method ${methodID} (${backend})` : `active method ${methodID}`
+}
+
+export function formatConnections(integrations: IntegrationInfo[]) {
+  const rows = integrations.flatMap((integration) => {
+    const credentials = integration.connections.filter((connection) => connection.type === "credential")
+    // Connections are ordered active-first, matching auth switch's "(active)" convention.
+    const activeID = credentials.length > 1 ? credentials[0]?.id : undefined
+    return integration.connections.map((connection) => {
+      const details = [
+        ...(connection.type === "credential" && connection.id === activeID ? ["active"] : []),
+        ...(connection.status?.status === "needs_auth"
+          ? [connection.status.message ? `re-auth required: ${connection.status.message}` : "re-auth required"]
+          : []),
+      ]
+      const base = connection.type === "credential" ? "stored" : "environment"
+      const method =
+        connection.type === "credential" && connection === credentials[0]
+          ? openaiMethodDetail(integration.id, connection.methodID)
+          : undefined
+      return {
+        integration: integration.name,
+        source: connection.type === "credential" ? connection.label : connection.name,
+        type: (details.length > 0 ? `${base} (${details.join(", ")})` : base) + (method ? ` ${method}` : ""),
+      }
+    })
+  })
+  if (rows.length === 0) return "No authenticated integrations"
+  const width = Math.max(...rows.map((row) => row.integration.length)) + 2
+  const sourceWidth = Math.max(28, ...rows.map((row) => row.source.length + 2))
+  return rows.map((row) => row.integration.padEnd(width) + row.source.padEnd(sourceWidth) + row.type).join(EOL)
 }

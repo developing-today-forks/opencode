@@ -38,7 +38,7 @@ Returns: nothing
 - `Session.Inbox.Move`: `{ id: string; sessionID: string; time: { created }; type: "move"; delivery: "steer" | "queue"; payload: Session.Inbox.MovePayload }`
 - `Session.Inbox.MovePayload`: `{ projectID: string; subpath?: string; location: Location.PublicRef }`
 - `Session.Inbox.Shell`: `{ id: string; sessionID: string; time: { created }; type: "shell"; payload: Session.Inbox.ShellPayload; delivery: "steer" | "queue" }`
-- `Session.Inbox.ShellPayload`: `{ command: string }`
+- `Session.Inbox.ShellPayload`: `{ command: string; origin?: "user" | "agent" }`
 - `Session.Inbox.Synthetic`: `{ id: string; sessionID: string; time: { created }; type: "synthetic"; payload: Session.Inbox.SyntheticPayload; delivery: "steer" | "queue" }`
 - `Session.Inbox.SyntheticPayload`: `{ text: string; description?: string; metadata?: Record<string, unknown> }`
 - `Session.Inbox.User`: `{ id: string; sessionID: string; time: { created }; type: "user"; payload: Session.Inbox.UserPayload; delivery: "steer" | "queue" }`

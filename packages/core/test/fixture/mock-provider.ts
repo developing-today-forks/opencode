@@ -13,7 +13,7 @@
  * first-token timeout (`session/runner/step.ts`). Nothing here touches the network or a real
  * provider quota.
  */
-import { AIError, TransportError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 
 /** One scripted attempt outcome. Queues are consumed in order; the last outcome repeats, so a
@@ -106,9 +106,7 @@ export class MockProvider {
   private sequence = 0
 
   static key(target: MockTarget, credentialID?: string): string {
-    return credentialID
-      ? `${target.providerID}/${target.id}#${credentialID}`
-      : `${target.providerID}/${target.id}`
+    return credentialID ? `${target.providerID}/${target.id}#${credentialID}` : `${target.providerID}/${target.id}`
   }
 
   /** Replace the outcome queue for a target (or one credential of it). */
@@ -133,10 +131,7 @@ export class MockProvider {
 
   async attempt(target: MockTarget, credentialID?: string): Promise<MockSuccess> {
     const credentialKey = credentialID === undefined ? undefined : MockProvider.key(target, credentialID)
-    const key =
-      credentialKey !== undefined && this.queues.has(credentialKey)
-        ? credentialKey
-        : MockProvider.key(target)
+    const key = credentialKey !== undefined && this.queues.has(credentialKey) ? credentialKey : MockProvider.key(target)
     const queue = this.queues.get(key)
     if (!queue || queue.length === 0)
       throw new Error(
@@ -173,7 +168,7 @@ export class MockProvider {
       case "transport": {
         const cause = Object.assign(new Error(outcome.message), { code: outcome.code })
         throw new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: outcome.message,
             cause,
             transport: "http",

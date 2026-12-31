@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -58,7 +59,7 @@ export type ElevenLabsSpeechOptions = {
   readonly apply_text_normalization?: OpenString<"auto" | "on" | "off">
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<ElevenLabsSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", ElevenLabsSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema
@@ -98,8 +99,7 @@ const OUTPUT_FORMATS: Readonly<Record<string, string>> = {
 const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Addressed<Request>) {
   const requested = request.format ?? "mp3"
   const format =
-    request.native?.outputFormat ??
-    (Object.hasOwn(OUTPUT_FORMATS, requested) ? OUTPUT_FORMATS[requested] : undefined)
+    request.native?.outputFormat ?? (Object.hasOwn(OUTPUT_FORMATS, requested) ? OUTPUT_FORMATS[requested] : undefined)
   if (format === undefined)
     return yield* route.unsupported(
       "media.format",
@@ -183,7 +183,7 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
     ...describeOutput(yield* outputFormat(context.request)),
     // `character-cost` is billed credits, not a character count (3 for 20 characters on `eleven_flash_v2_5`).
     usage: SpeechStream.headerUsage("planCredits", context.http.headers["character-cost"]),
-    providerMetadata: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
+    native: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
   })
 })
 

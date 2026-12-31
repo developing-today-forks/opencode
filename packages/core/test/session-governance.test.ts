@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { DateTime, Effect, Option } from "effect"
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises"
 import os from "os"
@@ -57,7 +57,10 @@ const it = testEffect(
     ],
   ),
 )
-const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
+// A real folder: a child session is refused when its parent's folder is gone.
+const project = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-project-"))
+afterAll(() => rm(project, { recursive: true, force: true }))
+const location = Location.Ref.make({ directory: AbsolutePath.make(project) })
 const model = (id: string) => Model.Ref.make({ id: Model.ID.make(id), providerID: Provider.ID.make("test") })
 
 describe("Session model governance", () => {
@@ -113,9 +116,7 @@ describe("Session model governance", () => {
       expect(allowed.model?.id).toBe(Model.ID.make("other"))
 
       expect(
-        yield* session
-          .setSubagentPolicy({ sessionID: Session.ID.create(), subagentPolicy: {} })
-          .pipe(Effect.flip),
+        yield* session.setSubagentPolicy({ sessionID: Session.ID.create(), subagentPolicy: {} }).pipe(Effect.flip),
       ).toBeInstanceOf(Session.NotFoundError)
     }),
   )
@@ -241,9 +242,7 @@ describe("Session model governance", () => {
       // the chain above its source.
       expect(forked.parentID).toBeUndefined()
 
-      const switchError = yield* session
-        .switchModel({ sessionID: forked.id, model: model("opus") })
-        .pipe(Effect.flip)
+      const switchError = yield* session.switchModel({ sessionID: forked.id, model: model("opus") }).pipe(Effect.flip)
       expect(switchError).toBeInstanceOf(ModelGovernance.DeniedError)
       expect((yield* session.get(forked.id)).model?.id).toBe(Model.ID.make("haiku"))
 
@@ -293,99 +292,89 @@ describe("Session model governance", () => {
 })
 
 describe("Markdown-defined agents in governance (#1107)", () => {
-  test(
-    "GovernanceConfig.load expands Markdown agents through the production location graph",
-    async () => {
-      const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-graph-"))
-      try {
-        await mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
-        await writeFile(path.join(root, "opencode.json"), "{}")
-        await writeFile(
-          path.join(root, ".opencode", "agents", "pinned.md"),
-          ["---", "model: test/pinned", "excluded_models:", "  - test/denied", "max_depth: 1", "---", "Pinned agent."].join(
-            "\n",
-          ),
-        )
-        const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
-        // The seam Codex flagged on PR #1165: FSUtil must be an exposed root of
-        // the production Instance graph, or GovernanceConfig.load finds no FS in
-        // the location context and Markdown agents stay ungoverned in production
-        // even though test graphs that add FSUtil.node pass.
-        const result = await Effect.runPromise(
-          Effect.scoped(
-            Effect.gen(function* () {
-              const locations = yield* LocationServiceMap.Service
-              // Production session paths only ever read an already-initialized
-              // location; boot this one the same way before loading.
-              yield* locations.contextEffect(ref)
-              return yield* GovernanceConfig.load(locations, ref)
-            }).pipe(
-              Effect.provide(
-                buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels]),
-              ),
-            ),
-          ),
-        )
-        const pinned = ModelGovernance.agentDefinitions(result.entries).get("pinned")
-        expect(pinned?.model?.providerID).toBe(Provider.ID.make("test"))
-        expect(pinned?.model?.id).toBe(Model.ID.make("pinned"))
-        expect(pinned?.excludedModels).toEqual(["test/denied"])
-        expect(pinned?.maxDepth).toBe(1)
-      } finally {
-        await rm(root, { recursive: true, force: true })
-      }
-    },
-    60_000,
-  )
+  test("GovernanceConfig.load expands Markdown agents through the production location graph", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-graph-"))
+    try {
+      await mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
+      await writeFile(path.join(root, "opencode.json"), "{}")
+      await writeFile(
+        path.join(root, ".opencode", "agents", "pinned.md"),
+        [
+          "---",
+          "model: test/pinned",
+          "excluded_models:",
+          "  - test/denied",
+          "max_depth: 1",
+          "---",
+          "Pinned agent.",
+        ].join("\n"),
+      )
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
+      // The seam Codex flagged on PR #1165: FSUtil must be an exposed root of
+      // the production Instance graph, or GovernanceConfig.load finds no FS in
+      // the location context and Markdown agents stay ungoverned in production
+      // even though test graphs that add FSUtil.node pass.
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const locations = yield* LocationServiceMap.Service
+            // Production session paths only ever read an already-initialized
+            // location; boot this one the same way before loading.
+            yield* locations.contextEffect(ref)
+            return yield* GovernanceConfig.load(locations, ref)
+          }).pipe(Effect.provide(buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels]))),
+        ),
+      )
+      const pinned = ModelGovernance.agentDefinitions(result.entries).get("pinned")
+      expect(pinned?.model?.providerID).toBe(Provider.ID.make("test"))
+      expect(pinned?.model?.id).toBe(Model.ID.make("pinned"))
+      expect(pinned?.excludedModels).toEqual(["test/denied"])
+      expect(pinned?.maxDepth).toBe(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 60_000)
 
-  test(
-    "child creation reads an uninitialized location's agent default instead of the parent's model",
-    async () => {
-      const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-cold-"))
-      try {
-        await mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
-        await writeFile(path.join(root, "opencode.json"), "{}")
-        await writeFile(
-          path.join(root, ".opencode", "agents", "pinned.md"),
-          ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
-        )
-        const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
-        const parent = SessionSchema.Info.make({
-          id: SessionSchema.ID.make("ses_cold_parent"),
-          projectID: Project.ID.global,
-          model: model("parent"),
-          cost: Money.USD.zero,
-          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-          time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-          location: ref,
-        })
-        const result = await Effect.runPromise(
-          Effect.scoped(
-            Effect.gen(function* () {
-              const locations = yield* LocationServiceMap.Service
-              // Nothing boots the location first: this is the cold path.
-              const passive = yield* GovernanceConfig.load(locations, ref)
-              const initialized = yield* GovernanceConfig.load(locations, ref, { initialize: true })
-              const checked = (entries: readonly Entry[]) =>
-                ModelGovernance.checkedModel(entries, { parent, agent: Agent.ID.make("pinned") })
-              return { passive: checked(passive.entries), initialized: checked(initialized.entries) }
-            }).pipe(
-              Effect.provide(
-                buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels]),
-              ),
-            ),
-          ),
-        )
-        // The passive read of a cold location sees no agents, so the parent's
-        // model stands in for the agent's default: the bug child creation hit.
-        expect(result.passive?.id).toBe(Model.ID.make("parent"))
-        expect(result.initialized?.id).toBe(Model.ID.make("pinned"))
-      } finally {
-        await rm(root, { recursive: true, force: true })
-      }
-    },
-    60_000,
-  )
+  test("child creation reads an uninitialized location's agent default instead of the parent's model", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "opencode-governance-cold-"))
+    try {
+      await mkdir(path.join(root, ".opencode", "agents"), { recursive: true })
+      await writeFile(path.join(root, "opencode.json"), "{}")
+      await writeFile(
+        path.join(root, ".opencode", "agents", "pinned.md"),
+        ["---", "model: test/pinned", "---", "Pinned agent."].join("\n"),
+      )
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(root) })
+      const parent = SessionSchema.Info.make({
+        id: SessionSchema.ID.make("ses_cold_parent"),
+        projectID: Project.ID.global,
+        model: model("parent"),
+        cost: Money.USD.zero,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
+        location: ref,
+      })
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const locations = yield* LocationServiceMap.Service
+            // Nothing boots the location first: this is the cold path.
+            const passive = yield* GovernanceConfig.load(locations, ref)
+            const initialized = yield* GovernanceConfig.load(locations, ref, { initialize: true })
+            const checked = (entries: readonly Entry[]) =>
+              ModelGovernance.checkedModel(entries, { parent, agent: Agent.ID.make("pinned") })
+            return { passive: checked(passive.entries), initialized: checked(initialized.entries) }
+          }).pipe(Effect.provide(buildLocationServiceMap([Global.node.replace(tempGlobalLayer), offlineModels]))),
+        ),
+      )
+      // The passive read of a cold location sees no agents, so the parent's
+      // model stands in for the agent's default: the bug child creation hit.
+      expect(result.passive?.id).toBe(Model.ID.make("parent"))
+      expect(result.initialized?.id).toBe(Model.ID.make("pinned"))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 60_000)
 
   test("a crash while initializing falls back to the passive read instead of failing creation", async () => {
     const ref = Location.Ref.make({ directory: AbsolutePath.make("/crashing") })
@@ -458,19 +447,22 @@ describe("Markdown-defined agents in governance (#1107)", () => {
       await mkdir(path.join(root, "agents"), { recursive: true })
       await writeFile(
         path.join(root, "agents", "pinned.md"),
-        ["---", "model: test/pinned", "excluded_models:", "  - test/denied", "max_depth: 1", "---", "Pinned agent."].join(
-          "\n",
-        ),
+        [
+          "---",
+          "model: test/pinned",
+          "excluded_models:",
+          "  - test/denied",
+          "max_depth: 1",
+          "---",
+          "Pinned agent.",
+        ].join("\n"),
       )
       const entries: Entry[] = [new Directory({ type: "directory", path: AbsolutePath.make(root) })]
       // The governance definition layer sees nothing in a raw directory entry:
       // directory expansion is the seam that makes Markdown agents visible.
       expect(ModelGovernance.agentDefinitions(entries).size).toBe(0)
 
-      const info = (
-        id: string,
-        options: { parentID?: string; agent?: string } = {},
-      ): SessionSchema.Info =>
+      const info = (id: string, options: { parentID?: string; agent?: string } = {}): SessionSchema.Info =>
         SessionSchema.Info.make({
           id: SessionSchema.ID.make(id),
           parentID: options.parentID ? SessionSchema.ID.make(options.parentID) : undefined,

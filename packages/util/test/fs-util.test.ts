@@ -69,7 +69,11 @@ describe("FSUtil.writeAtomic conformance (design #1345 probe matrix)", () => {
     options?: FSUtil.WriteAtomicOptions
     expectedMode: number
   }> = [
-    { name: "fresh create under preserve (default fresh mode)", options: { modePolicy: "preserve" }, expectedMode: 0o600 },
+    {
+      name: "fresh create under preserve (default fresh mode)",
+      options: { modePolicy: "preserve" },
+      expectedMode: 0o600,
+    },
     {
       name: "fresh create under preserve with a stated freshMode",
       options: { modePolicy: "preserve", freshMode: 0o640 },
@@ -169,18 +173,15 @@ describe("FSUtil.writeAtomic conformance (design #1345 probe matrix)", () => {
     // Pre-create whatever temp name the implementation chooses, the moment it
     // tries to open it exclusively: the wx open must fail rather than overwrite.
     const real = await realFileSystem()
-    const outcome = await run(
-      (service) => service.writeAtomic(file, "after"),
-      {
-        open: (temp, options) => {
-          if (options?.flag === "wx" && collided === undefined) {
-            collided = temp
-            fs.writeFileSync(temp, "sentinel")
-          }
-          return real.open(temp, options)
-        },
+    const outcome = await run((service) => service.writeAtomic(file, "after"), {
+      open: (temp, options) => {
+        if (options?.flag === "wx" && collided === undefined) {
+          collided = temp
+          fs.writeFileSync(temp, "sentinel")
+        }
+        return real.open(temp, options)
       },
-    ).then(
+    }).then(
       () => "succeeded",
       () => "failed",
     )
@@ -199,16 +200,13 @@ describe("FSUtil.writeAtomic conformance (design #1345 probe matrix)", () => {
     fs.writeFileSync(file, "before")
     const real = await realFileSystem()
     let renames = 0
-    await run(
-      (service) => service.writeAtomic(file, "after"),
-      {
-        rename: (from, to) => {
-          renames++
-          if (renames === 1) return Effect.fail(transientRenameError())
-          return real.rename(from, to)
-        },
+    await run((service) => service.writeAtomic(file, "after"), {
+      rename: (from, to) => {
+        renames++
+        if (renames === 1) return Effect.fail(transientRenameError())
+        return real.rename(from, to)
       },
-    )
+    })
     expect(renames).toBe(2)
     expect(fs.readFileSync(file, "utf8")).toBe("after")
     expect(fs.readdirSync(directory)).toEqual(["target.txt"])
@@ -219,21 +217,18 @@ describe("FSUtil.writeAtomic conformance (design #1345 probe matrix)", () => {
     const directory = await dir()
     const file = path.join(directory, "target.txt")
     fs.writeFileSync(file, "before")
-    const outcome = await run(
-      (service) => service.writeAtomic(file, "after"),
-      {
-        rename: () =>
-          Effect.fail(
-            systemError({
-              _tag: "Unknown",
-              module: "FileSystem",
-              method: "rename",
-              syscall: "rename",
-              cause: Object.assign(new Error("rename EIO: input/output error"), { code: "EIO" }),
-            }),
-          ),
-      },
-    ).then(
+    const outcome = await run((service) => service.writeAtomic(file, "after"), {
+      rename: () =>
+        Effect.fail(
+          systemError({
+            _tag: "Unknown",
+            module: "FileSystem",
+            method: "rename",
+            syscall: "rename",
+            cause: Object.assign(new Error("rename EIO: input/output error"), { code: "EIO" }),
+          }),
+        ),
+    }).then(
       () => "succeeded",
       () => "failed",
     )
@@ -559,5 +554,39 @@ describe("FSUtil.writeAtomic read-only rollback (#2329)", () => {
     if (process.platform !== "win32") expect(await mode(file)).toBe(0o600)
     fs.chmodSync(file, 0o400)
     fs.rmSync(directory, { recursive: true, force: true })
+  })
+})
+
+describe("FSUtil.expandHome", () => {
+  const home = path.resolve("home-dir")
+
+  test("expands ~ and ~/ on every platform", () => {
+    expect(FSUtil.expandHome("~", home)).toBe(home)
+    expect(FSUtil.expandHome("~/", home)).toBe(home)
+    expect(FSUtil.expandHome("~/notes/a.md", home)).toBe(path.join(home, "notes", "a.md"))
+  })
+
+  test("expands ~\\ only on Windows for a host home path", () => {
+    expect(FSUtil.expandHome("~\\notes\\a.md", home)).toBe(
+      process.platform === "win32" ? path.join(home, "notes", "a.md") : "~\\notes\\a.md",
+    )
+  })
+
+  test("uses the home path's own platform rules", () => {
+    expect(FSUtil.expandHome("~/p/**", "C:\\Users\\test")).toBe("C:\\Users\\test\\p\\**")
+    expect(FSUtil.expandHome("~\\private\\*", "C:\\Users\\test")).toBe("C:\\Users\\test\\private\\*")
+    expect(FSUtil.expandHome("~\\", "C:\\Users\\test")).toBe("C:\\Users\\test")
+    expect(FSUtil.expandHome("~\\\\dir\\\\secret.txt", "C:\\Users\\test")).toBe("C:\\Users\\test\\dir\\secret.txt")
+    expect(FSUtil.expandHome("~\\docs", "C:/Users/test")).toBe("C:\\Users\\test\\docs")
+    expect(FSUtil.expandHome("~\\docs", "\\\\server\\share\\test")).toBe("\\\\server\\share\\test\\docs")
+    expect(FSUtil.expandHome("~/p/**", "/home/test")).toBe("/home/test/p/**")
+    expect(FSUtil.expandHome("~\\private\\*", "/home/test")).toBe("~\\private\\*")
+  })
+
+  test("leaves other text unchanged", () => {
+    for (const input of ["~user", "~user/a", "~user\\a", "~+/a", "a/~/b", "./~", "/abs/path", ""]) {
+      expect(FSUtil.expandHome(input, "C:\\Users\\test")).toBe(input)
+      expect(FSUtil.expandHome(input, "/home/test")).toBe(input)
+    }
   })
 })

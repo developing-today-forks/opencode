@@ -100,7 +100,11 @@ const keyringAuth = async (ctx: QuotaContext): Promise<AntigravityAuth | null> =
   if (!token.refresh_token) return null
   const parts = parseGoogleRefreshToken(token.refresh_token)
   if (!parts.refreshToken) return null
-  return { refreshToken: parts.refreshToken, projectId: parts.projectId ?? parts.managedProjectId ?? undefined, origin: "keyring" }
+  return {
+    refreshToken: parts.refreshToken,
+    projectId: parts.projectId ?? parts.managedProjectId ?? undefined,
+    origin: "keyring",
+  }
 }
 
 const fileAuth = (ctx: QuotaContext): AntigravityAuth | null => {
@@ -137,7 +141,11 @@ const storeAuth = (ctx: QuotaContext): AntigravityAuth | null => {
   if (!entry) return null
   const parts = parseGoogleRefreshToken(entry.refresh)
   if (!parts.refreshToken) return null
-  return { refreshToken: parts.refreshToken, projectId: parts.projectId ?? parts.managedProjectId ?? undefined, origin: "store" }
+  return {
+    refreshToken: parts.refreshToken,
+    projectId: parts.projectId ?? parts.managedProjectId ?? undefined,
+    origin: "store",
+  }
 }
 
 const resolveCandidates = async (ctx: QuotaContext): Promise<AntigravityAuth[]> => {
@@ -169,7 +177,14 @@ export const catalogModelIds = async (response: Response): Promise<string[]> => 
 // ---- wire ----
 
 const antigravityHeaders = (): Record<string, string> => {
-  const os = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "darwin" : process.platform === "linux" ? "linux" : undefined
+  const os =
+    process.platform === "win32"
+      ? "windows"
+      : process.platform === "darwin"
+        ? "darwin"
+        : process.platform === "linux"
+          ? "linux"
+          : undefined
   const arch = process.arch === "arm64" ? "arm64" : "amd64"
   const platformPart = os ? `${os}/${arch}` : "windows/amd64"
   return {
@@ -189,7 +204,11 @@ interface RefreshOutcome {
 const refreshAccessToken = async (_ctx: QuotaContext, refreshToken: string): Promise<RefreshOutcome> => {
   try {
     const token = await Effect.runPromise(
-      AntigravityAuth.refresh(refreshToken, 15_000).pipe(Effect.provide(FetchHttpClient.layer)),
+      AntigravityAuth.refresh(refreshToken, 15_000).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        // Effect memoizes the default fetch on first use; the other quota probes read `globalThis.fetch` per call.
+        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
+      ),
     )
     return { ok: true, accessToken: token.accessToken, status: 200 }
   } catch (error) {
@@ -411,49 +430,63 @@ export const transformModels = (
 // ---- provider ----
 
 const fetchWithCandidates = async (ctx: QuotaContext, candidates: AntigravityAuth[]): Promise<QuotaResult> => {
-    if (candidates.length === 0) {
+  if (candidates.length === 0) {
+    return buildResult({ providerId, providerName, ok: false, configured: false, error: "Not configured" })
+  }
+
+  let accessToken: string | null = null
+  let auth: AntigravityAuth | null = null
+  const refreshFailures: { candidate: AntigravityAuth; result: RefreshOutcome }[] = []
+  for (const candidate of candidates) {
+    const result = await refreshAccessToken(ctx, candidate.refreshToken)
+    if (result.ok && result.accessToken) {
+      accessToken = result.accessToken
+      auth = candidate
+      break
+    }
+    refreshFailures.push({ candidate, result })
+  }
+  if (!accessToken || !auth) {
+    // Every candidate came from the credential store and every refresh
+    // was a confirmed wrong-client rejection: the store's google login
+    // was issued by another client, so there is no Antigravity source.
+    if (
+      refreshFailures.every(({ candidate, result }) => candidate.origin === "store" && isWrongClientRejection(result))
+    ) {
       return buildResult({ providerId, providerName, ok: false, configured: false, error: "Not configured" })
-    }
-
-    let accessToken: string | null = null
-    let auth: AntigravityAuth | null = null
-    const refreshFailures: { candidate: AntigravityAuth; result: RefreshOutcome }[] = []
-    for (const candidate of candidates) {
-      const result = await refreshAccessToken(ctx, candidate.refreshToken)
-      if (result.ok && result.accessToken) {
-        accessToken = result.accessToken
-        auth = candidate
-        break
-      }
-      refreshFailures.push({ candidate, result })
-    }
-    if (!accessToken || !auth) {
-      // Every candidate came from the credential store and every refresh
-      // was a confirmed wrong-client rejection: the store's google login
-      // was issued by another client, so there is no Antigravity source.
-      if (refreshFailures.every(({ candidate, result }) => candidate.origin === "store" && isWrongClientRejection(result))) {
-        return buildResult({ providerId, providerName, ok: false, configured: false, error: "Not configured" })
-      }
-      return buildResult({ providerId, providerName, ok: false, configured: true, error: "Failed to refresh Antigravity token" })
-    }
-
-    const projectId = auth.projectId ?? DEFAULT_PROJECT_ID
-    const [summaryPayload, modelsPayload] = await Promise.all([
-      fetchAntigravity(ctx, "retrieveUserQuotaSummary", accessToken, projectId),
-      fetchAntigravity(ctx, "fetchAvailableModels", accessToken, projectId),
-    ])
-    const modelGroupWindows = transformSummary(summaryPayload)
-    const models = transformModels(modelsPayload, modelGroupWindows)
-    if (Object.keys(models).length === 0) {
-      return buildResult({ providerId, providerName, ok: false, configured: true, error: "Failed to fetch Antigravity quota" })
     }
     return buildResult({
       providerId,
       providerName,
-      ok: true,
+      ok: false,
       configured: true,
-      usage: { windows: {}, models },
+      error: "Failed to refresh Antigravity token",
     })
+  }
+
+  const projectId = auth.projectId ?? DEFAULT_PROJECT_ID
+  const [summaryPayload, modelsPayload] = await Promise.all([
+    fetchAntigravity(ctx, "retrieveUserQuotaSummary", accessToken, projectId),
+    fetchAntigravity(ctx, "fetchAvailableModels", accessToken, projectId),
+  ])
+  const modelGroupWindows = transformSummary(summaryPayload)
+  const models = transformModels(modelsPayload, modelGroupWindows)
+  if (Object.keys(models).length === 0) {
+    return buildResult({
+      providerId,
+      providerName,
+      ok: false,
+      configured: true,
+      error: "Failed to fetch Antigravity quota",
+    })
+  }
+  return buildResult({
+    providerId,
+    providerName,
+    ok: true,
+    configured: true,
+    usage: { windows: {}, models },
+  })
 }
 
 export const provider: QuotaProvider = {

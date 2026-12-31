@@ -92,6 +92,7 @@ if (command === "config") {
   const { Global } = await load("@opencode/util/global")
   const { Effect } = await load("effect")
   const { NodeServices } = await load("@effect/platform-node")
+  const { FSUtil } = await load("@opencode/util/fs-util")
   const [op, ...rest] = args
   const program =
     op === "get"
@@ -101,7 +102,11 @@ if (command === "config") {
         : ServiceConfig.unset(rest[0], rest[1])
   // Validation errors are thrown inside the generators, so they arrive as defects.
   const result = await Effect.runPromise(
-    program.pipe(Effect.provide(Global.layerWith({})), Effect.provide(NodeServices.layer)),
+    program.pipe(
+      Effect.provide(Global.layerWith({})),
+      Effect.provide(FSUtil.layer),
+      Effect.provide(NodeServices.layer),
+    ),
   ).then(
     (ok: unknown) => ({ ok: ok ?? null }),
     (error: Error) => ({ error: error.message }),

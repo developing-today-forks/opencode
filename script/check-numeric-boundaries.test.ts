@@ -58,25 +58,22 @@ describe("SCAN_ROOTS", () => {
   test("includes every production packages/*/src and services/*/src tree", () => {
     expect(SCAN_ROOTS).toEqual([
       "packages/ai/src",
-      "packages/app/src",
       "packages/client/src",
       "packages/cli/src",
       "packages/codemode/src",
       "packages/core/src",
-      "packages/desktop/src",
       "packages/http-recorder/src",
       "packages/httpapi-codegen/src",
       "packages/latex/src",
+      "packages/locale/src",
       "packages/merman/src",
       "packages/plugin/src",
-      "packages/plugin-browser/src",
       "packages/plugin-github/src",
       "packages/protocol/src",
       "packages/schema/src",
       "packages/script/src",
       "packages/sdk/src",
       "packages/server/src",
-      "packages/session-ui/src",
       "packages/simulation/src",
       "packages/theme/src",
       "packages/tui/src",
@@ -93,7 +90,6 @@ describe("SCAN_ROOTS", () => {
       "packages/http-recorder/script",
       "packages/merman/script",
       "packages/plugin/script",
-      "packages/plugin-browser/script",
       "packages/plugin-github/script",
       "packages/plugins/figma/script",
       "packages/protocol/script",
@@ -111,13 +107,8 @@ describe("SCAN_ROOTS", () => {
       "packages/data/app/src",
       "packages/data/core/src",
       "packages/data/server/src",
-      "packages/desktop/script",
-      "packages/gui-plugins/src",
       "packages/nav-menus/script",
       "packages/nav-menus/src",
-      "packages/patchmark/scripts",
-      "packages/patchmark/src",
-      "packages/stories/src",
       "services/data/script",
       "services/legacy/src",
       "services/site/script",
@@ -192,9 +183,7 @@ describe("src trees (#1494)", () => {
       tree("services/update/src", true)
       tree("packages/plugins/figma/skills/example/src", false)
       expect(srcTreesOnDisk(root)).toEqual(["packages/ai/src", "packages/data/app/src", "services/update/src"])
-      expect(unscannedSrcTrees(root, ["packages/ai/src", "services/update/src"])).toEqual([
-        "packages/data/app/src",
-      ])
+      expect(unscannedSrcTrees(root, ["packages/ai/src", "services/update/src"])).toEqual(["packages/data/app/src"])
       expect(unscannedSrcTrees(root, SCAN_ROOTS)).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -226,7 +215,6 @@ describe("script trees (#1517)", () => {
       tree("packages/data/app/script", "parent")
       tree("packages/plugins/figma/script", "parent")
       tree("packages/cli-rs/script", "self")
-      tree("packages/patchmark/scripts", "parent")
       tree("services/site/script", "parent")
       // Not package script trees: the packages/script package itself and
       // a skill asset folder with no package.json at either level.
@@ -237,14 +225,12 @@ describe("script trees (#1517)", () => {
         "packages/ai/script",
         "packages/cli-rs/script",
         "packages/data/app/script",
-        "packages/patchmark/scripts",
         "packages/plugins/figma/script",
         "services/site/script",
       ])
       expect(unscannedScriptTrees(root, ["packages/ai/script"])).toEqual([
         "packages/cli-rs/script",
         "packages/data/app/script",
-        "packages/patchmark/scripts",
         "packages/plugins/figma/script",
         "services/site/script",
       ])

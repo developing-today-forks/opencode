@@ -36,11 +36,12 @@
 // old "/v1"-suffixed base produced /v1/v1/messages).
 
 import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { ClaudeCodeMessages } from "../protocols/claude-code-messages.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { LanguageModel, ProviderID, type ModelID } from "../schema/index.js"
+import { mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { ClaudeCodeAuth, type CredentialSources } from "./claude-code-auth.js"
 
 export const id = ProviderID.make("_claude")
@@ -61,6 +62,8 @@ export type Config = Omit<RequestOptions, "providerOptions"> & {
 
 export type Settings = ProviderPackage.Settings &
   ProviderOptionsInput & {
+    readonly native?: ProviderOptionsInput
+    readonly providerOptions?: ProviderOptionsInput
     readonly baseURL?: string
     readonly accessToken?: string
   }
@@ -90,20 +93,20 @@ export const route = ClaudeCodeMessages.api
 export const routes = [route]
 
 const configuredApi = (input: Config) => {
-  const { baseURL, auth, accessToken, sources, ...rest } = input
+  const { baseURL, auth, accessToken, sources, native, providerOptions, ...rest } = input
   return ClaudeCodeMessages.api.with<ProviderOptionsInput>({
     baseURL: baseURL ?? AnthropicMessages.DEFAULT_BASE_URL,
     auth: ClaudeCodeAuth.claudeCodeAuth({ auth, accessToken, sources }),
     metadataKey: id,
-    options: rest,
+    options: { ...rest, native: mergeNativeOptions(providerOptions, native) },
   })
 }
 
 export const configure = (input: Config = {}) => {
+  const built = Provider.make({ id, apis: { language: configuredApi(input) } })()
   return {
     id,
-    model: (modelID: string | ModelID) =>
-      LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredApi(input) }),
+    model: (modelID: string | ModelID) => built.model(modelID),
     configure,
   }
 }
@@ -112,13 +115,18 @@ export const provider = configure()
 
 export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["model"] = (
   modelID,
-  { baseURL, accessToken, body, headers, ...providerOptions },
+  // Core's settings also carry `apiKey`, `authToken` and `provider`: connection keys, never request options.
+  { baseURL, accessToken, body, headers, apiKey, authToken, provider: _, native, providerOptions, ...settings },
 ) =>
   configure({
     baseURL,
     accessToken,
-    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
-    providerOptions,
+    http:
+      headers === undefined && body === undefined
+        ? undefined
+        : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
+    providerOptions: { ...settings, ...providerOptions },
+    native,
   }).model(modelID)
 
 export * as ClaudeCode from "./claude-code.js"

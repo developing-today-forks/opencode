@@ -1,6 +1,7 @@
 export * as PluginHost from "./host.js"
 
 import { Plugin } from "@opencode/plugin/effect"
+import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
 import type { IntegrationMethodRegistration } from "@opencode/plugin/effect/integration"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
@@ -47,7 +48,7 @@ import { PluginHooks } from "./hooks.js"
 import { PluginServerUrl } from "./server-url.js"
 import { PluginVcsBranchList } from "./vcs/branch-list.js"
 import { PluginVcsStatusList } from "./vcs/status-list.js"
-import type { Interface } from "../plugin.js"
+import { type Interface, Service } from "./service.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 
 /** Provider.Info plus its resolved models — the InfoWithModels HTTP/domain shape (#560). */
@@ -66,12 +67,7 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
-export const make = Effect.fn("PluginHost.make")(function* (
-  plugin: Pick<Interface, "list">,
-  pluginID: string,
-  ownerPackage?: string,
-  trustedBuiltin = false,
-) {
+export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin: Pick<Interface, "list">) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
@@ -124,33 +120,69 @@ export const make = Effect.fn("PluginHost.make")(function* (
         })
   const isCurrentLocation = (ref: Location.Ref) =>
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
-  const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.map((data) => ({ location: locationInfo(), data })))
-  const atLocation = <A, E, R>(ref: Location.Ref, effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      return { location: locationInfo(yield* Location.Service), data: yield* effect }
+  // Reads a service in the Location the input names, or this plugin's own when it names none.
+  const fromLocation = <I, S, A, E>(
+    input: Parameters<typeof locationRef>[0],
+    service: Effect.Effect<S, never, I>,
+    current: S,
+    use: (service: S) => Effect.Effect<A, E>,
+  ) => {
+    const ref = locationRef(input)
+    if (!ref || isCurrentLocation(ref))
+      return use(current).pipe(Effect.map((data) => ({ location: locationInfo(), data })))
+    return Effect.gen(function* () {
+      return { location: locationInfo(yield* Location.Service), data: yield* use(yield* service) }
     }).pipe(Effect.provide(locations.get(ref)))
+  }
 
-  const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
-    permission
-      .get(input.requestID)
-      .pipe(
-        Effect.flatMap((request) =>
-          request?.sessionID === input.sessionID
-            ? Effect.succeed(request)
-            : Effect.fail(new Error(`Permission request not found: ${input.requestID}`)),
-        ),
-      )
-
-  // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
-  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+  // Pending permissions live in the Location that owns their Session, like the HTTP routes resolve them.
+  // `idle` answers for a Location that isn't loaded instead of booting it, as the HTTP list route does.
+  const sessionPermissions = <A, E>(
+    sessionID: string,
+    use: (permission: Permission.Interface) => Effect.Effect<A, E>,
+    idle?: () => A,
+  ) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
-      Effect.flatMap((session) =>
-        isCurrentLocation(session.location)
-          ? use(forms)
-          : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
-      ),
+      Effect.flatMap((session) => {
+        if (isCurrentLocation(session.location)) return use(permission)
+        const owner = Effect.flatMap(Permission.Service, use).pipe(Effect.provide(locations.get(session.location)))
+        if (!idle) return owner
+        return Effect.flatMap(locations.has(session.location), (live) => (live ? owner : Effect.sync(idle)))
+      }),
+    )
+  const ownedPermission = (permission: Permission.Interface, sessionID: string, requestID: string) =>
+    permission
+      .get(Permission.ID.make(requestID))
+      .pipe(
+        Effect.flatMap((request) =>
+          request?.sessionID === sessionID
+            ? Effect.succeed(request)
+            : Effect.fail(new Error(`Permission request not found: ${requestID}`)),
+        ),
+      )
+  const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
+    sessionPermissions(input.sessionID, (permission) => ownedPermission(permission, input.sessionID, input.requestID))
+
+  // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
+  const sessionForms = <A, E>(
+    sessionID: string,
+    use: (forms: Form.Interface) => Effect.Effect<A, E>,
+    unloaded?: () => A,
+  ) =>
+    Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+      Effect.flatMap(sessions.get),
+      Effect.flatMap((session) => {
+        if (isCurrentLocation(session.location))
+          // Plugin callbacks may run outside this Location; its form events must still carry it.
+          return use(forms).pipe(Effect.provideService(Location.Service, location))
+        const other = Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location)))
+        if (!unloaded) return other
+        // Forms live in memory, so an unloaded Location has none pending; reading must not boot it.
+        return locations
+          .has(session.location)
+          .pipe(Effect.flatMap((loaded) => (loaded ? other : Effect.succeed(unloaded()))))
+      }),
     )
   const ownedForm = (forms: Form.Interface, sessionID: string, formID: Form.ID) =>
     forms
@@ -164,47 +196,26 @@ export const make = Effect.fn("PluginHost.make")(function* (
   const decodeWorktree = Schema.decodeUnknownEffect(Worktree.Info)
   const decodeWorktrees = Schema.decodeUnknownEffect(Schema.Array(Worktree.ListEntry))
 
-  const listAgents = Effect.fn("PluginHost.listAgents")((ref: Location.Ref) =>
-    atLocation(
-      ref,
-      Effect.flatMap(Agent.Service, (agents) => agents.list()),
-    ).pipe(Effect.orDie),
-  )
-
   // Keep the instance graph's inferred types independent of Session handles.
-  const context: Plugin.Context = {
+  const baseContext: Omit<Plugin.Context, "event" | "storage" | "serverUrl"> = {
     app,
     location: locationInfo(),
     options: {},
-    get serverUrl() {
-      return PluginServerUrl.getServerUrl()
-    },
     rpc: Object.assign(rpc.client, { register: rpc.register }),
     agent: {
-      get: (input) => {
-        const ref = locationRef(input)
-        const output =
-          ref && !isCurrentLocation(ref)
-            ? listAgents(ref).pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  data: result.data.find((agent) => agent.id === input.agentID),
-                })),
-              )
-            : response(agents.get(input.agentID))
-        return output.pipe(
-          Effect.flatMap((result) =>
-            result.data
-              ? Effect.succeed({ ...result, data: result.data })
-              : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
-          ),
-        )
-      },
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref)) return listAgents(ref)
-        return response(agents.list())
-      },
+      get: (input) =>
+        fromLocation(input, Agent.Service, agents, (agents) =>
+          agents
+            .get(input.agentID)
+            .pipe(
+              Effect.flatMap((agent) =>
+                agent === undefined
+                  ? Effect.fail(new Error(`Agent not found: ${input.agentID}`))
+                  : Effect.succeed(agent),
+              ),
+            ),
+        ),
+      list: (input) => fromLocation(input, Agent.Service, agents, (agents) => agents.list()),
       reload: agents.reload,
       transform: (callback) =>
         agents.transform((editor) => {
@@ -228,8 +239,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
               options: event.options,
               sdk: event.sdk,
             }
-            // oxlint-disable-next-line no-restricted-globals -- The generic hook callback remains a union after narrowing by hook name.
-            return Reflect.apply(callback, undefined, [output]).pipe(
+            return (callback as (input: AISDKHooks["sdk"]) => Effect.Effect<void>)(output).pipe(
               Effect.tap(() => Effect.sync(() => (event.sdk = output.sdk))),
             )
           })
@@ -242,31 +252,29 @@ export const make = Effect.fn("PluginHost.make")(function* (
             sdk: event.sdk,
             language: event.language,
           }
-          // oxlint-disable-next-line no-restricted-globals -- The generic hook callback remains a union after narrowing by hook name.
-          return Reflect.apply(callback, undefined, [output]).pipe(
+          return (callback as (input: AISDKHooks["language"]) => Effect.Effect<void>)(output).pipe(
             Effect.tap(() => Effect.sync(() => (event.language = output.language))),
           )
         })
       },
     },
     provider: {
-      // The provider domain serves the InfoWithModels shape (#560), composed from the
-      // snapshot exactly as the HTTP handler does (handlers/provider.ts): get serves
-      // precisely the set list serves (#661).
-      list: () =>
-        response(
+      list: (input) =>
+        fromLocation(input, Provider.Service, providers, (providers) =>
           providers
             .snapshot()
             .pipe(Effect.map((snapshot) => snapshot.available.map((definition) => embedModels(definition)))),
         ),
       get: (input) =>
-        providers.snapshot().pipe(
-          Effect.flatMap((snapshot) => {
-            const definition = snapshot.available.find((item) => item.provider.id === input.providerID)
-            return definition === undefined
-              ? Effect.fail(new Error(`Provider not found: ${input.providerID}`))
-              : response(Effect.succeed(embedModels(definition)))
-          }),
+        fromLocation(input, Provider.Service, providers, (providers) =>
+          providers.snapshot().pipe(
+            Effect.flatMap((snapshot) => {
+              const definition = snapshot.available.find((item) => item.provider.id === input.providerID)
+              return definition === undefined
+                ? Effect.fail(new Error(`Provider not found: ${input.providerID}`))
+                : Effect.succeed(embedModels(definition))
+            }),
+          ),
         ),
       reload: providers.reload,
       transform: (callback) =>
@@ -295,8 +303,10 @@ export const make = Effect.fn("PluginHost.make")(function* (
       // Execution-time surface (#230): prompt hooks look the executing model up here, so chat models come from the
       // catalog (enabled incl. hidden), not the picker list. Other types are listed by type.
       list: (input) =>
-        response(input?.types === undefined || input.types.length === 0 ? models.catalog() : models.available(input.types)),
-      default: () => response(models.default()),
+        fromLocation(input, Model.Service, models, (models) =>
+          input?.types === undefined || input.types.length === 0 ? models.catalog() : models.available(input.types),
+        ),
+      default: (input) => fromLocation(input, Model.Service, models, (models) => models.default()),
       reload: models.reload,
       transform: (callback) =>
         models.transform((editor) =>
@@ -319,30 +329,12 @@ export const make = Effect.fn("PluginHost.make")(function* (
         ),
     },
     command: {
-      list: () => response(commands.list()),
+      list: (input) => fromLocation(input, Command.Service, commands, (commands) => commands.list()),
       reload: commands.reload,
       transform: commands.transform,
     },
     credential: {
       activate: (input) => integration.connection.activate(input.credentialID),
-    },
-    event: {
-      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
-      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
-        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
-        const unknown = new Array<string>()
-        const [first, ...rest] = input.types.flatMap((type) => {
-          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
-          const definition = EventManifest.Server.get(type)
-          if (!definition) unknown.push(type)
-          return definition ? [definition] : []
-        })
-        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
-        if (unknown.length === 0) return events
-        return Stream.unwrap(
-          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
-        )
-      }) as Plugin.Context["event"]["subscribe"],
     },
     experimental: {
       terminal: {
@@ -352,23 +344,14 @@ export const make = Effect.fn("PluginHost.make")(function* (
         text: generateText,
         image: generate.image,
         decisions: generate.decisions,
+        transcription: generate.transcription,
       },
       artifact: {
         reload: artifacts.reload,
         transform: (callback) =>
           artifacts.transform((editor) => {
             callback({
-              add: (definition) =>
-                editor.add({
-                  id: Artifact.ProviderID.make(definition.id),
-                  name: definition.name,
-                  capabilities: definition.capabilities,
-                  prompt: definition.prompt,
-                  create: definition.create,
-                  read: definition.read,
-                  update: definition.update,
-                  delete: definition.delete,
-                }),
+              add: (definition) => editor.add({ ...definition, id: Artifact.ProviderID.make(definition.id) }),
               remove: (id) => editor.remove(Artifact.ProviderID.make(id)),
               default: {
                 get: () => editor.default.get(),
@@ -424,31 +407,42 @@ export const make = Effect.fn("PluginHost.make")(function* (
       text: generateText,
     },
     integration: {
-      list: () => response(integration.list()),
-      get: Effect.fn(function* (input) {
-        const item = yield* integration.get(Integration.ID.make(input.integrationID))
-        if (!item) return yield* Effect.fail(new Error(`Integration not found: ${input.integrationID}`))
-        return yield* response(Effect.succeed(item))
-      }),
+      list: (input) => fromLocation(input, Integration.Service, integration, (integration) => integration.list()),
+      get: (input) =>
+        fromLocation(input, Integration.Service, integration, (integration) =>
+          integration
+            .get(Integration.ID.make(input.integrationID))
+            .pipe(
+              Effect.flatMap((item) =>
+                item === undefined
+                  ? Effect.fail(new Error(`Integration not found: ${input.integrationID}`))
+                  : Effect.succeed(item),
+              ),
+            ),
+        ),
       connect: {
         key: (input) =>
-          integration.connection.key({
-            integrationID: Integration.ID.make(input.integrationID),
-            key: input.key,
-            answer: input.answer,
-            label: input.label,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.connection.key({
+              integrationID: Integration.ID.make(input.integrationID),
+              key: input.key,
+              answer: input.answer,
+              label: input.label,
+            }),
+          ).pipe(Effect.asVoid),
         external: (input) =>
-          integration.connection.external({
-            integrationID: Integration.ID.make(input.integrationID),
-            methodID: Integration.MethodID.make(input.methodID),
-            answer: input.answer,
-            label: input.label,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.connection.external({
+              integrationID: Integration.ID.make(input.integrationID),
+              methodID: Integration.MethodID.make(input.methodID),
+              answer: input.answer,
+              label: input.label,
+            }),
+          ).pipe(Effect.asVoid),
       },
       oauth: {
         connect: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.oauth.connect({
               integrationID: Integration.ID.make(input.integrationID),
               methodID: Integration.MethodID.make(input.methodID),
@@ -457,27 +451,31 @@ export const make = Effect.fn("PluginHost.make")(function* (
             }),
           ),
         status: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.oauth.status({
               integrationID: Integration.ID.make(input.integrationID),
               attemptID: Integration.AttemptID.make(input.attemptID),
             }),
           ),
         complete: (input) =>
-          integration.oauth.complete({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-            code: input.code,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.oauth.complete({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+              code: input.code,
+            }),
+          ).pipe(Effect.asVoid),
         cancel: (input) =>
-          integration.oauth.cancel({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.oauth.cancel({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+            }),
+          ).pipe(Effect.asVoid),
       },
       command: {
         connect: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.command.connect({
               integrationID: Integration.ID.make(input.integrationID),
               methodID: Integration.MethodID.make(input.methodID),
@@ -485,17 +483,19 @@ export const make = Effect.fn("PluginHost.make")(function* (
             }),
           ),
         status: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.command.status({
               integrationID: Integration.ID.make(input.integrationID),
               attemptID: Integration.AttemptID.make(input.attemptID),
             }),
           ),
         cancel: (input) =>
-          integration.command.cancel({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.command.cancel({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+            }),
+          ).pipe(Effect.asVoid),
       },
       reload: integration.reload,
       connection: {
@@ -526,15 +526,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
         }),
     },
     mcp: {
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref))
-          return atLocation(
-            ref,
-            Effect.flatMap(Mcp.Service, (mcp) => mcp.servers()),
-          )
-        return response(mcp.servers())
-      },
+      list: (input) => fromLocation(input, Mcp.Service, mcp, (mcp) => mcp.servers()),
       reload: mcp.reload,
       transform: (callback) =>
         mcp.transform((editor) => {
@@ -574,18 +566,27 @@ export const make = Effect.fn("PluginHost.make")(function* (
       write: (input) => messaging.send(input, { kind: input.kind }),
     },
     permission: {
-      hook: (name, callback) => hooks.register("permission", name, callback, undefined, pluginID),
-      list: (input) => permission.forSession(input.sessionID),
+      hook: (name, callback) => hooks.register("permission", name, callback),
+      // Pending permissions live in memory, so a Location that isn't loaded has none.
+      list: (input) =>
+        sessionPermissions(
+          input.sessionID,
+          (permission) => permission.forSession(input.sessionID),
+          () => [],
+        ),
       get: sessionPermission,
       reply: (input) =>
-        sessionPermission(input).pipe(
-          Effect.andThen(() =>
-            permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
+        sessionPermissions(input.sessionID, (permission) =>
+          ownedPermission(permission, input.sessionID, input.requestID).pipe(
+            Effect.andThen(() =>
+              permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
+            ),
           ),
         ),
       // Plain rejections stay defects, as for built-in tools, so they end the step.
+      // Plugins only see `ctx.location.directory`, never a session's `CurrentWorkingDirectory`.
       assert: (input) =>
-        permission.assert(input).pipe(
+        permission.assert(input, { directory: location.directory }).pipe(
           Effect.catchTags({
             "Permission.BlockedError": (error) => Effect.fail(new Tool.Error({ message: error.message, error })),
             "Permission.CorrectedError": (error) => Effect.fail(new Tool.Error({ message: error.feedback, error })),
@@ -595,10 +596,10 @@ export const make = Effect.fn("PluginHost.make")(function* (
         ),
     },
     plugin: {
-      list: () => response(plugin.list()),
+      list: (input) => fromLocation(input, Service, plugin, (plugin) => plugin.list()),
     },
     reference: {
-      list: () => response(reference.list()),
+      list: (input) => fromLocation(input, Reference.Service, reference, (reference) => reference.list()),
       reload: reference.reload,
       transform: (callback) =>
         reference.transform((editor) => {
@@ -611,7 +612,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
         }),
     },
     skill: {
-      list: () => response(skill.list()),
+      list: (input) => fromLocation(input, Skill.Service, skill, (skill) => skill.list()),
       reload: skill.reload,
       transform: (callback) =>
         skill.transform((editor) => {
@@ -624,31 +625,33 @@ export const make = Effect.fn("PluginHost.make")(function* (
           })
         }),
     },
-    storage: storage(kv, pluginID),
     shell: {
-      hook: (name, callback) => hooks.register("shell", name, callback, undefined, pluginID),
+      hook: (name, callback) => hooks.register("shell", name, callback),
     },
     tool: {
       transform: tools.transform,
       reload: tools.reload,
       list: tools.list,
-      hook: (name, callback) => hooks.register("tool", name, callback, undefined, pluginID),
+      hook: (name, callback) => hooks.register("tool", name, callback),
     },
     vcs: {
-      get: () => response(vcs.info()),
-      base: () => response(vcs.base()),
+      get: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.info()),
+      base: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.base()),
       branch: {
-        list: (input) => response(PluginVcsBranchList.listBranches(vcs, input)),
+        list: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => PluginVcsBranchList.listBranches(vcs, input)),
       },
-      status: (input) => response(PluginVcsStatusList.listStatus(vcs, input)),
-      diff: (input) => response(vcs.diff(input.mode, { context: input.context, base: input.base })),
+      status: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => PluginVcsStatusList.listStatus(vcs, input)),
+      diff: (input) =>
+        fromLocation(input, Vcs.Service, vcs, (vcs) =>
+          vcs.diff(input.mode, { context: input.context, base: input.base }),
+        ),
       transform: vcs.transform,
       reload: vcs.reload,
     },
     websearch: {
-      providers: () => response(websearch.providers()),
+      providers: (input) => fromLocation(input, WebSearch.Service, websearch, (websearch) => websearch.providers()),
       query: (input) =>
-        response(
+        fromLocation(input, WebSearch.Service, websearch, (websearch) =>
           websearch.query({
             query: input.query,
             providerID: input.providerID === undefined ? undefined : WebSearch.ID.make(input.providerID),
@@ -694,8 +697,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
         ),
     },
     session: {
-      hook: (name, callback, options) =>
-        hooks.register("session", name, callback, options, pluginID, ownerPackage, trustedBuiltin),
+      hook: (name, callback, options) => hooks.register("session", name, callback, options),
       list: sessions.list,
       create: (input) =>
         sessions.create({
@@ -737,10 +739,15 @@ export const make = Effect.fn("PluginHost.make")(function* (
         sessions
           .interrupt(input.sessionID, { resume: input.resume })
           .pipe(Effect.map((interrupted) => ({ interrupted }))),
-      wait: (input) => sessions.wait(input.sessionID),
+      wait: (input) => sessions.wait(input.sessionID, { executionOnly: true }),
       context: (input) => sessions.context(input.sessionID),
       form: {
-        list: (input) => sessionForms(input.sessionID, (forms) => forms.list({ sessionID: input.sessionID })),
+        list: (input) =>
+          sessionForms(
+            input.sessionID,
+            (forms) => forms.list({ sessionID: input.sessionID }),
+            () => [],
+          ),
         create: (input) =>
           sessionForms(input.sessionID, (forms) =>
             forms.create({
@@ -790,7 +797,58 @@ export const make = Effect.fn("PluginHost.make")(function* (
       },
     },
   }
-  return context
+  // Hook registrations carry their owner, so the domains that take hooks are rebound per plugin.
+  return (pluginID: string, ownerPackage?: string, trustedBuiltin = false): Plugin.Context => ({
+    ...baseContext,
+    // Defined here because spreading a getter would freeze its value at plugin load.
+    get serverUrl() {
+      return PluginServerUrl.getServerUrl()
+    },
+    permission: {
+      ...baseContext.permission,
+      hook: (name, callback) => hooks.register("permission", name, callback, undefined, pluginID),
+    },
+    shell: {
+      hook: (name, callback) => hooks.register("shell", name, callback, undefined, pluginID),
+    },
+    tool: {
+      ...baseContext.tool,
+      hook: (name, callback) => hooks.register("tool", name, callback, undefined, pluginID),
+    },
+    session: {
+      ...baseContext.session,
+      hook: (name, callback, options) =>
+        hooks.register("session", name, callback, options, pluginID, ownerPackage, trustedBuiltin),
+    },
+    event: {
+      // The bus only delivers the requested types, which TypeScript cannot follow through the generic signature.
+      subscribe: ((input?: { readonly types?: ReadonlyArray<string> }) => {
+        if (!input?.types?.length) return bus.subscribe().pipe(Stream.filter(isPublicEvent))
+        const unknown = new Array<string>()
+        const [first, ...rest] = input.types.flatMap((type) => {
+          if (isRpcType(type)) return [Rpc.eventDefinition(type)]
+          const definition = EventManifest.Server.get(type)
+          if (!definition) unknown.push(type)
+          return definition ? [definition] : []
+        })
+        const events = first ? bus.subscribe([first, ...rest]) : Stream.never
+        if (unknown.length === 0) return events
+        return Stream.unwrap(
+          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
+        )
+      }) as Plugin.Context["event"]["subscribe"],
+    },
+    storage: storage(kv, pluginID),
+  })
+})
+
+export const make = Effect.fn("PluginHost.make")(function* (
+  plugin: Pick<Interface, "list">,
+  pluginID: string,
+  ownerPackage?: string,
+  trustedBuiltin = false,
+) {
+  return (yield* makeFactory(plugin))(pluginID, ownerPackage, trustedBuiltin)
 })
 
 export const requirements = LayerNode.group([
@@ -860,10 +918,11 @@ export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["sto
 }
 
 function methodImplementation(input: IntegrationMethodRegistration): Integration.Implementation {
+  const integrationID = Integration.ID.make(input.integrationID)
   if ("authorize" in input) {
     const refresh = input.refresh
     return {
-      integrationID: Integration.ID.make(input.integrationID),
+      integrationID,
       method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
       authorize: (answer) =>
         input.authorize(answer).pipe(
@@ -885,33 +944,21 @@ function methodImplementation(input: IntegrationMethodRegistration): Integration
       ...(input.label ? { label: input.label } : {}),
     }
   }
-  if (input.method.type === "env") {
+  if (input.method.type === "command" || input.method.type === "external") {
     return {
-      integrationID: Integration.ID.make(input.integrationID),
-      method: input.method,
-    }
-  }
-  if (input.method.type === "command") {
-    return {
-      integrationID: Integration.ID.make(input.integrationID),
+      integrationID,
       method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
-    }
+    } as Integration.CommandImplementation | Integration.ExternalImplementation
   }
-  if (input.method.type === "external") {
-    return {
-      integrationID: Integration.ID.make(input.integrationID),
-      method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
-    }
-  }
-  return {
-    integrationID: Integration.ID.make(input.integrationID),
-    method: input.method,
-  }
+  return { integrationID, method: input.method } as Integration.EnvImplementation | Integration.KeyImplementation
 }
 
 function connectionInfo(
   connection:
-    | (Omit<IntegrationConnection.CredentialInfo, "id" | "methodID"> & { readonly id: string; readonly methodID?: string })
+    | (Omit<IntegrationConnection.CredentialInfo, "id" | "methodID"> & {
+        readonly id: string
+        readonly methodID?: string
+      })
     | IntegrationConnection.EnvInfo,
 ): IntegrationConnection.Info {
   return connection.type === "credential"

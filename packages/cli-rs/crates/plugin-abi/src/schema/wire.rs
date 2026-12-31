@@ -671,7 +671,7 @@ pub(super) fn definitions() -> Vec<(&'static str, Value)> {
             "Family",
             object!(Family, "A session's family: its subagent sessions.", {
                 members: array(reference("Member")), cost: number(),
-            } { shells: uint64(), scripts: uint64() }),
+            } { shells: uint64(), scripts: uint64(), images: uint64(), videos: uint64() }),
         ),
         (
             "Member",
@@ -732,7 +732,7 @@ pub(super) fn messages() -> Value {
         ("models", nullable(array(api("Model.Info")))),
         ("model", nullable(api("Model.Ref"))),
         ("limits", nullable(api("UsageLimits.Info"))),
-        ("providers", nullable(array(api("Provider.Info")))),
+        ("providers", nullable(array(api("Provider.InfoWithModels")))),
         ("info", reference("Info")),
         ("mcp-servers", nullable(array(api("Mcp.Server")))),
         ("integrations", nullable(array(api("Integration.Info")))),

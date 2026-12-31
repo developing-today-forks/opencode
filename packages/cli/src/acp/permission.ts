@@ -2,8 +2,9 @@ import type { PermissionOption, SessionUpdate } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient } from "@opencode/client/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
+import { LineDiff } from "@opencode/util/line-diff"
 import { Patch } from "@opencode/util/patch"
-import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
+import { applyPatch, parsePatch, reversePatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
 import { readFile, stat } from "node:fs/promises"
 import { ACPChild } from "./child"
@@ -79,6 +80,13 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = permissionTitle(toolName, toolInput, previews)
+  // A plugin's permission hook can explain why it asks; show that reason above any previews.
+  const content = [
+    ...(input.request.message
+      ? [{ type: "content" as const, content: { type: "text" as const, text: input.request.message } }]
+      : []),
+    ...previews,
+  ]
   const toolCall = pendingToolCall({
     toolCallId: ACPChild.toolCallID(input.child, input.toolCall ?? input.request.id),
     toolName,
@@ -92,7 +100,7 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       name: input.tool?.name,
       rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.request, input.cwd),
-      ...(previews.length > 0 ? { content: previews } : {}),
+      ...(content.length > 0 ? { content } : {}),
       ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
     },
     options: input.request.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
@@ -140,7 +148,7 @@ export const withCompletedDiffs = Effect.fnUntraced(function* (
           return []
         const chunks = hunk.chunks.map((chunk) => ({ ...chunk, oldLines: chunk.newLines, newLines: chunk.oldLines }))
         const rebuilt = (yield* Effect.try(() => Patch.derive(hunk.path, chunks, newText))).content
-        return ranges(yield* Effect.try(() => structuredPatch(path, path, rebuilt, newText))) === ranges(recorded)
+        return ranges(yield* Effect.try(() => LineDiff.bounded(path, rebuilt, newText))) === ranges(recorded)
           ? [diff(path, rebuilt, newText)]
           : []
       }).pipe(Effect.orElseSucceed((): Preview[] => [])),

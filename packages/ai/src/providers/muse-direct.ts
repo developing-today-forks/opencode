@@ -16,12 +16,13 @@
 // wire implementation and nothing else — different credentials,
 // different routes, different provider ids.
 import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
 import { MuseDirectResponses } from "../protocols/muse-direct-responses.js"
 import { MuseDirectAuth, type CredentialSources } from "./muse-direct-auth.js"
 import { Api } from "../api.js"
 import type { RequestOptions } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
-import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
+import { mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import type { OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export const id = ProviderID.make("_muse")
@@ -40,6 +41,8 @@ export type LanguageModelOptions = Omit<RequestOptions, "providerOptions"> & {
 
 export type Settings = ProviderPackage.Settings &
   ProviderOptionsInput & {
+    readonly native?: ProviderOptionsInput
+    readonly providerOptions?: ProviderOptionsInput
     readonly apiKey?: string
     readonly baseURL?: string
     /**
@@ -97,8 +100,8 @@ export const configure = (input: LanguageModelOptions = {}) => {
     auth: MuseDirectAuth.museDirectAuth({ auth, apiKey, sources }),
     options: { ...defaults, native: mergeNativeOptions(providerOptions, native) },
   })
-  const responses = (modelID: string | ModelID) =>
-    LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredResponses })
+  const built = Provider.make({ id, apis: { language: configuredResponses } })()
+  const responses = (modelID: string | ModelID) => built.model(modelID)
   return { id, model: responses, responses, configure }
 }
 
@@ -108,14 +111,32 @@ export const responses = provider.responses
 export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["model"] = (modelID, settings) =>
   fromSettings(settings).responses(modelID)
 
-function fromSettings({ apiKey, baseURL, body, headers, reasoning_effort, options, ...providerOptions }: Settings) {
+function fromSettings({
+  apiKey,
+  baseURL,
+  body,
+  headers,
+  reasoning_effort,
+  options,
+  native,
+  providerOptions: earlier,
+  // Core's settings also carry these connection keys; they are never request options.
+  provider: _,
+  authToken,
+  ...settings
+}: Settings) {
+  const providerOptions = { ...settings, ...earlier }
   const effort =
     providerOptions.reasoningEffort ?? reasoning_effort ?? options?.reasoningEffort ?? options?.reasoning_effort
   return configure({
     apiKey,
     baseURL,
-    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
+    http:
+      headers === undefined && body === undefined
+        ? undefined
+        : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
     providerOptions: { ...providerOptions, ...(effort !== undefined ? { reasoningEffort: effort } : {}) },
+    native,
   })
 }
 

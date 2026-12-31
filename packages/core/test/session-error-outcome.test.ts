@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import {
-  AuthenticationError,
-  InvalidRequestError,
-  AIError,
-  HttpContext,
-} from "@opencode/ai/effect"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 
 const llm = (reason: AIError["reason"]) => new AIError({ reason })
@@ -16,7 +11,7 @@ const llm = (reason: AIError["reason"]) => new AIError({ reason })
 describe("toSessionError outcome recording (code#7073 step 4)", () => {
   test("records the serving provider/model from caller context on an auth failure", () => {
     expect(
-      toSessionError(llm(new AuthenticationError({ message: "OAuth access token has been revoked." })), {
+      toSessionError(llm(new AIError.Authentication({ message: "OAuth access token has been revoked." })), {
         model: { providerID: "claude-code", id: "claude-haiku-5-5" },
       }),
     ).toEqual({
@@ -31,7 +26,7 @@ describe("toSessionError outcome recording (code#7073 step 4)", () => {
     expect(
       toSessionError(
         llm(
-          new InvalidRequestError({
+          new AIError.InvalidRequest({
             message: "Provider request failed with HTTP 404",
             http: new HttpContext({ url: "https://opencode-go.example/v1", status: 404, headers: {} }),
           }),
@@ -48,7 +43,7 @@ describe("toSessionError outcome recording (code#7073 step 4)", () => {
   })
 
   test("omits provider/model when nothing is known", () => {
-    expect(toSessionError(llm(new AuthenticationError({ message: "auth" })))).toEqual({
+    expect(toSessionError(llm(new AIError.Authentication({ message: "auth" })))).toEqual({
       type: "provider.auth",
       message: "auth",
     })

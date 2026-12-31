@@ -11,6 +11,7 @@ import { ConfigFormatter } from "@opencode/schema/config/formatter"
 import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
@@ -59,6 +60,7 @@ const unsupportedModel = ["release_date", "attachment", "reasoning", "temperatur
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
 const decodeDecision = SchemaParser.decodeUnknownResult(ConfigExperimental.Decision)
 const formatSchemaIssue = SchemaIssue.makeFormatterDefault()
+const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -202,6 +204,9 @@ export function normalize(input: unknown): Result {
     diagnostics,
   )
 
+  const identities = decodeMap(input.identities, ConfigIdentity.Info, ["identities"], diagnostics, decodeEncoded)
+  if (Object.keys(identities).length || isRecord(input.identities)) encoded.identities = identities
+
   const toolRules = migrateTools(input.tools, diagnostics)
   const permissionRules = migratePermissions(input.permission, diagnostics)
   const nativePermissions = decodeList(
@@ -231,9 +236,7 @@ export function normalize(input: unknown): Result {
   normalizeSelection("lsp", input, encoded, diagnostics)
 
   const rawModel = resolveModelString(input.model, aliases, diagnostics, ["model"])
-  const model = own(input, "model")
-    ? decodeValue(ConfigModel.Selection, rawModel, ["model"], diagnostics)
-    : undefined
+  const model = own(input, "model") ? decodeValue(ConfigModel.Selection, rawModel, ["model"], diagnostics) : undefined
   if (model) encoded.model = { ...model, providerID: ConfigMigrateV1.providerID(model.providerID) }
 
   const nativeAtomic = {
@@ -576,7 +579,8 @@ function normalizeExperimental(
       if (own(experimental, "routes") && !routesInput) invalid(["experimental", "routes"], diagnostics)
       // A typo'd container key (routes.modles) would otherwise drop silently: the fold below
       // only reads the seven known fields, so enumerate the rest by name like tuning/log do.
-      if (routesInput) unknownKeys(routesInput, ConfigExperimental.Routes.fields, ["experimental", "routes"], diagnostics)
+      if (routesInput)
+        unknownKeys(routesInput, ConfigExperimental.Routes.fields, ["experimental", "routes"], diagnostics)
       const routes: Record<string, unknown> = {}
       const routeSources = <T>(
         flatKey: string,
@@ -621,11 +625,7 @@ function normalizeExperimental(
         return Object.keys(decoded).length || (isRecord(value) && !Object.keys(value).length) ? decoded : undefined
       })
       if (models !== undefined) routes.models = models
-      const providers = routeSources(
-        "provider_routes",
-        "providers",
-        mapValue(ConfigModelRoutes.ProviderRoute),
-      )
+      const providers = routeSources("provider_routes", "providers", mapValue(ConfigModelRoutes.ProviderRoute))
       if (providers !== undefined) routes.providers = providers
       const schedules = routeSources("model_route_schedules", "schedules", (value, path) => {
         const decoded = decodeList(value, ConfigModelRoutes.GlobalSchedule, path, diagnostics, decodeGlobalSchedule)
@@ -644,12 +644,7 @@ function normalizeExperimental(
       })
       if (settings !== undefined) routes.settings = settings
       if (own(experimental, "aliases") && !encoded.aliases) {
-        const value = decodeEncoded(
-          ConfigAlias.Info,
-          experimental.aliases,
-          ["experimental", "aliases"],
-          diagnostics,
-        )
+        const value = decodeEncoded(ConfigAlias.Info, experimental.aliases, ["experimental", "aliases"], diagnostics)
         if (value !== undefined) {
           result.aliases = value
           encoded.aliases = value
@@ -669,9 +664,7 @@ function normalizeAliases(
 ): ModelAlias.Aliases | undefined {
   const topAliases = isRecord(input.aliases) ? input.aliases : undefined
   const expAliases =
-    isRecord(input.experimental) && isRecord(input.experimental.aliases)
-      ? input.experimental.aliases
-      : undefined
+    isRecord(input.experimental) && isRecord(input.experimental.aliases) ? input.experimental.aliases : undefined
   const raw = topAliases ?? expAliases
   if (!raw) return undefined
   const decoded = decodeEncoded(
@@ -913,12 +906,7 @@ function diagnoseAgentUnsupported(
   })
 }
 
-function diagnoseSelectionMap(
-  value: unknown,
-  path: string[],
-  diagnostics: Diagnostic[],
-  aliases?: ModelAlias.Aliases,
-) {
+function diagnoseSelectionMap(value: unknown, path: string[], diagnostics: Diagnostic[], aliases?: ModelAlias.Aliases) {
   if (!isRecord(value)) return
   Object.entries(value).forEach(([name, entry]) => {
     if (isRecord(entry)) diagnoseSelection(entry, [...path, name], diagnostics, aliases)
@@ -1030,9 +1018,9 @@ function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = decodeOption(schema, value)
-  if (Option.isSome(decoded)) return decoded.value
-  invalid(path, diagnostics)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isSuccess(decoded)) return decoded.success
+  invalid(path, diagnostics, decoded.failure)
   return undefined
 }
 
@@ -1058,7 +1046,12 @@ function decodeEncoded<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const encoded = roundTrip(schema, value)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isFailure(decoded)) {
+    invalid(path, diagnostics, decoded.failure)
+    return undefined
+  }
+  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.success)
   if (Option.isSome(encoded)) return plain(encoded.value)
   invalid(path, diagnostics)
   return undefined
@@ -1114,8 +1107,7 @@ function scheduleProblems(
   const skipped = schedule.id ? `skipped schedule ${schedule.id}` : "skipped schedule"
   if (schedule.factor === undefined && schedule.weight === undefined)
     diagnostics.push({ kind: "invalid", path, message: `${skipped}: it has neither factor nor weight` })
-  const window =
-    typeof schedule.when === "string" ? undefined : ModelRouteSchedule.read(schedule.when)
+  const window = typeof schedule.when === "string" ? undefined : ModelRouteSchedule.read(schedule.when)
   if (window !== undefined && Result.isFailure(window))
     window.failure.forEach((problem) =>
       diagnostics.push({
@@ -1234,8 +1226,23 @@ function unsupportedIfPresent(value: Record<string, unknown>, key: string, path:
   diagnostics.push({ kind: "unsupported", path, message: "omitted unsupported legacy setting" })
 }
 
-function invalid(path: string[], diagnostics: Diagnostic[]) {
-  diagnostics.push({ kind: "invalid", path, message: "skipped malformed recognized value" })
+// Name the fields that failed inside a skipped value, so a single bad nested field doesn't hide why the whole entry
+// vanished. Only keys are reported, never values, which may hold secrets.
+function invalid(path: string[], diagnostics: Diagnostic[], error?: Schema.SchemaError) {
+  const fields = new Set(
+    (error ? formatIssue(error.issue).issues : []).flatMap((issue) =>
+      issue.path?.length
+        ? [issue.path.map((segment) => String(typeof segment === "object" ? segment.key : segment)).join(".")]
+        : [],
+    ),
+  )
+  diagnostics.push({
+    kind: "invalid",
+    path,
+    message: fields.size
+      ? `skipped malformed recognized value (invalid ${fields.size === 1 ? "field" : "fields"} ${[...fields].join(", ")})`
+      : "skipped malformed recognized value",
+  })
 }
 
 /** The decode drops keys a block does not know; for these blocks each one is reported by name. */

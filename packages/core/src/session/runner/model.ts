@@ -1,18 +1,20 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { LanguageModel } from "@opencode/ai/effect"
+import type { Model as AIModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
-import { Provider } from "@opencode/schema/provider"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ModelAlias } from "../../model-alias.js"
+import { Identity } from "../../identity.js"
+import { Integration } from "../../integration.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { ModelRoute } from "../../model-route.js"
 import { ConfigModelRoutesPlugin } from "../../config/plugin/model-routes.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 
@@ -32,7 +34,9 @@ export class ModelUnavailableError extends Schema.TaggedError<ModelUnavailableEr
   override get message() {
     // A bare alias target carries an empty model id; name the original input, not a trailing slash.
     if (!this.modelID)
-      return this.detail ? `Model unavailable: ${this.providerID}. ${this.detail}` : `Model unavailable: ${this.providerID}`
+      return this.detail
+        ? `Model unavailable: ${this.providerID}. ${this.detail}`
+        : `Model unavailable: ${this.providerID}`
     if (this.providerID === "azure-cognitive-services")
       return `Model unavailable: ${this.providerID}/${this.modelID}. This provider has been deprecated; use azure/${this.modelID} instead.`
     if (this.providerID === "google-vertex-anthropic")
@@ -50,8 +54,7 @@ export const releaseProbe = (model: Resolved | undefined) => {
   if (!routing?.probeClaim) return
   const claim = routing.probeClaim
   ModelRoute.releaseBenchProbe(routing.target, undefined, claim.claimedAt, claim.token)
-  if (claim.credentialID)
-    ModelRoute.releaseBenchProbe(routing.target, claim.credentialID, claim.claimedAt, claim.token)
+  if (claim.credentialID) ModelRoute.releaseBenchProbe(routing.target, claim.credentialID, claim.claimedAt, claim.token)
 }
 
 export interface Interface {
@@ -60,7 +63,7 @@ export interface Interface {
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
   ) => Effect.Effect<
     { readonly info: Model.Info; readonly variant: Model.VariantID | undefined },
-    ModelNotSelectedError | ModelUnavailableError
+    ModelNotSelectedError | ModelUnavailableError | Integration.AuthorizationError
   >
   /** Availability is sampled lazily for each explicitly selected model resolution. */
   readonly resolve: (
@@ -75,12 +78,18 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRunnerModel") {}
 
+/** Per pre-hook route (provider/model/baseURL), so state learned on one Session is shared by every Session on it. */
+export const routeKey = (resolved: Resolved) =>
+  `${resolved.ref.providerID}/${resolved.ref.id}/${typeof resolved.model.api.baseURL === "string" ? resolved.model.api.baseURL : ""}`
+
 /** Builds a Resolved whose catalog identity mirrors the route model. Test or embedding seam. */
 export const resolved = (
-  model: LanguageModel,
+  model: AIModel,
   options: {
     readonly capabilities: Model.Capabilities
     readonly variant?: Model.VariantID
+    readonly family?: Model.Info["family"]
+    readonly credentialID?: Resolved["credentialID"]
     readonly cost: Model.Info["cost"]
     readonly limit: Model.Info["limit"]
     readonly compaction?: Provider.Compaction
@@ -94,6 +103,8 @@ export const resolved = (
     providerID: Provider.ID.make(model.provider),
     ...(options.variant === undefined ? {} : { variant: options.variant }),
   }),
+  ...(options.family === undefined ? {} : { family: options.family }),
+  credentialID: options.credentialID,
   capabilities: options.capabilities,
   cost: options.cost,
   limit: options.limit,
@@ -128,6 +139,8 @@ export const layer = Layer.effect(
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
     const store = yield* SessionStore.Service
+    const providers = yield* Provider.Service
+    const identities = yield* Identity.Service
     // A configured alias names the model it stands for; a real model keeps precedence over an alias of its name.
     const dealias = Effect.fn("SessionRunnerModel.dealias")(function* (
       ref: Model.Ref,
@@ -174,6 +187,10 @@ export const layer = Layer.effect(
         const target = yield* dealias(session.model, available)
         const info = yield* find(target)
         if (info) return { info, variant: target.variant }
+        // A provider that uses an identity has no models while it is signed out, so it asks for the sign-in, as chat does.
+        const named = (yield* providers.get(target.providerID))?.experimental?.identity
+        if (named !== undefined)
+          yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
         const declared = Option.isSome(config)
           ? ConfigModelRoutesPlugin.declaredProviderRouteIDs(yield* config.value.entries())
           : new Set<string>()
@@ -214,7 +231,13 @@ export const layer = Layer.effect(
         // The session context travels with every resolution so routing judges root-session starts (#566, #2622)
         // and sizes route targets by the live request (#891).
         if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
-          return yield* resolver.resolveModel(selected.info, selected.variant, session.id, requestTokens, session.parentID)
+          return yield* resolver.resolveModel(
+            selected.info,
+            selected.variant,
+            session.id,
+            requestTokens,
+            session.parentID,
+          )
         // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
         const resolved =
           model.providerID === ref.providerID
@@ -230,5 +253,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node],
+  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node],
 })

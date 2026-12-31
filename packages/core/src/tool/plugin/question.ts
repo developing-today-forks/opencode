@@ -3,6 +3,7 @@ export * as QuestionTool from "./question.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Duration, Effect, Schema } from "effect"
+import { CodeModeTool } from "../../codemode/tool.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { Question } from "@opencode/schema/question"
@@ -83,30 +84,34 @@ export const Plugin = {
                       error,
                     }),
                 ),
-                Effect.andThen(
+                Effect.andThen(CodeModeTool.Parent),
+                Effect.andThen((parent) =>
                   forms
-                    .ask({
-                      sessionID: context.sessionID,
-                      title: "Questions",
-                      metadata: {
-                        kind: "question",
-                        tool: { messageID: context.messageID, id: context.id },
+                    .ask(
+                      {
+                        sessionID: context.sessionID,
+                        title: "Questions",
+                        metadata: {
+                          kind: "question",
+                          tool: { messageID: context.messageID, id: parent ?? context.id },
+                        },
+                        fields: [
+                          toField(input.questions[0], 0),
+                          ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
+                        ],
                       },
-                      fields: [
-                        toField(input.questions[0], 0),
-                        ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
-                      ],
-                    }, {
-                      // Bounded and deduped (#1883): an unanswered question must not stall a
-                      // session (or a foreground parent waiting on it) forever, and a resumed
-                      // session must not re-issue an identical pending question. The timeout
-                      // resolves as a cancelled-with-message state, which the mapping below
-                      // surfaces to the model as ordinary handleable feedback.
-                      timeout: Duration.minutes(10),
-                      timeoutMessage:
-                        "The question was not answered within 10 minutes and has been cancelled. Do not ask it again: record the question, state the default you chose, and continue.",
-                      dedupePending: true,
-                    })
+                      {
+                        // Bounded and deduped (#1883): an unanswered question must not stall a
+                        // session (or a foreground parent waiting on it) forever, and a resumed
+                        // session must not re-issue an identical pending question. The timeout
+                        // resolves as a cancelled-with-message state, which the mapping below
+                        // surfaces to the model as ordinary handleable feedback.
+                        timeout: Duration.minutes(10),
+                        timeoutMessage:
+                          "The question was not answered within 10 minutes and has been cancelled. Do not ask it again: record the question, state the default you chose, and continue.",
+                        dedupePending: true,
+                      },
+                    )
                     .pipe(Effect.orDie),
                 ),
                 Effect.flatMap((state) => {

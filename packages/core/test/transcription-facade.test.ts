@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Usage } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { AI } from "@opencode/ai/effect"
 import { TranscriptionFacade } from "@opencode/core/transcription-facade"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { TranscriptionResponse, type TranscriptionEvent } from "@opencode/ai/effect"
@@ -302,8 +302,8 @@ const facadeWithStub = (
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, never>,
 ) => {
   const stub = HttpClient.make((request) => respond(request))
-  const executor = RequestExecutor.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, stub)))
-  return TranscriptionFacade.layer.pipe(Layer.provide(executor))
+  const client = AI.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, stub)))
+  return TranscriptionFacade.layer.pipe(Layer.provide(client))
 }
 
 describe("TranscriptionFacade parity (§4)", () => {

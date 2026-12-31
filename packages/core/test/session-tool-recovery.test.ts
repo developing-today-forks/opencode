@@ -4,6 +4,8 @@
 // target settles as failed (verified not applied), and anything the sweep cannot prove settles as
 // failed unconfirmed. The harness mirrors session-execution.test.ts: sessions are seeded in their
 // suspended (claim-preserved) state with the exact durable events a dead process leaves behind.
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { describe, expect } from "bun:test"
 import path from "path"
 import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
@@ -39,7 +41,17 @@ import { testEffect } from "./lib/effect"
 
 const it = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionStore.node, SessionInbox.node, Job.node, KV.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Job.node,
+      KV.node,
+      CodeModeRepl.node,
+      CodeModeSnapshotFile.node,
+      Session.node,
+    ]),
   ),
 )
 
@@ -103,15 +115,17 @@ function seedMutationCall(
 }
 
 function toolStates(store: SessionStore.Interface, sessionID: Session.ID) {
-  return store.context(sessionID).pipe(
-    Effect.map((messages) =>
-      messages.flatMap((message) =>
-        message.type === "assistant"
-          ? message.content.flatMap((part) => (part.type === "tool" ? [part.state] : []))
-          : [],
+  return store
+    .context(sessionID)
+    .pipe(
+      Effect.map((messages) =>
+        messages.flatMap((message) =>
+          message.type === "assistant"
+            ? message.content.flatMap((part) => (part.type === "tool" ? [part.state] : []))
+            : [],
+        ),
       ),
-    ),
-  )
+    )
 }
 
 /**
@@ -226,9 +240,7 @@ describe("interrupted file mutations across a restart", () => {
           metadata: { recovery: "interrupted", verified: "unverified" },
         },
       ])
-      expect((yield* files.read("/project/notes.txt")).bytes).toEqual(
-        new TextEncoder().encode("someone else's text\n"),
-      )
+      expect((yield* files.read("/project/notes.txt")).bytes).toEqual(new TextEncoder().encode("someone else's text\n"))
     }),
   )
 
@@ -312,7 +324,11 @@ function buildExecution(
         get: () => locLayer,
         contextEffect: () => Layer.build(locLayer),
         contextEffectOption: () => Layer.build(locLayer).pipe(Effect.map(Option.some)),
-        cachedContexts: () => Layer.build(locLayer).pipe(Effect.map((ctx) => [ctx]), Effect.orElseSucceed(() => [])),
+        cachedContexts: () =>
+          Layer.build(locLayer).pipe(
+            Effect.map((ctx) => [ctx]),
+            Effect.orElseSucceed(() => []),
+          ),
         invalidate: () => Effect.void,
         reload: Effect.void,
         keys: Effect.succeed([]),
@@ -347,4 +363,3 @@ function buildExecution(
     )
   })
 }
-

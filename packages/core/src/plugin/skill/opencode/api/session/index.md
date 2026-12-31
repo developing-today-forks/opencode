@@ -58,6 +58,12 @@ Body:
 
 Returns: nothing
 
+## DELETE /api/session/{sessionID}
+
+Delete a session and its child sessions.
+
+Returns: nothing
+
 ## Types
 
 - `Location.PublicRef`: `{ directory: string }`

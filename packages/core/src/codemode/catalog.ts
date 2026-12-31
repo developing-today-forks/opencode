@@ -1,15 +1,20 @@
 export * as CodeModeCatalog from "./catalog.js"
 
-import { Schema } from "effect"
+import { searchSignature, toolExpression } from "@opencode/codemode"
 import { Text } from "../util/text.js"
+import { Token } from "../util/token.js"
+import { Schema, SchemaGetter } from "effect"
+import { CodeModeRules } from "./rules.js"
 
 export type Tool = {
   readonly type: "tool"
   readonly name: string
   readonly description: string
-  /** Read only when the tool can still fit in the remaining inline budget or is looked up. */
+  /** Read only for pinned tools, the only ones the catalog lists with a signature. */
   readonly signature: string
   readonly pinned?: boolean
+  /** Registration order: OpenCode's own plugins register before others, so their tools come first. */
+  readonly order?: number
 }
 
 export type Namespace = {
@@ -23,190 +28,253 @@ export type Inventory = {
   readonly tools: ReadonlyArray<Tool | Namespace>
 }
 
-const Listing = Schema.Struct({
-  path: Schema.String,
-  line: Schema.String,
-})
-export type Listing = typeof Listing.Type
+const Path = Schema.Array(Schema.String)
+const Block = Schema.Union([
+  Schema.TaggedStruct("tool", { path: Path, text: Schema.String }),
+  Schema.TaggedStruct("namespace", { path: Path, text: Schema.String }),
+  // A top-level tool listed without its signature, under the `other` heading.
+  Schema.TaggedStruct("unlisted", { path: Path, text: Schema.String }),
+  // The heading over the top-level tools listed without signatures.
+  Schema.TaggedStruct("other", { text: Schema.String }),
+  // Ends that list when some didn't fit.
+  Schema.TaggedStruct("more", { text: Schema.String }),
+  // Ends the namespace list when some didn't fit.
+  Schema.TaggedStruct("omitted", { text: Schema.String }),
+])
+export type Block = typeof Block.Type
 
-const NamespaceSummary = Schema.Struct({
-  name: Schema.String,
-  description: Schema.optionalKey(Schema.String),
-  /** Every tool's path, so an update can tell a new tool from one that was not shown. */
-  tools: Schema.Array(Schema.String),
-  entries: Schema.Array(Listing),
-  /** False when the namespace's own line did not fit the inline budget; only its pinned tools are listed. */
-  inline: Schema.optionalKey(Schema.Boolean),
-})
-export type NamespaceSummary = typeof NamespaceSummary.Type
+const Rendered = Schema.Struct({ header: Schema.String, blocks: Schema.Array(Block) }).pipe(
+  Schema.brand("CodeModeCatalog.Catalog"),
+)
+/**
+ * Exactly the text the model was shown, so an update is a diff of two stored values. Built only by `build` or by
+ * decoding a stored one. No blocks means no tools.
+ */
+export type Catalog = typeof Rendered.Type
 
-export const Summary = Schema.Struct({
-  total: Schema.Number,
-  namespaces: Schema.Array(NamespaceSummary),
-})
-export type Summary = typeof Summary.Type
+/**
+ * Identifies a block across catalogs: an update replaces or retracts blocks by key. A top-level tool has one key whether
+ * it's listed with its signature or without, so pinning or unpinning it replaces its line.
+ */
+export const key = (block: Block) =>
+  block._tag === "other" || block._tag === "more" || block._tag === "omitted"
+    ? block._tag
+    : `${block._tag === "unlisted" ? "tool" : block._tag}:${block.path.join(".")}`
 
-export type Options = {
-  readonly budget?: number
+// prettier-ignore
+export const header = `# Code Mode
+
+Everything below and \`search\` is a JS API for \`execute\`, not a direct tool; direct calls fail. Only names supplied as separate tool schemas may be called directly.
+
+Tools with signatures below are ready to call on \`tools\` with \`await\`. For any other tool (standalone tools without signatures, or tools in a namespace) call \`search(...)\` first and use the exact \`path\` and \`signature\` it returns, for example \`await tools.github.get_issue({ ... })\`. Search before saying you can't do something. Never guess names or arguments.
+
+${CodeModeRules.canonical} A tool that mcpx_discover lists can be called in an mcpx_exec script as tools.<namespace>.<tool>(args). Projecting it with mcpx_project lists it here too.
+
+- ${searchSignature}`
+
+export function build(inventory: Inventory): Catalog {
+  const entries = inventory.tools.toSorted(byName)
+  const tools = entries.filter((entry): entry is Tool => entry.type === "tool")
+  return Rendered.make({
+    header,
+    blocks: withinNamespaceBudget([
+      ...tools.flatMap((tool) => (tool.pinned ? [listing("tool", [tool.name], tool.signature, tool.description)] : [])),
+      ...other(tools.filter((tool) => !tool.pinned).toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))),
+      ...entries.flatMap((entry) => (entry.type === "namespace" ? namespaceBlocks(entry, []) : [])),
+    ]),
+  })
 }
 
-const DESCRIPTION_LIMIT = 2_000
-const CHARACTERS_PER_TOKEN = 4
-// Unpinned tools are found with `search` unless a caller passes a budget for inline listings.
-// Namespace headers still stay bounded when no explicit budget is passed.
-const INLINE_BUDGET = 0
+// Namespace lines share a budget with pinned listings, cheapest first, so hundreds of namespaces can't flood the
+// prompt. Pinned tools are always listed, and omitted namespaces stay searchable.
 const NAMESPACE_BUDGET = 2_000
 
-// Keep every namespace's inventory for updates and search, but render only the namespace lines that fit the inline
-// budget, cheapest first, after pinned listings. Then select full listings one per shown namespace per round, in path
-// order, skipping candidates that exceed the remaining inline budget until the budget is exhausted or no candidates
-// remain. The selection depends only on the tools, and only selected signatures are rendered.
-export function summarize(inventory: Inventory, options: Options = {}): Summary {
-  const budget = options.budget ?? INLINE_BUDGET
-  const flattened = flatten(inventory.tools)
-  const namespaces = [...Map.groupBy(flattened.tools, (tool) => tool.path.split(".", 1)[0] ?? tool.path)]
-    .sort(([left], [right]) => {
-      if (left < right) return -1
-      if (left > right) return 1
-      return 0
-    })
-    .map(([name, namespaceEntries]) => {
-      const description = flattened.namespaces.get(name)?.description
-      const sorted = namespaceEntries.toSorted((left, right) => {
-        if (left.path < right.path) return -1
-        if (left.path > right.path) return 1
-        return 0
-      })
-      return {
-        name,
-        ...(description === undefined ? {} : { description }),
-        tools: sorted.map((entry) => entry.path),
-        selectionOrder: sorted.filter((entry) => !entry.tool.pinned),
-        selectedListings: sorted.filter((entry) => entry.tool.pinned).map(listing),
-        selectionIndex: 0,
-        inline: false,
-      }
-    })
+const omitted: Block = {
+  _tag: "omitted",
+  text: "More namespaces aren't listed here: find their tools with `search(...)`.",
+}
 
-  const pinnedCost = namespaces
-    .flatMap((namespace) => namespace.selectedListings)
-    .reduce((total, listing) => total + cost(listing.line), 0)
-  let headerRemaining = Math.max(0, (options.budget ?? NAMESPACE_BUDGET) - pinnedCost)
-  let remaining = Math.max(0, budget - pinnedCost)
-  const summaryCandidates = namespaces
-    .map((namespace) => {
-      // Reserve the longest line this namespace can render with: the shown count at render time can be anything from
-      // 0 ("none shown") up to all of them, and a line reserved for a shorter label would let the rendered catalog
-      // exceed the budget.
-      const header = {
-        name: namespace.name,
-        ...(namespace.description === undefined ? {} : { description: namespace.description }),
-        tools: namespace.tools,
-        entries: [],
-      }
-      return {
-        namespace,
-        cost: Math.max(
-          cost(namespaceLine(header, 0)),
-          cost(namespaceLine(header, Math.max(0, namespace.tools.length - 1))),
+function withinNamespaceBudget(blocks: ReadonlyArray<Block>): ReadonlyArray<Block> {
+  const pinned = blocks.reduce((total, block) => total + (block._tag === "tool" ? Token.estimate(block.text) : 0), 0)
+  let remaining = Math.max(0, NAMESPACE_BUDGET - pinned)
+  const dropped = new Set(
+    blocks
+      .flatMap((block) => (block._tag === "namespace" ? [{ block, cost: Token.estimate(block.text) }] : []))
+      .toSorted((left, right) => left.cost - right.cost)
+      .flatMap((candidate) => {
+        if (candidate.cost > remaining) return [candidate.block]
+        remaining -= candidate.cost
+        return []
+      }),
+  )
+  if (dropped.size === 0) return blocks
+  return [...blocks.filter((block) => block._tag !== "namespace" || !dropped.has(block)), omitted]
+}
+
+function namespaceBlocks(namespace: Namespace, parent: ReadonlyArray<string>): ReadonlyArray<Block> {
+  if (!hasTools(namespace)) return []
+  const path = [...parent, namespace.name]
+  // Nested namespaces fold into their top-level one unless they describe themselves.
+  const own =
+    parent.length === 0 || described(namespace)
+      ? [listing("namespace", path, path.join("."), namespace.description, more(folded(namespace)))]
+      : []
+  return [
+    ...own,
+    ...namespace.tools
+      .toSorted(byName)
+      .flatMap((entry) =>
+        entry.type === "namespace"
+          ? namespaceBlocks(entry, path)
+          : entry.pinned
+            ? [listing("tool", [...path, entry.name], entry.signature, entry.description)]
+            : [],
+      ),
+  ]
+}
+
+const described = (namespace: Namespace) => (namespace.description?.trim() ?? "") !== ""
+
+function hasTools(namespace: Namespace): boolean {
+  return namespace.tools.some((entry) => entry.type === "tool" || hasTools(entry))
+}
+
+// A namespace's own tools, with those of the nested namespaces that fold into it.
+function folded(namespace: Namespace): ReadonlyArray<Tool> {
+  return namespace.tools.flatMap((entry) => (entry.type === "tool" ? [entry] : described(entry) ? [] : folded(entry)))
+}
+
+// Marks a namespace that shows some of its tools but not all, without counting them, so it changes only when that flips.
+// One that shows none needs no mark: the namespace intro already says to search.
+const more = (tools: ReadonlyArray<{ readonly pinned?: boolean }>) =>
+  tools.some((tool) => tool.pinned) && tools.some((tool) => !tool.pinned) ? " (more: search)" : ""
+
+// Everything inside a namespace sits one level under it, with the description's further lines continuing under the
+// first.
+function listing(
+  tag: "tool" | "namespace",
+  path: ReadonlyArray<string>,
+  head: string,
+  description?: string,
+  suffix = "",
+): Block {
+  const [first = "", ...rest] = (description ?? "").trim().split("\n")
+  const text = [
+    `- ${head}${first.length === 0 ? "" : ` // ${first.trimEnd()}`}${suffix}`,
+    ...rest.map((line) => `  // ${line}`.trimEnd()),
+  ].join("\n")
+  return { _tag: tag, path, text: path.length === 1 ? text : text.replace(/^/gm, "  ") }
+}
+
+// Listed in registration order, so OpenCode's own come first, until the next line would pass the budget; shown sorted by
+// name so a change in load order alone changes nothing. Each line has the first sentence of the tool's description,
+// which is what gets models to use it instead of working around it. Past the budget one fixed line says more exist,
+// with no count, so adding or removing a tool that doesn't fit changes nothing.
+const BUDGET = 2_000
+const DESCRIPTION_LIMIT = 2_000
+
+function other(
+  unpinned: ReadonlyArray<{ readonly name: string; readonly description?: string }>,
+): ReadonlyArray<Block> {
+  if (unpinned.length === 0) return []
+  const shown: Array<{ readonly name: string; readonly text: string }> = []
+  let total = 0
+  for (const tool of unpinned) {
+    const sentence = sentenceOf(tool.description ?? "")
+    const text = `- ${toolExpression(tool.name)}${sentence === "" ? "" : ` // ${sentence}`}`
+    total += Token.estimate(text)
+    if (total > BUDGET) break
+    shown.push({ name: tool.name, text })
+  }
+  return [
+    { _tag: "other", text: "Other tools (look up the signature with `search(...)` before calling):" },
+    ...shown.toSorted(byName).map((line): Block => ({ _tag: "unlisted", path: [line.name], text: line.text })),
+    ...(shown.length === unpinned.length
+      ? []
+      : [{ _tag: "more" as const, text: "More tools aren't listed here: find them with `search(...)`." }]),
+  ]
+}
+
+function sentenceOf(description: string) {
+  const first = description.trim().split("\n")[0]?.trim() ?? ""
+  const sentence = /^.*?[.!?](?=\s|$)/.exec(first)?.[0] ?? first
+  return sentence.length > DESCRIPTION_LIMIT ? Text.truncate(sentence, DESCRIPTION_LIMIT - 3) + "..." : sentence
+}
+
+const byName = (left: { readonly name: string }, right: { readonly name: string }) =>
+  left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+
+// Catalogs stored before blocks: namespaces were first path segments with counts, and a one-tool namespace named
+// after its tool was a top-level tool.
+const LegacyNamespace = Schema.Struct({
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  tools: Schema.Array(Schema.String),
+  entries: Schema.Array(Schema.Struct({ path: Schema.String, line: Schema.String })),
+  /** False when the namespace's own line was not shown; only its pinned tools were listed. */
+  inline: Schema.optionalKey(Schema.Boolean),
+})
+const Legacy = Schema.Struct({ total: Schema.Number, namespaces: Schema.Array(LegacyNamespace) })
+
+function fromLegacy(legacy: typeof Legacy.Type): Catalog {
+  if (legacy.total === 0) return Rendered.make({ header, blocks: [] })
+  const single = (namespace: typeof LegacyNamespace.Type) =>
+    namespace.tools.length === 1 && namespace.tools[0] === namespace.name
+  return Rendered.make({
+    header,
+    blocks: [
+      // Signature lines keep their indentation; only the listing and its description continue one level up.
+      ...legacy.namespaces
+        .filter(single)
+        .flatMap((namespace) => namespace.entries)
+        .map(
+          (entry): Block => ({
+            _tag: "tool",
+            path: [entry.path],
+            text: entry.line.replace(/^ {2}(-| {2}\/\/)/gm, "$1"),
+          }),
         ),
-      }
-    })
-    .toSorted((left, right) => {
-      if (left.cost !== right.cost) return left.cost - right.cost
-      if (left.namespace.name < right.namespace.name) return -1
-      if (left.namespace.name > right.namespace.name) return 1
-      return 0
-    })
-  for (const candidate of summaryCandidates) {
-    if (candidate.cost > headerRemaining) continue
-    candidate.namespace.inline = true
-    headerRemaining -= candidate.cost
-    remaining = Math.max(0, remaining - candidate.cost)
-  }
-
-  const active = new Set(namespaces.filter((namespace) => namespace.inline))
-  while (remaining > 0 && active.size > 0) {
-    for (const namespace of active) {
-      if (remaining <= 0) break
-      const entry = namespace.selectionOrder[namespace.selectionIndex]
-      if (!entry) {
-        active.delete(namespace)
-        continue
-      }
-      namespace.selectionIndex += 1
-      if (namespace.selectionIndex === namespace.selectionOrder.length) active.delete(namespace)
-      const suffix = unpinnedSuffix(entry.tool.description)
-      if (cost(`  - ${suffix}`) > remaining) continue
-      const candidate = { path: entry.path, line: `  - ${entry.tool.signature}${suffix}` }
-      const candidateCost = cost(candidate.line)
-      if (candidateCost > remaining) continue
-      namespace.selectedListings.push(candidate)
-      remaining -= candidateCost
-    }
-  }
-
-  return {
-    total: flattened.tools.length,
-    namespaces: namespaces.map((namespace) => ({
-      name: namespace.name,
-      ...(namespace.description === undefined ? {} : { description: namespace.description }),
-      tools: namespace.tools,
-      entries: namespace.selectedListings,
-      inline: namespace.inline,
-    })),
-  }
+      ...other(
+        legacy.namespaces
+          .filter((namespace) => single(namespace) && namespace.entries.length === 0 && namespace.inline !== false)
+          .map((namespace) => ({ name: namespace.name, description: namespace.description })),
+      ),
+      ...legacy.namespaces
+        .filter((namespace) => !single(namespace))
+        .flatMap((namespace) => [
+          ...(namespace.inline === false
+            ? []
+            : [
+                listing(
+                  "namespace",
+                  [namespace.name],
+                  namespace.name,
+                  namespace.description,
+                  more(
+                    namespace.tools.map((tool) => ({ pinned: namespace.entries.some((entry) => entry.path === tool) })),
+                  ),
+                ),
+              ]),
+          // Signature lines move under the listing; its description lines already are.
+          ...namespace.entries.map(
+            (entry): Block => ({
+              _tag: "tool",
+              path: entry.path.split("."),
+              text: entry.line.replace(/\n(?! {4}\/\/)/g, "\n  "),
+            }),
+          ),
+        ]),
+      ...(legacy.namespaces.some((namespace) => namespace.inline === false) ? [omitted] : []),
+    ],
+  })
 }
 
-/** Looks up any tool's listing as the catalog would show it. */
-export function lookup(inventory: Inventory) {
-  const tools = new Map(flatten(inventory.tools).tools.map((entry) => [entry.path, entry]))
-  return (path: string) => {
-    const entry = tools.get(path)
-    return entry === undefined ? undefined : listing(entry)
-  }
-}
-
-function listing(entry: { readonly path: string; readonly tool: Tool }) {
-  if (entry.tool.pinned) {
-    const [first = "", ...rest] = entry.tool.description.trim().split("\n")
-    const suffix = first.length === 0 ? "" : ` // ${first.trimEnd()}`
-    const continuation = rest.map((line) => `    // ${line}`.trimEnd())
-    return { path: entry.path, line: [`  - ${entry.tool.signature}${suffix}`, ...continuation].join("\n") }
-  }
-  return { path: entry.path, line: `  - ${entry.tool.signature}${unpinnedSuffix(entry.tool.description)}` }
-}
-
-function unpinnedSuffix(description: string) {
-  const firstLine = description.split("\n", 1)[0]?.trim() ?? ""
-  const text = firstLine.length > DESCRIPTION_LIMIT ? Text.truncate(firstLine, DESCRIPTION_LIMIT - 3) + "..." : firstLine
-  return text.length === 0 ? "" : ` // ${text}`
-}
-
-function flatten(entries: ReadonlyArray<Tool | Namespace>, path: ReadonlyArray<string> = []) {
-  const tools: Array<{ readonly path: string; readonly tool: Tool }> = []
-  const namespaces = new Map<string, Namespace>()
-  for (const entry of entries) {
-    if (entry.type === "tool") {
-      tools.push({ path: [...path, entry.name].join("."), tool: entry })
-      continue
-    }
-    const next = [...path, entry.name]
-    namespaces.set(next.join("."), entry)
-    const nested = flatten(entry.tools, next)
-    tools.push(...nested.tools)
-    for (const [name, namespace] of nested.namespaces) namespaces.set(name, namespace)
-  }
-  return { tools, namespaces }
-}
-
-export function namespaceLine(namespace: NamespaceSummary, shown = namespace.entries.length) {
-  const count = namespace.tools.length === 1 ? "1 tool" : `${namespace.tools.length} tools`
-  const label =
-    shown === namespace.tools.length ? count : shown === 0 ? `${count}, none shown` : `${count}, ${shown} shown`
-  return `- ${namespace.name} (${label})${namespace.description === undefined ? "" : ` // ${namespace.description}`}`
-}
-
-export function cost(text: string) {
-  return Math.round(text.length / CHARACTERS_PER_TOKEN)
-}
+export const Catalog = Schema.Union([
+  Rendered,
+  Legacy.pipe(
+    Schema.decodeTo(Schema.toType(Rendered), {
+      decode: SchemaGetter.transform(fromLegacy),
+      encode: SchemaGetter.forbidden(() => "Legacy Code Mode catalogs are read-only"),
+    }),
+  ),
+])

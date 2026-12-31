@@ -79,7 +79,7 @@
 import { Effect } from "effect"
 import { Headers } from "effect/http"
 import { deadlineSignal, readBoundedResponseText } from "@opencode/util/http-body"
-import { AIError, AuthenticationError, ProviderInternalError, RateLimitError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import { Auth } from "../route/auth.js"
 import { ClaudeCodeMessages } from "../protocols/claude-code-messages.js"
 
@@ -1187,7 +1187,7 @@ const refreshCredential = (sources: CredentialSources, credential: ClaudeCodeCre
 const mapRenewalFailure = (cause: unknown) => {
   if (cause instanceof ClaudeCodeRefreshRateLimited)
     return new AIError({
-      reason: new RateLimitError({
+      reason: new AIError.RateLimit({
         message:
           "Claude Code OAuth renewal is waiting out the token endpoint's rate limit (HTTP 429); " +
           "the door reopens when the renewal lands.",
@@ -1196,7 +1196,8 @@ const mapRenewalFailure = (cause: unknown) => {
     })
   if (cause instanceof ClaudeCodeRefreshUnavailable)
     return new AIError({
-      reason: new ProviderInternalError({
+      reason: new AIError.Provider({
+        problem: "internal",
         message:
           `Claude Code OAuth renewal is waiting out the token endpoint's server error (HTTP ${cause.status}); ` +
           "the door reopens when the renewal lands.",
@@ -1204,7 +1205,7 @@ const mapRenewalFailure = (cause: unknown) => {
       }),
     })
   return new AIError({
-    reason: new AuthenticationError({
+    reason: new AIError.Authentication({
       message: cause instanceof ClaudeCodeRefreshError ? cause.message : "Claude Code OAuth refresh failed.",
     }),
   })
@@ -1214,7 +1215,7 @@ const loadCredentialEffect = (sources: CredentialSources) =>
   Effect.gen(function* () {
     const credential = yield* Effect.promise(() => resolveCredential(sources))
     if (credential === undefined)
-      return yield* new AIError({ reason: new AuthenticationError({ message: NOT_SIGNED_IN_MESSAGE }) })
+      return yield* new AIError({ reason: new AIError.Authentication({ message: NOT_SIGNED_IN_MESSAGE }) })
     // A standing renewal left running by an earlier load is met by
     // the normal path below: refreshCredential joins it (see
     // joinStandingRenewal). There is deliberately no recovery branch
@@ -1234,7 +1235,7 @@ const loadCredentialEffect = (sources: CredentialSources) =>
     if (credential.source !== "credentials-file" || credential.refreshToken === undefined) {
       if (!expired) return credential
       return yield* new AIError({
-        reason: new AuthenticationError({ message: expiredMessage(credential.expiresAt as number) }),
+        reason: new AIError.Authentication({ message: expiredMessage(credential.expiresAt as number) }),
       })
     }
     return yield* Effect.tryPromise({

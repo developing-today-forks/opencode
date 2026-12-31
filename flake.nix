@@ -82,9 +82,10 @@
             openssl
             git
           ];
-          # The @parcel/watcher native addon dlopens libstdc++, which is not on the default search path. Without
-          # it the watcher reports no native backend and watch tests time out.
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
+          # The native @parcel/watcher binding needs libstdc++ and libgcc_s.
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          '';
         };
       });
 
@@ -103,7 +104,7 @@
               inherit mcpx;
             };
             opencode-desktop = final.callPackage ./nix/desktop.nix {
-              inherit opencode;
+              inherit opencode rev;
             };
           };
       };
@@ -122,10 +123,12 @@
             inherit node_modules;
             inherit mcpx;
           };
-          opencode-desktop = pkgs.callPackage ./nix/desktop.nix {
-            inherit opencode;
+          desktop = pkgs.callPackage ./nix/desktop.nix {
+            inherit opencode rev;
           };
-          # Updater derivation with fakeHash - build fails and reveals correct hash
+          opencode-desktop = desktop;
+          # Updater derivation with fakeHash - build fails and reveals correct hash.
+          # Desktop FOD updaters live under desktop.passthru.updaters so packages.<system> stays flat.
           node_modules_updater = node_modules.override {
             hash = pkgs.lib.fakeHash;
           };

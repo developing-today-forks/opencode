@@ -2,6 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent, type SessionInboxItem } from "../src/promise"
+import { turn } from "./fixture/turn"
 
 const item: SessionInboxItem = {
   id: "msg_remote",
@@ -157,11 +158,21 @@ test("a command or shell admission leaves only once the prompt made before it ha
   })
   try {
     // The prompt still prepares, as it does while a plugin readies the session for it.
-    const first = setup.data.session.prompt({ sessionID: item.sessionID, id: "msg_first", text: "First", prepare: () => prepared.promise })
-    const failing = setup.data.session.command({ sessionID: item.sessionID, id: "msg_cmd", name: "deploy", text: "prod" })
+    const first = setup.data.session.prompt({
+      sessionID: item.sessionID,
+      id: "msg_first",
+      text: "First",
+      prepare: () => prepared.promise,
+    })
+    const failing = setup.data.session.command({
+      sessionID: item.sessionID,
+      id: "msg_cmd",
+      name: "deploy",
+      text: "prod",
+    })
     const last = setup.data.session.shell({ sessionID: item.sessionID, id: "msg_shell", command: "ls" })
     const failed = failing.catch((error: Error) => error.message)
-    await Bun.sleep(0)
+    await turn()
     expect(paths).toEqual([])
 
     prepared.resolve()

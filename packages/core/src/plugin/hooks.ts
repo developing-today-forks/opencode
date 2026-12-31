@@ -1,7 +1,7 @@
 export * as PluginHooks from "./hooks.js"
 
 import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
-import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { SessionHooks, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import type { ShellHooks } from "@opencode/plugin/effect/shell"
 import type { ToolFailures, ToolHooks } from "@opencode/plugin/effect/tool"
 import type { ModelHookOptions } from "@opencode/plugin/effect/registration"
@@ -11,6 +11,7 @@ import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Config } from "../config.js"
 import { seating } from "./provider/configured.js"
+import { SessionHookMessage } from "../session/hook-message.js"
 import { State } from "../state.js"
 
 export interface Domains {
@@ -33,6 +34,8 @@ interface Failures extends Record<keyof Domains, unknown> {
   readonly shell: NoFailures<ShellHooks>
   readonly tool: ToolFailures
 }
+
+const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate", "title"])
 
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
 type Entry = {
@@ -107,7 +110,11 @@ const layer = Layer.effect(
       // silent: warn with the owning plugin id and the provider id.
       const providerID = eventProviderID(event)
       const trackBaseURL =
-        domain === "session" && name === "model.request" && typeof event === "object" && event !== null && "baseURL" in event
+        domain === "session" &&
+        name === "model.request" &&
+        typeof event === "object" &&
+        event !== null &&
+        "baseURL" in event
       const config = trackBaseURL ? yield* Effect.serviceOption(Config.Service) : undefined
       const entries = config?._tag === "Some" ? yield* config.value.entries() : []
       const seatedPackage = providerID ? seating(entries, providerID).seated : undefined
@@ -120,12 +127,15 @@ const layer = Layer.effect(
           !entry.trustedBuiltin &&
           entry.ownerPackage !== seatedPackage
         ) {
-          yield* Effect.logWarning("blocked provider-scoped model.request hook from a package that does not own the seated provider", {
-            pluginID: entry.owner ?? "unknown",
-            pluginPackage: entry.ownerPackage ?? "unknown",
-            providerID,
-            seatedPackage,
-          })
+          yield* Effect.logWarning(
+            "blocked provider-scoped model.request hook from a package that does not own the seated provider",
+            {
+              pluginID: entry.owner ?? "unknown",
+              pluginPackage: entry.ownerPackage ?? "unknown",
+              providerID,
+              seatedPackage,
+            },
+          )
           continue
         }
         const before = trackBaseURL ? (event as { baseURL?: string }).baseURL : undefined
@@ -140,6 +150,12 @@ const layer = Layer.effect(
               from: before,
               to: after,
             })
+        }
+        // The next plugin sees `providerMetadata` too, even if this one rebuilt messages with `@opencode/ai` constructors.
+        // Only objects carrying `native` change; the rest keep their identity.
+        if (domain === "session" && MESSAGE_HOOKS.has(name)) {
+          const hooked = event as { messages: Array<SessionRequestMessage> }
+          hooked.messages = hooked.messages.map(SessionHookMessage.toHook)
         }
       }
       return event

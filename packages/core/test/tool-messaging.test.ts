@@ -158,19 +158,24 @@ const it = testEffect(
       Mcp.node.replace(emptyMcpLayer),
       offlineModels,
       Generate.node.replace(
-        Layer.succeed(Generate.Service, Generate.Service.of({
-          text: () => Effect.succeed('["2", "1"]'),
-          complete: () => Effect.die("unused"),
-          stream: () => Stream.die("unused"),
-          image: () => Effect.die("unused"),
-          decisions: () => Effect.die("unused"),
-          video: {
-            start: () => Effect.die("unused"),
-            status: () => Effect.die("unused"),
-            result: () => Effect.die("unused"),
-            cancel: () => Effect.die("unused"),
-          },
-        })),
+        Layer.succeed(
+          Generate.Service,
+          Generate.Service.of({
+            text: () => Effect.succeed('["2", "1"]'),
+            complete: () => Effect.die("unused"),
+            stream: () => Stream.die("unused"),
+            image: () => Effect.die("unused"),
+            decisions: () => Effect.die("unused"),
+            transcription: () => Effect.die("unused"),
+            speech: () => Effect.die("unused"),
+            video: {
+              start: () => Effect.die("unused"),
+              status: () => Effect.die("unused"),
+              result: () => Effect.die("unused"),
+              cancel: () => Effect.die("unused"),
+            },
+          }),
+        ),
       ),
     ],
   ).pipe(Layer.provideMerge(config)),
@@ -434,15 +439,13 @@ describe("MessagingTools", () => {
         session: {
           ...host.session,
           get: (input) =>
-            host.session
-              .get(input)
-              .pipe(
-                Effect.tap(() => {
-                  if (activeSessionID && input.sessionID !== activeSessionID)
-                    ancestorLookups.set(activeSessionID, (ancestorLookups.get(activeSessionID) ?? 0) + 1)
-                  return input.sessionID === child.id ? afterSourceLookup : Effect.void
-                }),
-              ),
+            host.session.get(input).pipe(
+              Effect.tap(() => {
+                if (activeSessionID && input.sessionID !== activeSessionID)
+                  ancestorLookups.set(activeSessionID, (ancestorLookups.get(activeSessionID) ?? 0) + 1)
+                return input.sessionID === child.id ? afterSourceLookup : Effect.void
+              }),
+            ),
         },
       })
       const responseModel = Model.ID.make("responses-model")

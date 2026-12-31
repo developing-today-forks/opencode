@@ -35,6 +35,7 @@ import {
   ClosedError,
   CommandConflictError,
   CompactionConflictError,
+  FolderNotFoundError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -50,10 +51,12 @@ import {
 } from "./session/error.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { CodeModeRepl } from "./codemode/repl.js"
 import { SessionEvent } from "./session/event.js"
 import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
+import { SessionSide } from "./session/side.js"
 import {
   SessionMove,
   DestinationNotFoundError,
@@ -72,7 +75,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import type { EventLog } from "@opencode/schema/event-log"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import { Job } from "./job.js"
-import type { Environment } from "./environment/index.js"
+import { Environment } from "./environment/index.js"
+import { Environments } from "./environments.js"
 import { SessionCwd } from "./session/cwd.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionFleetContext } from "./session/fleet-context.js"
@@ -130,6 +134,7 @@ export {
   ClosedError,
   CommandConflictError,
   CompactionConflictError,
+  FolderNotFoundError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -159,7 +164,10 @@ export interface Interface {
   >
   readonly create: (
     input: CreateInput,
-  ) => Effect.Effect<SessionSchema.Info, AlreadyExistsError | NotFoundError | ModelGovernance.DeniedError>
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    AlreadyExistsError | NotFoundError | FolderNotFoundError | ModelGovernance.DeniedError
+  >
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<
@@ -167,6 +175,18 @@ export interface Interface {
     NotFoundError | MessageNotFoundError | ForkEmptyError | ModelGovernance.DeniedError
   >
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /** Forks the session's current context into a /btw side thread titled and prompted with `question`. */
+  readonly createSide: (
+    input: SessionSide.CreateInput,
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    | Effect.Error<ReturnType<Interface["fork"]>>
+    | Effect.Error<ReturnType<Interface["synthetic"]>>
+    | Effect.Error<ReturnType<Interface["prompt"]>>
+  >
+  /** The session's /btw side threads, newest first. */
+  readonly listSides: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info[], NotFoundError>
+  readonly sideParent: SessionStore.Interface["sideParent"]
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables
@@ -297,7 +317,14 @@ export interface Interface {
   readonly compact: (
     input: CompactInput,
   ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | ClosedError | CompactionConflictError>
-  readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  /**
+   * Waits until the Session is idle, including admitted user commands. `executionOnly` skips commands, which an
+   * interrupt does not stop and which may themselves be the caller.
+   */
+  readonly wait: (
+    id: SessionSchema.ID,
+    options?: { readonly executionOnly?: boolean },
+  ) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly resume: (
@@ -333,6 +360,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const app = yield* App.Service
     const database = yield* Database.Service
+    const fs = yield* FSUtil.Service
     const db = database.db
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
@@ -343,10 +371,20 @@ const layer = Layer.effect(
     const instances = yield* Instance.Service
     const moves = yield* SessionMove.Service
     const jobs = yield* Job.Service
+    const repl = yield* CodeModeRepl.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const environmentLookup = yield* Environments.Service
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
+    // An unreachable environment, such as an offline machine or a cold sandbox, doesn't count as missing.
+    const folderMissing = (location: Location.Ref) =>
+      Effect.gen(function* () {
+        const id = Environment.ID.make(location.workspaceID ?? Environment.localID)
+        if ((yield* environmentLookup.availability(id))._tag !== "Ready") return false
+        const environment = yield* environmentLookup.get(id)
+        return !(yield* Environment.exists(environment.files, location.directory))
+      }).pipe(Effect.orElseSucceed(() => false))
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
     // Governance inputs (config entries + provider catalog) come from the one
@@ -389,7 +427,7 @@ const layer = Layer.effect(
     const interruptOne = Effect.fn("Session.interruptOne")(function* (sessionID: SessionSchema.ID) {
       const session = yield* store.get(sessionID)
       if (!session) return false
-      const interrupted = yield* sessions.forSession(sessionID).interrupt()
+      const interrupted = yield* sessions.operations.interrupt(sessionID)
       const cancelled = yield* jobs.cancel(sessionID)
       return interrupted || cancelled !== undefined
     })
@@ -449,6 +487,76 @@ const layer = Layer.effect(
       return stopped
     })
 
+    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
+      const parent = yield* sessions.operations.get(input.sessionID)
+      // A fork is a child of its source: the copied model must pass the
+      // source's subtree governance before anything is published.
+      yield* assertModelAllowed({ location: parent.location, parent, agent: parent.agent, model: parent.model })
+      // A staged revert hides its message and everything after it, so a full fork stops before it.
+      const before = input.before ?? parent.revert?.messageID
+      const boundary = yield* db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, input.sessionID),
+            before ? eq(SessionMessageTable.id, before) : undefined,
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (!boundary && input.before)
+        return yield* new MessageNotFoundError({
+          sessionID: input.sessionID,
+          messageID: input.before,
+        })
+      if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
+      const sessionID = SessionSchema.ID.create()
+      const inherited = yield* db
+        .transaction(() =>
+          Effect.all({
+            instructions: InstructionState.current(db, parent.id),
+            instructionEntries: InstructionEntry.snapshot(db, parent.id),
+          }),
+        )
+        .pipe(Effect.orDie)
+      // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
+      // values are its fallback.
+      // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
+      const media = yield* mediaBlob(parent)
+      yield* bus
+        .publish(
+          SessionEvent.Forked,
+          {
+            sessionID,
+            parentID: parent.id,
+            boundary: { type: before ? "before" : "through", messageID: boundary.id },
+            ...inherited,
+          },
+          side ? { metadata: { sideThread: true } } : undefined,
+        )
+        .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
+      // A fork inherits the source session's Fleet context: registering the
+      // child here — after publication succeeds, before the fork hooks run —
+      // makes the fork's execution and tool events carry the source context
+      // ID with extended ancestry. A failed publication retains no context.
+      SessionFleetContext.start({ sessionID, parentID: parent.id })
+      const forked = yield* sessions.operations.get(sessionID).pipe(Effect.orDie)
+      // A side thread reads its own notice instead of the fork hooks' (see side.create).
+      if (side) return forked
+      yield* Effect.gen(function* () {
+        yield* Plugin.awaitActivation
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.trigger("session", "fork", { sessionID })
+      }).pipe(
+        instances.provide(forked),
+        Effect.catchCause((cause) => Effect.logWarning("fork hook failed", { sessionID, cause })),
+      )
+      return forked
+    })
+
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
@@ -486,10 +594,15 @@ const layer = Layer.effect(
         }
         const parent = input.parentID ? yield* store.get(input.parentID) : undefined
         if (input.parentID && parent === undefined) return yield* new NotFoundError({ sessionID: input.parentID })
+        if (parent && (yield* folderMissing(parent.location)))
+          return yield* new FolderNotFoundError({ directory: parent.location.directory })
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        const project = yield* projects.resolve(location.directory)
+        const project = yield* projects.resolve(location.directory, {
+          local: location.workspaceID === undefined,
+          workspaceID: location.workspaceID,
+        })
         // Governance is enforced before anything is created: a denied child
         // fails here and no `session.created` is ever published for it.
         let storedModel = input.model
@@ -591,82 +704,39 @@ const layer = Layer.effect(
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
-      fork: Effect.fn("Session.fork")(function* (input) {
-        const parent = yield* result.get(input.sessionID)
-        // A fork is a child of its source: the copied model must pass the
-        // source's subtree governance before anything is published.
-        yield* assertModelAllowed({ location: parent.location, parent, agent: parent.agent, model: parent.model })
-        const boundary = yield* db
-          .select({ id: SessionMessageTable.id })
-          .from(SessionMessageTable)
-          .where(
-            and(
-              eq(SessionMessageTable.session_id, input.sessionID),
-              input.before ? eq(SessionMessageTable.id, input.before) : undefined,
-            ),
-          )
-          .orderBy(desc(SessionMessageTable.seq))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        if (!boundary && input.before)
-          return yield* new MessageNotFoundError({
-            sessionID: input.sessionID,
-            messageID: input.before,
-          })
-        if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
-        const sessionID = SessionSchema.ID.create()
-        const inherited = yield* db
-          .transaction(() =>
-            Effect.all({
-              instructions: InstructionState.current(db, parent.id),
-              instructionEntries: InstructionEntry.snapshot(db, parent.id),
-            }),
-          )
-          .pipe(Effect.orDie)
-        // The fork adopts the parent's newest instruction values rather than the
-        // values in effect at the boundary; copied history may contain frozen
-        // instruction-update text the initial baseline already reflects.
-        // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
-        const media = yield* mediaBlob(parent)
-        yield* bus
-          .publish(SessionEvent.Forked, {
-            sessionID,
-            parentID: parent.id,
-            boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
-            ...inherited,
-          })
-          .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
-        // A fork inherits the source session's Fleet context: registering the
-        // child here — after publication succeeds, before the fork hooks run —
-        // makes the fork's execution and tool events carry the source context
-        // ID with extended ancestry. A failed publication retains no context.
-        SessionFleetContext.start({ sessionID, parentID: parent.id })
-        const forked = yield* result.get(sessionID).pipe(Effect.orDie)
-        yield* Effect.gen(function* () {
-          yield* Plugin.awaitActivation
-          const hooks = yield* PluginHooks.Service
-          yield* hooks.trigger("session", "fork", { sessionID })
-        }).pipe(
-          instances.provide(forked),
-          Effect.catchCause((cause) => Effect.logWarning("fork hook failed", { sessionID, cause })),
-        )
-        return forked
+      fork: (input) => fork(input),
+      get: sessions.operations.get,
+      createSide: Effect.fn("Session.createSide")(function* (input) {
+        const thread = yield* fork({ sessionID: input.sessionID }, true)
+        yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
+        yield* result.synthetic({
+          sessionID: thread.id,
+          text: SessionSide.notice,
+          description: SessionSide.noticeDescription,
+          metadata: { notice: SessionSide.NOTICE_KIND },
+          resume: false,
+        })
+        yield* result.prompt({ sessionID: thread.id, text: input.question })
+        return yield* result.get(thread.id)
       }),
-      get: (sessionID) => sessions.forSession(sessionID).get(),
+      sideParent: store.sideParent,
+      listSides: Effect.fn("Session.listSides")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return yield* store.listSides(sessionID)
+      }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
         return yield* environments.get(input.sessionID)
       }),
-      view: (input) => sessions.forSession(input.sessionID).view(input),
+      view: (input) => sessions.operations.view(input.sessionID, input),
       remove: Effect.fn("Session.remove")(function* (sessionID) {
         yield* result.get(sessionID)
         yield* execution.interrupt(sessionID)
         yield* execution.awaitIdle(sessionID)
         yield* jobs.cancelSession(sessionID)
         yield* transport.close(sessionID)
-        const children = yield* store.list({ parentID: sessionID })
+        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.listSides(sessionID))]
         // Delete the parent before its children: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
@@ -708,7 +778,7 @@ const layer = Layer.effect(
         yield* result.get(input.sessionID)
         return yield* store.messages(input)
       }),
-      message: (input) => sessions.forSession(input.sessionID).message(input.messageID),
+      message: (input) => sessions.operations.message(input.sessionID, input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {
         const session = yield* result.get(input.sessionID)
         if (!(yield* mediaBlob(session))) return yield* store.messages(input)
@@ -736,15 +806,15 @@ const layer = Layer.effect(
           context: input.context,
         })
       }),
-      inbox: (sessionID) => sessions.forSession(sessionID).inbox(),
+      inbox: sessions.operations.inbox,
       inboxWithRefs: Effect.fn("Session.inboxWithRefs")(function* (sessionID) {
         const session = yield* result.get(sessionID)
         if (!(yield* mediaBlob(session))) return yield* result.inbox(sessionID)
         return yield* SessionInbox.listWithRefs(db, sessionID)
       }),
-      cancelInbox: (input) => sessions.forSession(input.sessionID).cancelInbox(input.inboxID),
-      steerInbox: (input) => sessions.forSession(input.sessionID).steerInbox(input.inboxID),
-      queueInbox: (input) => sessions.forSession(input.sessionID).queueInbox(input.inboxID),
+      cancelInbox: (input) => sessions.operations.cancelInbox(input.sessionID, input.inboxID),
+      steerInbox: (input) => sessions.operations.steerInbox(input.sessionID, input.inboxID),
+      queueInbox: (input) => sessions.operations.queueInbox(input.sessionID, input.inboxID),
       log: (input) =>
         Stream.unwrap(
           result
@@ -756,22 +826,23 @@ const layer = Layer.effect(
               Bus.isSynced(item) || isDurableSessionEvent(item),
           ),
         ),
-      prompt: (input, onAccepted) => sessions.forSession(input.sessionID).prompt(input, onAccepted),
+      prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
       generate: Effect.fn("Session.generate")(function* (input) {
         const session = yield* result.get(input.sessionID)
         const { sessionID: _, ...rest } = input
         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
+          Effect.provideService(FSUtil.Service, fs),
           Effect.provideService(Instance.Service, instances),
           Effect.provideService(Database.Service, database),
           Effect.provideService(AI.Service, llm),
           Effect.provideService(Bus.Service, bus),
         )
       }),
-      command: (input) => sessions.forSession(input.sessionID).command(input),
-      shell: (input) => sessions.forSession(input.sessionID).shell(input),
-      skill: (input) => sessions.forSession(input.sessionID).skill(input),
-      switchAgent: (input) => sessions.forSession(input.sessionID).switchAgent(input),
-      switchModel: (input) => sessions.forSession(input.sessionID).switchModel(input),
+      command: (input) => sessions.operations.command(input.sessionID, input),
+      shell: (input) => sessions.operations.shell(input.sessionID, input),
+      skill: (input) => sessions.operations.skill(input.sessionID, input),
+      switchAgent: (input) => sessions.operations.switchAgent(input.sessionID, input),
+      switchModel: (input) => sessions.operations.switchModel(input.sessionID, input),
       routeTarget: Effect.fn("Session.routeTarget")(function* (input) {
         const session = yield* result.get(input.sessionID)
         if (input.target === null) return ModelRoute.pinTarget(input.routeID, input.sessionID, undefined)
@@ -790,12 +861,12 @@ const layer = Layer.effect(
         yield* result.get(sessionID)
         return ModelRoute.pinnedTargets(sessionID)
       }),
-      rename: (input) => sessions.forSession(input.sessionID).rename(input),
-      archive: (sessionID, input) => sessions.forSession(sessionID).archive(input),
-      unarchive: (sessionID) => sessions.forSession(sessionID).unarchive(),
-      setMetadata: (input) => sessions.forSession(input.sessionID).setMetadata(input),
-      setPermissions: (input) => sessions.forSession(input.sessionID).setPermissions(input),
-      setSubagentPolicy: (input) => sessions.forSession(input.sessionID).setSubagentPolicy(input),
+      rename: (input) => sessions.operations.rename(input.sessionID, input),
+      archive: sessions.operations.archive,
+      unarchive: sessions.operations.unarchive,
+      setMetadata: (input) => sessions.operations.setMetadata(input.sessionID, input),
+      setPermissions: (input) => sessions.operations.setPermissions(input.sessionID, input),
+      setSubagentPolicy: (input) => sessions.operations.setSubagentPolicy(input.sessionID, input),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {
         yield* result.get(sessionID)
         return yield* SessionCwd.read(db, sessionID)
@@ -805,13 +876,17 @@ const layer = Layer.effect(
         yield* SessionCwd.write(db, input.sessionID, input.cwd)
       }),
       move: moves.move,
-      compact: (input) => sessions.forSession(input.sessionID).compact(input),
-      wait: (sessionID) => sessions.forSession(sessionID).wait(),
+      compact: (input) => sessions.operations.compact(input.sessionID, input),
+      wait: sessions.operations.wait,
       active: execution.active,
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })
         if (backgrounded.length === 0) return
+        const active = new Set(repl.activeRuns(sessionID))
+        for (const job of backgrounded) {
+          if (job.type === "codemode" && active.has(job.id)) repl.markBackground(sessionID, job.id)
+        }
         yield* result
           .synthetic({
             sessionID,
@@ -826,8 +901,8 @@ const layer = Layer.effect(
           })
           .pipe(Effect.catchTag("Session.SyntheticConflictError", Effect.die))
       }),
-      resume: (sessionID) => sessions.forSession(sessionID).resume(),
-      synthetic: (input) => sessions.forSession(input.sessionID).synthetic(input),
+      resume: sessions.operations.resume,
+      synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: Effect.fn("Session.interrupt")(function* (
         sessionID: SessionSchema.ID,
         options?: { readonly resume?: boolean; readonly force?: boolean },
@@ -840,7 +915,8 @@ const layer = Layer.effect(
         // Policy is checked before anything is stopped: a detached target itself
         // survives a plain interrupt, so neither it nor its subtree is touched.
         if (!force && (yield* detachedRunning(sessionID))) return false
-        const selfInterrupted = yield* sessions.forSession(sessionID).interrupt(
+        const selfInterrupted = yield* sessions.operations.interrupt(
+          sessionID,
           options?.resume !== undefined ? { resume: options.resume } : undefined,
         )
         const childInterrupted = yield* Effect.uninterruptible(
@@ -849,9 +925,26 @@ const layer = Layer.effect(
         return selfInterrupted || childInterrupted
       }),
       revert: {
-        stage: (input) => sessions.forSession(input.sessionID).revert.stage(input),
-        clear: (sessionID) => sessions.forSession(sessionID).revert.clear(),
-        commit: (sessionID) => sessions.forSession(sessionID).revert.commit(),
+        stage: (input) =>
+          sessions.operations.revert.stage(input.sessionID, {
+            messageID: input.messageID,
+            files: input.files,
+            beforeRestore: Effect.gen(function* () {
+              const active = new Set(repl.activeRuns(input.sessionID))
+              const ids = new Set(repl.backgroundRuns(input.sessionID))
+              for (const recovery of yield* jobs.runningBackground) {
+                if (
+                  recovery.kind === "codemode" &&
+                  recovery.sessionID === input.sessionID &&
+                  active.has(recovery.jobID)
+                )
+                  ids.add(recovery.jobID)
+              }
+              yield* Effect.forEach(ids, (runID) => jobs.cancel(runID), { discard: true })
+            }),
+          }),
+        clear: sessions.operations.revert.clear,
+        commit: sessions.operations.revert.commit,
       },
     })
 
@@ -863,6 +956,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   service: Service,
   layer,
   deps: [
+    CodeModeRepl.node,
     Job.node,
     SessionEnvironment.node,
     Database.node,
@@ -877,6 +971,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     SessionMove.node,
     SessionProjector.node,
     LocationServiceMap.node,
+    Environments.node,
     FSUtil.node,
     App.node,
     MessagingVars.node,

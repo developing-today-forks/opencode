@@ -1,17 +1,17 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { beforeEach, describe, expect, test } from "bun:test"
 import {
+  ai,
+  AI,
   AIError,
-  InvalidRequestError,
   StreamEvent,
-  LanguageModel,
   Message,
   SystemPart,
-  QuotaExceededError,
-  TransportError,
-  type LLMRequest,
+  type Model as AIModel,
+  type TextRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -24,6 +24,7 @@ import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionUsage } from "@opencode/core/session/usage"
 import { SessionTitle } from "@opencode/core/session/title"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -41,25 +42,27 @@ import { drain } from "./lib/clock"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, References, Stream } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
 let probeClaims = false
 let probeServingID: string | undefined
 let probeCredentialID: string | undefined
-const model = LanguageModel.make({
+const model = languageModel({
   id: "title-model",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
-const smallModel = LanguageModel.make({
+const smallModel = languageModel({
   id: "title-small",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -72,7 +75,7 @@ const cost = [
   },
 ]
 const providerRejected = (input: { readonly message: string }) =>
-  new AIError({ reason: new InvalidRequestError(input) })
+  new AIError({ reason: new AIError.InvalidRequest(input) })
 
 const successfulTitle = () =>
   Stream.make(
@@ -89,9 +92,9 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+let titleStream: (request: TextRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     return titleStream(request)
   },
@@ -99,7 +102,7 @@ const client = TestAI.layer({
 })
 // Simulates a routed resolution the way the real resolver behaves after #1478: picking a
 // target whose bench probe is due spends the claim and stamps it on the routing block.
-const probeRouting = (language: LanguageModel) => {
+const probeRouting = (language: AIModel) => {
   const target = ModelRoute.ref({ providerID: "test", model: language.id })
   const claimedAt = Date.now()
   const token = ModelRoute.nextProbeClaimToken()
@@ -373,7 +376,7 @@ it.live("settles a failed title attempt with its failure classification (#1478)"
     // The preferred (small) model fails with a quota error; the primary fallback succeeds.
     titleStream = () =>
       requests.length === 1
-        ? Stream.fail(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) }))
+        ? Stream.fail(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) }))
         : successfulTitle()
     const sessionID = Session.ID.make("ses_title_probe_failure_hint")
     yield* insertSession(sessionID)
@@ -430,7 +433,7 @@ it.effect("settles the probe credential when it differs from the serving one (#1
     // The preferred (small) model fails with a quota error; the primary fallback succeeds.
     titleStream = () =>
       requests.length === 1
-        ? Stream.fail(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) }))
+        ? Stream.fail(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) }))
         : successfulTitle()
     const sessionID = Session.ID.make("ses_title_probe_credential")
     yield* insertSession(sessionID)
@@ -507,63 +510,66 @@ it.effect("releases the model's probe claim when preparation is interrupted (#14
   }),
 )
 
-it.effect("records received usage and releases the model probe claim when the title stream is interrupted (#1486)", () =>
-  Effect.gen(function* () {
-    ModelRoute.resetHealth()
-    probeClaims = true
-    yield* enableTitleAgent
-    const target = ModelRoute.ref({ providerID: "test", model: "title-model" })
-    const policy = ModelRoute.policy({ cooldownMs: 60_000, quotaCooldownMs: 900_000 })
-    const plantedAt = Date.now() - 60_000
-    const resetAt = plantedAt + 30_000
-    for (let index = 0; index < 8; index++) ModelRoute.failed(target, policy, plantedAt + index, { quota: true })
-    ModelRoute.observeProviderQuota(
-      target,
-      {
-        planID: "plan",
-        window: "five-hours",
-        providerID: "test",
-        percent: 100,
-        remaining: 0,
-        resetAt,
-        observedAt: plantedAt + 10,
-        stale: false,
-      },
-      plantedAt + 10,
-    )
-    expect(ModelRoute.probeDue(target, undefined)).toBe(true)
-    // The provider sends the finish and usage but the transport hasn't closed yet.
-    const received = yield* Deferred.make<void>()
-    titleStream = () => successfulTitle().pipe(
-      Stream.concat(Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never)))),
-    )
-    const sessionID = Session.ID.make("ses_title_probe_stream_interrupt")
-    yield* insertSession(sessionID)
-    yield* prompt(sessionID, "Interrupt this title during the stream")
+it.effect(
+  "records received usage and releases the model probe claim when the title stream is interrupted (#1486)",
+  () =>
+    Effect.gen(function* () {
+      ModelRoute.resetHealth()
+      probeClaims = true
+      yield* enableTitleAgent
+      const target = ModelRoute.ref({ providerID: "test", model: "title-model" })
+      const policy = ModelRoute.policy({ cooldownMs: 60_000, quotaCooldownMs: 900_000 })
+      const plantedAt = Date.now() - 60_000
+      const resetAt = plantedAt + 30_000
+      for (let index = 0; index < 8; index++) ModelRoute.failed(target, policy, plantedAt + index, { quota: true })
+      ModelRoute.observeProviderQuota(
+        target,
+        {
+          planID: "plan",
+          window: "five-hours",
+          providerID: "test",
+          percent: 100,
+          remaining: 0,
+          resetAt,
+          observedAt: plantedAt + 10,
+          stale: false,
+        },
+        plantedAt + 10,
+      )
+      expect(ModelRoute.probeDue(target, undefined)).toBe(true)
+      // The provider sends the finish and usage but the transport hasn't closed yet.
+      const received = yield* Deferred.make<void>()
+      titleStream = () =>
+        successfulTitle().pipe(
+          Stream.concat(Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never)))),
+        )
+      const sessionID = Session.ID.make("ses_title_probe_stream_interrupt")
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Interrupt this title during the stream")
 
-    const title = yield* SessionTitle.Service
-    const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
-    yield* Deferred.await(received)
-    expect(requests).toHaveLength(1)
-    yield* Fiber.interrupt(fiber)
-    yield* drain
-    const db = (yield* Database.Service).db
-    const attempts = yield* db.select().from(RouteAttemptTable).all()
-    expect(attempts.find((row) => row.session_id === sessionID)).toMatchObject({
-      outcome: "interrupted",
-      tokens_input: 10,
-      tokens_output: 4,
-      tokens_reasoning: 2,
-      cost_usd: 0.0000233, // (10 × 1 + 6 × 2 + 3 × 0.1 + 2 × 0.5) / 1M
-      pricing_evidence: { source: "catalog", usage: [{ inputTokens: 15, outputTokens: 6 }] },
-    })
-    expect(ModelRoute.usageOf(target).day).toEqual({ requests: 1, tokens: 16 })
-    // The interrupted stream unwinds the attempt before its settlement can run, so the
-    // claim is handed back from the stream interruption handler instead.
-    expect(ModelRoute.cooldownUntil(target)).toBeGreaterThan(Date.now())
-    expect(ModelRoute.probeDue(target, undefined)).toBe(true)
-    ModelRoute.resetHealth()
-  }),
+      const title = yield* SessionTitle.Service
+      const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(received)
+      expect(requests).toHaveLength(1)
+      yield* Fiber.interrupt(fiber)
+      yield* drain
+      const db = (yield* Database.Service).db
+      const attempts = yield* db.select().from(RouteAttemptTable).all()
+      expect(attempts.find((row) => row.session_id === sessionID)).toMatchObject({
+        outcome: "interrupted",
+        tokens_input: 10,
+        tokens_output: 4,
+        tokens_reasoning: 2,
+        cost_usd: 0.0000233, // (10 × 1 + 6 × 2 + 3 × 0.1 + 2 × 0.5) / 1M
+        pricing_evidence: { source: "catalog", usage: [{ inputTokens: 15, outputTokens: 6 }] },
+      })
+      expect(ModelRoute.usageOf(target).day).toEqual({ requests: 1, tokens: 16 })
+      // The interrupted stream unwinds the attempt before its settlement can run, so the
+      // claim is handed back from the stream interruption handler instead.
+      expect(ModelRoute.cooldownUntil(target)).toBeGreaterThan(Date.now())
+      expect(ModelRoute.probeDue(target, undefined)).toBe(true)
+      ModelRoute.resetHealth()
+    }),
 )
 
 it.live("releases instead of benching on a context-overflow title failure (#1478)", () =>
@@ -579,7 +585,7 @@ it.live("releases instead of benching on a context-overflow title failure (#1478
       requests.length === 1
         ? Stream.fail(
             new AIError({
-              reason: new InvalidRequestError({ message: "prompt too long", classification: "context-overflow" }),
+              reason: new AIError.ContextOverflow({ message: "prompt too long" }),
             }),
           )
         : successfulTitle()
@@ -605,30 +611,37 @@ for (const timing of ["start", "end"] as const)
       yield* insertSession(sessionID)
       yield* prompt(sessionID, "Investigate performance across four hosts without making changes")
       // Sanitized shape of a live Luna response: both messages are output_text, not reasoning.
+      const events = [
+        {
+          type: "response.output_item.added",
+          item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
+        },
+        {
+          type: "response.output_text.delta",
+          item_id: "commentary",
+          delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
+        },
+        {
+          type: "response.output_item.done",
+          item: { type: "message", id: "commentary", phase: "commentary" },
+        },
+        { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
+        { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
+        { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
+        { type: "response.completed", response: { id: "response_title" } },
+      ]
       titleStream = (request) =>
-        Stream.fromIterable([
-          {
-            type: "response.output_item.added",
-            item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
-          },
-          {
-            type: "response.output_text.delta",
-            item_id: "commentary",
-            delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
-          },
-          {
-            type: "response.output_item.done",
-            item: { type: "message", id: "commentary", phase: "commentary" },
-          },
-          { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
-          { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
-          { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
-          { type: "response.completed", response: { id: "response_title" } },
-        ]).pipe(
-          Stream.map((event) => Schema.decodeUnknownSync(OpenAIResponses.protocol.stream.event)(JSON.stringify(event))),
-          Stream.mapAccumEffect(
-            () => OpenAIResponses.protocol.stream.initial(request),
-            OpenAIResponses.protocol.stream.step,
+        ai.stream({ ...request, model: openai({ apiKey: "test" }).model("title-model") }).pipe(
+          Stream.provide(AI.layerFetch),
+          Stream.provideService(
+            FetchHttpClient.Fetch,
+            Object.assign(
+              async () =>
+                new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+                  headers: { "content-type": "text/event-stream" },
+                }),
+              { preconnect: fetch.preconnect },
+            ),
           ),
         )
 
@@ -758,10 +771,11 @@ const primaryRef = (variant?: string) =>
     id: Model.ID.make("title-model"),
     ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
   })
-const primaryInfo = (variants: string[]) =>
+const primaryInfo = (variants: string[], defaultVariant?: string) =>
   Model.Info.make({
     ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
     variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
   })
 
 const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -828,6 +842,19 @@ it.effect("keeps the primary default variant instead of a low variant that may e
       undefined,
     )
     expect(result.attempted).toEqual(["default"])
+    expect(result.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("uses low when the primary default variant ranks above low", () =>
+  Effect.gen(function* () {
+    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+    const result = yield* titleAttempts(
+      Session.ID.make("ses_title_primary_default_high"),
+      "Default already reasons",
+      undefined,
+    )
+    expect(result.attempted).toEqual(["low"])
     expect(result.title).toBe("Generated Title")
   }),
 )
@@ -979,8 +1006,8 @@ it.effect("bounds regeneration context while preserving the original request and
     yield* enableTitleAgent
     const sessionID = Session.ID.make("ses_title_regenerate_bounded")
     yield* insertSession(sessionID, "Original title")
-    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(3_000)} OMITTED_ORIGINAL_END`)
-    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(9_000)} RECENT_GOAL`)
+    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(15_000)} OMITTED_ORIGINAL_END`)
+    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(18_000)} RECENT_GOAL`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -988,7 +1015,7 @@ it.effect("bounds regeneration context while preserving the original request and
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
     expect(content.text).toContain("ORIGINAL_GOAL")
     expect(content.text).toContain("RECENT_GOAL")
     expect(content.text).not.toContain("OMITTED_ORIGINAL_END")
@@ -1002,8 +1029,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const sessionID = Session.ID.make("ses_title_regenerate_emoji")
     yield* insertSession(sessionID, "Original title")
     // The leading x puts both cuts, the original request's head and the recent conversation's tail, inside an emoji.
-    yield* prompt(sessionID, `x${"😀".repeat(1_500)}`)
-    yield* prompt(sessionID, `x${"😀".repeat(5_000)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(7_500)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(10_000)}`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -1011,8 +1038,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
-    expect(content.text.length).toBeGreaterThan(7_900)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
+    expect(content.text.length).toBeGreaterThan(15_900)
     expect(content.text.isWellFormed()).toBe(true)
   }),
 )
@@ -1086,7 +1113,7 @@ it.effect("does not rename after a failed title stream", () =>
     titleStream = () =>
       Stream.fail(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
         }),
       )
 
@@ -1131,13 +1158,13 @@ it.effect("preserves a manual rename completed while generation is in flight", (
 describe("title prompt cuts well-formedness (#1977)", () => {
   const astral = "\u{1F600}"
   test("head cut drops a straddling pair whole", () => {
-    const out = SessionTitle.truncateFirstMessageText("a".repeat(1999) + astral + "b".repeat(10))
+    const out = SessionTitle.truncateFirstMessageText("a".repeat(9999) + astral + "b".repeat(10))
     expect(out.isWellFormed()).toBe(true)
-    expect(out).toBe("a".repeat(1999))
+    expect(out).toBe("a".repeat(9999))
   })
   test("head cut keeps a pair ending exactly at the cut", () => {
-    const out = SessionTitle.truncateFirstMessageText("a".repeat(1998) + astral + "b".repeat(10))
-    expect(out).toBe("a".repeat(1998) + astral)
+    const out = SessionTitle.truncateFirstMessageText("a".repeat(9998) + astral + "b".repeat(10))
+    expect(out).toBe("a".repeat(9998) + astral)
   })
   test("tail cut drops a straddling pair whole", () => {
     const out = SessionTitle.truncateRecentContextText("zz" + astral + "aaaa", 5)
@@ -1176,5 +1203,37 @@ it.effect("preserves a same-text manual rename completed while regeneration is i
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Same title")
+  }),
+)
+
+it.effect("saves the title when other session events commit while it is being saved", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_concurrent_events")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const bus = yield* Bus.Service
+    const title = yield* SessionTitle.Service
+    // Yield often so the events below interleave with saving the title.
+    const fiber = yield* title
+      .generate(sessionID)
+      .pipe(Effect.provideService(References.MaxOpsBeforeYield, 16), Effect.forkScoped)
+    // Unrelated session events, like the end of a step, keep landing until the title is saved.
+    const noise = yield* Effect.gen(function* () {
+      for (let i = 0; i < 100; i++) {
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "generate",
+          ...SessionUsage.record(undefined, cost),
+        })
+        yield* Effect.yieldNow
+      }
+    }).pipe(Effect.forkScoped)
+    yield* Fiber.join(noise)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
 )

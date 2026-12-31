@@ -27,7 +27,7 @@ export type Terminal = "succeeded" | "failed" | "interrupted"
 export type TurnContext = {
   readonly sessionID: Session.ID
   readonly cwd: string
-  /** Absent for a follower that starts without a prompt, such as after `session/load`. */
+  /** Absent between prompts, and for a follower that starts without one, such as after `session/load`. */
   readonly start?: TurnStart
   readonly childUpdates: boolean
   readonly compaction: boolean
@@ -47,15 +47,20 @@ type RetryStatus = {
   readonly error: SessionError.Error
 }
 
+/** `turnID` is the prompt that created or last resumed the child, which its projected updates belong to. */
+type Child = ACPChild.Session & { readonly turnID?: string }
+
 export type TurnState = {
   readonly started: boolean
   readonly tools: ReadonlyMap<string, Tool>
   readonly retries: ReadonlyMap<string, RetryStatus>
   readonly compactions: ACPCompaction.Tracked
-  readonly children: ReadonlyMap<string, ACPChild.Session>
+  readonly children: ReadonlyMap<string, Child>
   readonly asks: ReadonlySet<string>
   /** Every ask this subscription saw settled, so a list read before the settlement cannot ask it again. */
   readonly settled: ReadonlySet<string>
+  /** Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed. */
+  readonly streamed: ReadonlyMap<string, string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
   readonly stepError?: SessionError.Error
@@ -71,9 +76,9 @@ export type Output =
       readonly _tag: "PermissionAsk"
       readonly request: Permission.Request
       readonly tool?: Tool
-      readonly child?: ACPChild.Session
+      readonly child?: Child
     }
-  | { readonly _tag: "FormAsk"; readonly form: Form.Info; readonly child?: ACPChild.Session }
+  | { readonly _tag: "FormAsk"; readonly form: Form.Info; readonly child?: Child }
   | { readonly _tag: "AskSettled"; readonly id: string }
 
 export type Folded = {
@@ -90,6 +95,7 @@ export const initial: TurnState = {
   children: new Map(),
   asks: new Set(),
   settled: new Set(),
+  streamed: new Map(),
 }
 
 export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Folded {
@@ -113,9 +119,11 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
     return { state: { ...state, asks, settled }, outputs: [{ _tag: "AskSettled", id: settledID }] }
   }
   if (!sessionID || (sessionID !== ctx.sessionID && !child)) return { state, outputs: [] }
-  if (event.type === "session.inbox.delivered" && event.data.inboxID === ctx.start?.id)
-    return { state: { ...state, started: true }, outputs: [] }
-  if (!state.started) return { state, outputs: [] }
+  if (event.type === "session.inbox.delivered") {
+    const started = sessionID === ctx.sessionID && (!ctx.start || event.data.inboxID === ctx.start.id)
+    return { state: started ? { ...state, started: true } : state, outputs: [] }
+  }
+  if (!child && !state.started) return { state, outputs: [] }
   return child ? childEvent(state, event, ctx, child) : rootEvent(state, event, ctx)
 }
 
@@ -150,8 +158,10 @@ export function inTree(state: TurnState, event: OpenCodeEvent, ctx: TurnContext)
 }
 
 /** Tracks descendants found by walking up from a session this subscription never saw created. */
-export function adopt(state: TurnState, sessions: ReadonlyArray<ACPChild.Session>): TurnState {
-  const added = sessions.filter((session) => !state.children.has(session.id))
+export function adopt(state: TurnState, sessions: ReadonlyArray<ACPChild.Session>, turnID?: string): TurnState {
+  const added: Child[] = sessions
+    .filter((session) => !state.children.has(session.id))
+    .map((session) => ({ ...session, turnID }))
   if (added.length === 0) return state
   return { ...state, children: new Map([...state.children, ...added.map((session) => [session.id, session] as const)]) }
 }
@@ -221,12 +231,47 @@ export function reasoningMessageID(messageID: string, ordinal: number) {
   return `${messageID}:reasoning:${ordinal}`
 }
 
+// The first text part keeps the assistant message ID; later parts get their own so clients do not join them.
+export function textMessageID(messageID: string, ordinal: number) {
+  return ordinal === 0 ? messageID : `${messageID}:text:${ordinal}`
+}
+
+type PartEvent = Extract<
+  OpenCodeEvent,
+  { type: "session.text.delta" | "session.text.ended" | "session.reasoning.delta" | "session.reasoning.ended" }
+>
+
+function partKey(event: PartEvent) {
+  const kind = event.type.startsWith("session.text.") ? "text" : "reasoning"
+  return `${kind}:${event.data.assistantMessageID}:${event.data.ordinal}`
+}
+
+function partChunk(event: PartEvent, text: string): SessionUpdate {
+  return event.type.startsWith("session.text.")
+    ? {
+        sessionUpdate: "agent_message_chunk",
+        messageId: textMessageID(event.data.assistantMessageID, event.data.ordinal),
+        content: { type: "text", text },
+      }
+    : {
+        sessionUpdate: "agent_thought_chunk",
+        messageId: reasoningMessageID(event.data.assistantMessageID, event.data.ordinal),
+        content: { type: "text", text },
+      }
+}
+
 function childCreated(state: TurnState, event: CreatedEvent, ctx: TurnContext): Folded {
   const parentID = event.data.parentID
   if (!parentID) return { state, outputs: [] }
   const parent = parentID === ctx.sessionID ? undefined : state.children.get(parentID)
   if (!parent && parentID !== ctx.sessionID) return { state, outputs: [] }
-  const child = { id: event.data.sessionID, parentID, depth: parent ? parent.depth + 1 : 1, title: event.data.title }
+  const child: Child = {
+    id: event.data.sessionID,
+    parentID,
+    depth: parent ? parent.depth + 1 : 1,
+    title: event.data.title,
+    turnID: parent ? parent.turnID : ctx.start?.id,
+  }
   return {
     state: { ...state, children: new Map(state.children).set(child.id, child) },
     outputs: childStatus(ctx, child, { type: "status", status: "created" }),
@@ -266,20 +311,29 @@ function rootEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Fo
       return { state: { ...recorded, stepError: event.data.error }, outputs: [] }
     }
     case "session.execution.succeeded":
-      return { state, outputs: [], terminal: "succeeded" }
+      return { state: { ...state, started: Boolean(ctx.start) }, outputs: [], terminal: "succeeded" }
     case "session.execution.interrupted":
-      return { state, outputs: [], terminal: "interrupted" }
+      return { state: { ...state, started: Boolean(ctx.start) }, outputs: [], terminal: "interrupted" }
     case "session.execution.failed":
-      return { state: { ...state, executionError: event.data.error }, outputs: [], terminal: "failed" }
+      return {
+        state: { ...state, started: Boolean(ctx.start), executionError: event.data.error },
+        outputs: [],
+        terminal: "failed",
+      }
     default:
       return sessionEvent(state, event, ctx, undefined)
   }
 }
 
-function childEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, child: ACPChild.Session): Folded {
+function childEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, child: Child): Folded {
   switch (event.type) {
     case "session.execution.started":
-      return { state, outputs: childStatus(ctx, child, { type: "status", status: "running" }) }
+      return {
+        state: ctx.start
+          ? { ...state, children: new Map(state.children).set(child.id, { ...child, turnID: ctx.start.id }) }
+          : state,
+        outputs: childStatus(ctx, child, { type: "status", status: "running" }),
+      }
     case "session.execution.succeeded":
       return { state, outputs: childStatus(ctx, child, { type: "status", status: "completed" }) }
     case "session.execution.interrupted":
@@ -294,12 +348,7 @@ function childEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, ch
   }
 }
 
-function sessionEvent(
-  state: TurnState,
-  event: OpenCodeEvent,
-  ctx: TurnContext,
-  child: ACPChild.Session | undefined,
-): Folded {
+function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, child: Child | undefined): Folded {
   const sessionID = child?.id ?? ctx.sessionID
   const send = (update: SessionUpdate) => route(ctx, child, update)
   switch (event.type) {
@@ -339,23 +388,28 @@ function sessionEvent(
       return { state, outputs: update ? send(update) : [] }
     }
     case "session.text.delta":
+    case "session.reasoning.delta": {
+      const key = partKey(event)
       return {
-        state,
-        outputs: send({
-          sessionUpdate: "agent_message_chunk",
-          messageId: event.data.assistantMessageID,
-          content: { type: "text", text: event.data.delta },
-        }),
+        state: {
+          ...state,
+          streamed: new Map(state.streamed).set(key, (state.streamed.get(key) ?? "") + event.data.delta),
+        },
+        outputs: send(partChunk(event, event.data.delta)),
       }
-    case "session.reasoning.delta":
+    }
+    case "session.text.ended":
+    case "session.reasoning.ended": {
+      // The ended snapshot is authoritative: send whatever it adds beyond the streamed deltas.
+      // A snapshot that rewrites streamed text cannot be retracted live, so only a pure extension is sent.
+      const key = partKey(event)
+      const streamed = state.streamed.get(key) ?? ""
+      const missing = event.data.text.startsWith(streamed) ? event.data.text.slice(streamed.length) : ""
       return {
-        state,
-        outputs: send({
-          sessionUpdate: "agent_thought_chunk",
-          messageId: reasoningMessageID(event.data.assistantMessageID, event.data.ordinal),
-          content: { type: "text", text: event.data.delta },
-        }),
+        state: { ...state, streamed: without(state.streamed, key) },
+        outputs: missing ? send(partChunk(event, missing)) : [],
       }
+    }
     case "session.tool.input.started":
       return {
         state: {
@@ -460,11 +514,15 @@ function newTool(sessionID: string, id: string, name = "tool"): Tool {
   return { sessionID, id, name, input: {}, metadata: {} }
 }
 
-function route(ctx: TurnContext, child: ACPChild.Session | undefined, update: SessionUpdate): Output[] {
+export function projectChild(ctx: TurnContext, child: Child) {
+  return !ctx.childUpdates && ctx.start !== undefined && child.turnID === ctx.start.id
+}
+
+function route(ctx: TurnContext, child: Child | undefined, update: SessionUpdate): Output[] {
   if (!child) return [{ _tag: "SessionUpdate", update }]
   const projected = ACPChild.project(update, child)
   if (ctx.childUpdates) return childStatus(ctx, child, { type: "update", update: projected })
-  return [{ _tag: "SessionUpdate", update: projected }]
+  return projectChild(ctx, child) ? [{ _tag: "SessionUpdate", update: projected }] : []
 }
 
 function childStatus(ctx: TurnContext, child: ACPChild.Session, event: ACPChild.Event): Output[] {

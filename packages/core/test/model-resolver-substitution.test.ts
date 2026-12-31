@@ -13,6 +13,7 @@ import { ConfigModelRoutes } from "@opencode/schema/config/model-routes"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { it } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
 
 /**
  * Cross-route substitution for code#12228 (Drewry's 2026-11-22 policy): when a
@@ -142,6 +143,7 @@ const withResolver = <A, E>(
           connection: { active: () => Effect.undefined },
         } as never),
         Layer.mock(Npm.Service, {}),
+        noIdentities,
         Layer.mock(AISDK.Service, {} as never),
         Layer.succeed(Global.Service, Global.make({})),
       ),
@@ -149,10 +151,7 @@ const withResolver = <A, E>(
   )
   return Effect.gen(function* () {
     return yield* run(yield* ModelResolver.Service)
-  }).pipe(
-    Effect.provide(layer),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
-  )
+  }).pipe(Effect.provide(layer), Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))))
 }
 
 const ref = (providerID: string) => ModelRoute.ref({ providerID, model: "luna" })

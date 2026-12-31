@@ -78,6 +78,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
         text: () => Effect.die("unused experimental.generate.text"),
         image: () => Effect.die("unused experimental.generate.image"),
         decisions: () => Effect.die("unused experimental.generate.decisions"),
+        transcription: () => Effect.die("unused experimental.generate.transcription"),
       },
       artifact: {
         transform: () => Effect.die("unused experimental.artifact.transform"),
@@ -391,12 +392,13 @@ export function integrationHost(integration: Integration.Interface): Plugin.Cont
       resolve: (connection) =>
         integration.connection.resolve(
           connection.type === "credential"
-              ? {
-                  ...connection,
-                  id: Credential.ID.make(connection.id),
-                  methodID: connection.methodID === undefined ? undefined : Integration.MethodID.make(connection.methodID),
-                }
-              : connection,
+            ? {
+                ...connection,
+                id: Credential.ID.make(connection.id),
+                methodID:
+                  connection.methodID === undefined ? undefined : Integration.MethodID.make(connection.methodID),
+              }
+            : connection,
         ),
       status: (input) =>
         integration.connection.status({

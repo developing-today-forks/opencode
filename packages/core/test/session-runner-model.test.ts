@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { noIdentities } from "./fixture/identity"
+import { languageModel } from "../../ai/test/lib/model"
+import { OpenAIChat } from "@opencode/ai/protocols"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -23,7 +24,7 @@ const catalog = Info.make({
   package: Provider.aisdk("@ai-sdk/openai"),
   variants: [{ id: VariantID.make("high") }, { id: VariantID.make("low") }],
 })
-const runtime = LanguageModel.make({ id: "deepseek-chat", provider: "deepseek", api: OpenAIChat.api })
+const runtime = languageModel({ id: "deepseek-chat", provider: "deepseek", api: OpenAIChat.api })
 
 const configInfo = Schema.decodeUnknownSync(ConfigInfo, { errors: "all", onExcessProperty: "ignore" })({
   aliases: {
@@ -35,10 +36,11 @@ const configInfo = Schema.decodeUnknownSync(ConfigInfo, { errors: "all", onExces
 const config = Layer.mock(Config.Service)({
   entries: () => Effect.succeed([{ type: "document", info: configInfo }]),
 })
+const providers = Layer.mock(Provider.Service, { get: () => Effect.undefined })
 const resolver = ModelResolver.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      Layer.mock(Provider.Service, { get: () => Effect.undefined }),
+      providers,
       Layer.mock(Model.Service, {
         get: () => Effect.succeed(catalog),
         // #1547 made resolve judge alias precedence against the full
@@ -54,6 +56,7 @@ const resolver = ModelResolver.layer.pipe(
         revision: () => 0,
         connection: { active: () => Effect.undefined },
       } as never),
+      noIdentities,
       Layer.mock(Npm.Service, {}),
       Layer.mock(AISDK.Service, { model: () => Effect.succeed(runtime) } as never),
       config,
@@ -68,7 +71,11 @@ const store = Layer.mock(SessionStore.Service, {
   messages: () => Effect.succeed([]),
   lastModel: () => Effect.undefined,
 } as never)
-const it = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, config, agents, hooks, store))))
+const it = testEffect(
+  SessionRunnerModel.layer.pipe(
+    Layer.provide(Layer.mergeAll(resolver, config, agents, hooks, store, providers, noIdentities)),
+  ),
+)
 const request = { kind: "primary" as const, agent: Agent.ID.make("build") }
 
 const session = (model: Ref) =>
@@ -120,8 +127,10 @@ describe("SessionRunnerModel bare aliases", () => {
     Effect.gen(function* () {
       const models = yield* SessionRunnerModel.Service
       const error = yield* models
-        .resolve(session(Ref.make({ providerID: Provider.ID.make("nope"), id: ID.make("") })), () =>
-          Effect.succeed([catalog]), request,
+        .resolve(
+          session(Ref.make({ providerID: Provider.ID.make("nope"), id: ID.make("") })),
+          () => Effect.succeed([catalog]),
+          request,
         )
         .pipe(Effect.flip)
       expect(error).toBeInstanceOf(SessionRunnerModel.ModelUnavailableError)
@@ -142,32 +151,32 @@ const routedInfo = (() => {
 const routedConfig = Layer.mock(Config.Service)({
   entries: () => Effect.succeed([{ type: "document", info: routedInfo }]),
 })
-const itRouted = testEffect(SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(resolver, routedConfig, agents, hooks, store))))
+const itRouted = testEffect(
+  SessionRunnerModel.layer.pipe(
+    Layer.provide(Layer.mergeAll(resolver, routedConfig, agents, hooks, store, providers, noIdentities)),
+  ),
+)
 
 describe("SessionRunnerModel provider-route diagnostics (#1720)", () => {
   const declared = new Set(["mistral-plan", "openai-plan"])
   const other = [{ providerID: Provider.ID.make("openai-plan") }]
 
   test("names a configured route that has no eligible member offering the model", () => {
-    expect(
-      SessionRunnerModel.providerRouteDetail(
-        { providerID: "openai-plan", id: "gpt-9" },
-        declared,
-        other,
-      ),
-    ).toBe('Provider route "openai-plan" has no eligible member offering "gpt-9".')
+    expect(SessionRunnerModel.providerRouteDetail({ providerID: "openai-plan", id: "gpt-9" }, declared, other)).toBe(
+      'Provider route "openai-plan" has no eligible member offering "gpt-9".',
+    )
   })
 
   test("names a configured route that never became active", () => {
-    expect(
-      SessionRunnerModel.providerRouteDetail({ providerID: "mistral-plan", id: "m" }, declared, other),
-    ).toContain('Provider route "mistral-plan" is configured but not active')
+    expect(SessionRunnerModel.providerRouteDetail({ providerID: "mistral-plan", id: "m" }, declared, other)).toContain(
+      'Provider route "mistral-plan" is configured but not active',
+    )
   })
 
   test("lists the configured routes for an unknown provider, and stays generic without any", () => {
-    expect(
-      SessionRunnerModel.providerRouteDetail({ providerID: "mistral-pln", id: "m" }, declared, other),
-    ).toBe('No provider or provider route is named "mistral-pln". Configured provider routes: mistral-plan, openai-plan.')
+    expect(SessionRunnerModel.providerRouteDetail({ providerID: "mistral-pln", id: "m" }, declared, other)).toBe(
+      'No provider or provider route is named "mistral-pln". Configured provider routes: mistral-plan, openai-plan.',
+    )
     expect(SessionRunnerModel.providerRouteDetail({ providerID: "x", id: "m" }, new Set(), other)).toBeUndefined()
     // A present concrete provider missing only the model keeps the generic miss.
     expect(
@@ -181,8 +190,10 @@ describe("SessionRunnerModel provider-route diagnostics (#1720)", () => {
     Effect.gen(function* () {
       const models = yield* SessionRunnerModel.Service
       const error = yield* models
-        .resolve(session(Ref.make({ providerID: Provider.ID.make("mistral-plan"), id: ID.make("m") })), () =>
-          Effect.succeed([catalog]), request,
+        .resolve(
+          session(Ref.make({ providerID: Provider.ID.make("mistral-plan"), id: ID.make("m") })),
+          () => Effect.succeed([catalog]),
+          request,
         )
         .pipe(Effect.flip)
       expect(error).toBeInstanceOf(SessionRunnerModel.ModelUnavailableError)
@@ -249,7 +260,9 @@ describe("SessionRunnerModel requestTokens threading (#891)", () => {
     },
   })
   const itThreading = testEffect(
-    SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(mockResolver, config, agents, hooks, store))),
+    SessionRunnerModel.layer.pipe(
+      Layer.provide(Layer.mergeAll(mockResolver, config, agents, hooks, store, providers, noIdentities)),
+    ),
   )
 
   itThreading.effect("passes the live request size through to the resolver, and undefined when unknown", () =>
@@ -294,7 +307,7 @@ const cyclicConfig = Layer.mock(Config.Service)({
 const cyclicResolver = ModelResolver.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      Layer.mock(Provider.Service, { get: () => Effect.undefined }),
+      providers,
       Layer.mock(Model.Service, {
         get: () => Effect.succeed(catalog),
         all: () => Effect.succeed([catalog]),
@@ -304,6 +317,7 @@ const cyclicResolver = ModelResolver.layer.pipe(
         revision: () => 0,
         connection: { active: () => Effect.undefined },
       } as never),
+      noIdentities,
       Layer.mock(Npm.Service, {}),
       Layer.mock(AISDK.Service, { model: () => Effect.succeed(runtime) } as never),
       cyclicConfig,
@@ -311,7 +325,9 @@ const cyclicResolver = ModelResolver.layer.pipe(
   ),
 )
 const itCyclic = testEffect(
-  SessionRunnerModel.layer.pipe(Layer.provide(Layer.mergeAll(cyclicResolver, cyclicConfig, agents, hooks, store))),
+  SessionRunnerModel.layer.pipe(
+    Layer.provide(Layer.mergeAll(cyclicResolver, cyclicConfig, agents, hooks, store, providers, noIdentities)),
+  ),
 )
 const itCyclicResolver = testEffect(cyclicResolver)
 
@@ -320,8 +336,10 @@ describe("alias cycles (#2567)", () => {
     Effect.gen(function* () {
       const models = yield* SessionRunnerModel.Service
       const error = yield* models
-        .resolve(session(Ref.make({ providerID: Provider.ID.make("a"), id: ID.make("x") })), () =>
-          Effect.succeed([catalog]), request,
+        .resolve(
+          session(Ref.make({ providerID: Provider.ID.make("a"), id: ID.make("x") })),
+          () => Effect.succeed([catalog]),
+          request,
         )
         .pipe(Effect.flip)
       expect(error).toBeInstanceOf(SessionRunnerModel.ModelUnavailableError)

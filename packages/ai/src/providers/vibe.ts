@@ -23,11 +23,12 @@
 // and walled the mistral-plan route; root cause on #1653).
 import { Effect } from "effect"
 import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
 import { HttpTransport, type Transport, type TransportPrepareInput } from "../route/transport/index.js"
-import { LanguageModel, mergeJsonRecords, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
+import { mergeJsonRecords, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { VibeAuth, type CredentialSources } from "./vibe-auth.js"
 
 export const id = ProviderID.make("_vibe")
@@ -48,6 +49,8 @@ export type Config = Omit<RequestOptions, "providerOptions"> & {
 
 export type Settings = ProviderPackage.Settings &
   ProviderOptionsInput & {
+    readonly native?: ProviderOptionsInput
+    readonly providerOptions?: ProviderOptionsInput
     readonly baseURL?: string
     readonly apiKey?: string
   }
@@ -149,17 +152,13 @@ const withPresetDefaults = (input: Config, modelID: string): Config => {
 const sse = MistralChat.httpTransport
 
 const isUnauthorized = (error: { readonly reason: { readonly _tag: string } }) =>
-  error.reason._tag === "Authentication" &&
-  (error.reason as { http?: { status?: number } }).http?.status === 401
+  error.reason._tag === "Authentication" && (error.reason as { http?: { status?: number } }).http?.status === 401
 
 // The MistralChat route's Prepared type is the SSE transport's own, so
 // the prepare input (needed to re-prepare on a 401) cannot ride inside
 // the prepared value the way the muse-direct/antigravity transports
 // carry it; it is keyed by the prepared instance instead.
-const prepareInputs = new WeakMap<
-  HttpTransport.HttpPrepared<string>,
-  TransportPrepareInput<MistralChat.MistralBody>
->()
+const prepareInputs = new WeakMap<HttpTransport.HttpPrepared<string>, TransportPrepareInput<MistralChat.MistralBody>>()
 
 export const transport: Transport<MistralChat.MistralBody, HttpTransport.HttpPrepared<string>, string> = {
   id: sse.id,
@@ -212,12 +211,11 @@ const configuredApi = (input: Config) => {
 export const configure = (input: Config = {}) => {
   return {
     id,
+    // Preset defaults differ by model, so each model gets its own API.
     model: (modelID: string | ModelID) =>
-      LanguageModel.make<ProviderOptionsInput>({
-        id: modelID,
-        provider: id,
-        api: configuredApi(withPresetDefaults(input, String(modelID))),
-      }),
+      Provider.make({ id, apis: { language: configuredApi(withPresetDefaults(input, String(modelID))) } })().model(
+        modelID,
+      ),
     configure,
   }
 }
@@ -226,13 +224,18 @@ export const provider = configure()
 
 export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["model"] = (
   modelID,
-  { baseURL, apiKey, body, headers, ...providerOptions },
+  // Core's settings also carry `authToken` and `provider`: connection keys, never request options.
+  { baseURL, apiKey, body, headers, authToken, provider: _, native, providerOptions, ...settings },
 ) =>
   configure({
     baseURL,
     apiKey,
-    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
-    providerOptions,
+    http:
+      headers === undefined && body === undefined
+        ? undefined
+        : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
+    providerOptions: { ...settings, ...providerOptions },
+    native,
   }).model(modelID)
 
 export * as Vibe from "./vibe.js"

@@ -11,9 +11,11 @@
 > [!NOTE]
 > **Fork Information (`developing-today-forks/opencode`):**
 > This repository is a fork of [dezren39/opencode](https://github.com/dezren39/opencode), whose upstream source is [OpenCode](https://github.com/anomalyco/opencode). The fork's default branch is `main`; the upstream **`v2`** codebase (on `dev` since upstream promoted v2 to `dev` on Oct 10, 2026; legacy v1 is on `v1`) is merged into `main` by periodic sync PRs.
+>
 > - **Latest upstream commit merged**: `bab0d0413ff31edd07b55fc499294e2e031c57d2` (2026-11-23, via sync PR #2690).
 >
 > **High-Level Additions & Differences in this Fork:**
+>
 > - **Model Route Pooling & Scheduled Weights**: Named provider/model route pools (`experimental.model_routes`), recurring time-based weight schedules (`schedules` and `experimental.model_route_schedules` with weekday/month/hour/timezone windows), selection modes (ordered, round-robin, weighted), soft budgets, burst rate-limit continuity, and silent-target hedging.
 > - **Indefinite Route Telemetry & Cost Accounting**: Permanent request attempts, failure breakdowns, rate-limit snapshots, and per-request USD cost tracking (`cost_usd`) derived from catalog token pricing.
 > - **Autonomous Route Review & Tuning**: Built-in `route_stats` and `route_usage` inspection tools, deterministic tuning suggestions, `route_adjust` runtime steering, and tuner notes support.
@@ -89,17 +91,19 @@ nix run github:anomalyco/opencode  # Nix
 
 OpenCode is also available as a desktop application. Download it from [opencode.ai/download](https://opencode.ai/download).
 
-| Platform              | Download                           |
-| --------------------- | ---------------------------------- |
-| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
-| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, or `.AppImage`     |
+| Platform              | Download                         |
+| --------------------- | -------------------------------- |
+| macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg` |
+| macOS (Intel)         | `opencode-desktop-mac-x64.dmg`   |
+| Windows               | `opencode-desktop-win-x64.exe`   |
+| Linux                 | `.deb`, `.rpm`, or `.AppImage`   |
 
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
 ```
+
+To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
 
 #### Installation Directory
 

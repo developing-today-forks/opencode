@@ -1,22 +1,7 @@
 import { describe, expect } from "bun:test"
-import {
-  ai,
-  AIError,
-  AuthenticationError,
-  HttpRateLimitDetails,
-  InvalidRequestError,
-  LanguageModel,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  StreamEvent,
-  TimeoutError,
-  TransportError,
-  UnknownProviderError,
-  UnsupportedOperationError,
-} from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
-import { TestLLM } from "@opencode/ai/testing"
+import { ai, AIError, HttpRateLimitDetails, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
@@ -30,6 +15,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import type { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
@@ -41,6 +27,7 @@ import { SessionHistory } from "@opencode/core/session/history"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { Permission } from "@opencode/core/permission"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { ModelRoute } from "@opencode/core/model-route"
@@ -48,9 +35,10 @@ import { ModelRouteAutonomy } from "@opencode/core/model-route-autonomy"
 import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(
   Layer.merge(
@@ -61,7 +49,7 @@ const it = testEffect(
         Location.node.replace(Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make("/project") }))),
       ],
     ),
-    TestLLM.testLayer(),
+    TestLLM.layer(),
   ),
 )
 
@@ -96,7 +84,7 @@ it.effect("does not bypass an exhausted route budget after membership gate failu
 
     const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       {
         capabilities,
         cost: [],
@@ -153,147 +141,157 @@ it.effect("does not bypass an exhausted route budget after membership gate failu
 )
 
 for (const fixture of [
-  { finish: "stop", toolChoice: undefined, reportedCost: undefined },
-  { finish: "content-filter", toolChoice: undefined, reportedCost: undefined },
-  { finish: "stop", toolChoice: "none", reportedCost: undefined },
-  { finish: "stop", toolChoice: undefined, reportedCost: 0 },
-  { finish: "stop", toolChoice: undefined, reportedCost: 0.75 },
+  { finish: "stop", lastStep: false, reportedCost: undefined },
+  { finish: "content-filter", lastStep: false, reportedCost: undefined },
+  { finish: "stop", lastStep: true, reportedCost: undefined },
+  { finish: "stop", lastStep: false, reportedCost: 0 },
+  { finish: "stop", lastStep: false, reportedCost: 0.75 },
 ] as const) {
-  it.effect(`settles ${fixture.finish} with tool choice ${fixture.toolChoice ?? "default"} and reported cost ${fixture.reportedCost ?? "absent"}`, () =>
-    Effect.gen(function* () {
-      const db = (yield* Database.Service).db
-      const llm = yield* TestLLM.Test
-      const attempts: ModelRouteLog.Attempt[] = []
-      yield* Effect.acquireRelease(
-        Effect.sync(() => ModelRouteLog.setSink(event => {
-          if (event.kind === "attempt") attempts.push(event.row)
-        })),
-        () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
-      )
-      const sessionID = Session.ID.create()
-      const assistantMessageID = SessionMessage.ID.create()
-      const start = Snapshot.ID.make("before")
-      const end = Snapshot.ID.make("after")
-      const files = [RelativePath.make("changed.ts")]
-      let captures = 0
-      let executions = 0
-      const steps = yield* SessionStep.make.pipe(
-        Effect.provide(
-          Layer.mock(Snapshot.Service)({
-            capture: () => Effect.sync(() => (captures++ === 0 ? start : end)),
-            files: (input) => {
-              expect(input).toEqual({ from: start, to: end })
-              return Effect.succeed(files)
-            },
-          }),
-        ),
-      )
-      yield* db
-        .insert(ProjectTable)
-        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
-        .run()
-      yield* db
-        .insert(SessionTable)
-        .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
-        .run()
-      const model = SessionRunnerModel.resolved(
-        LanguageModel.make({
-          id: "test-model",
-          provider: "test",
-          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
-        }),
-        {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          limit: { context: 100_000, output: 1_000 },
-          cost: [
-            {
-              input: Money.USDPerMillionTokens.make(1),
-              output: Money.USDPerMillionTokens.make(2),
-              cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
-            },
-          ],
-        },
-      )
-      yield* llm.push(
-        TestLLM.complete(
-          {
-            reason: fixture.finish,
-            usage: {
-              cost: fixture.reportedCost,
-              inputTokens: 15,
-              outputTokens: 6,
-              nonCachedInputTokens: 10,
-              cacheReadInputTokens: 3,
-              cacheWriteInputTokens: 2,
-              reasoningTokens: 2,
-            },
-          },
-          StreamEvent.toolCall({ id: "call-test", name: "test", input: {} }),
-        ),
-      )
-      const result = yield* steps
-        .attempt({
-          isLocationClosed: () => false,
-          sessionID,
-          assistantMessageID,
-          agent: Agent.defaultID,
-          model,
-          prepared: {
-            retry: () => Effect.void,
-            request: ai.request({ model: model.model, prompt: "Run one tool", toolChoice: fixture.toolChoice }),
-            options: {},
-            executeTool: () =>
-              Effect.sync(() => {
-                executions++
-                return { content: [{ type: "text", text: "Completed tool" }] }
-              }),
-          },
-          retry: (_cause, _error, retry) =>
-            Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
-          recoverContinuation: true,
-          recoverOverflow: Effect.succeed(false),
-          recoverSignature: Effect.succeed(false),
-        })
-        .pipe(Effect.exit)
-      expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
-      expect(executions).toBe(fixture.toolChoice === "none" ? 0 : 1)
-      if (Exit.isSuccess(result))
-        expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: fixture.toolChoice !== "none" }),
+  it.effect(
+    `settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step and reported cost ${fixture.reportedCost ?? "absent"}`,
+    () =>
+      Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const llm = yield* TestLLM.Test
+        const attempts: ModelRouteLog.Attempt[] = []
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            ModelRouteLog.setSink((event) => {
+              if (event.kind === "attempt") attempts.push(event.row)
+            }),
+          ),
+          () => Effect.sync(() => ModelRouteLog.setSink(undefined)),
         )
-      expect(yield* llm.requests()).toHaveLength(1)
-      expect(captures).toBe(2)
-      const [message] = yield* SessionHistory.withParts(
-        db,
-        yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
-      )
-      expect(message?.data).toMatchObject({
-        finish: fixture.finish,
-        tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } },
-        snapshot: { start, end, files },
-        content: [{ type: "tool", state: { status: fixture.toolChoice === "none" ? "error" : "completed" } }],
-      })
-      // Oracle: endpoint USD is authoritative (including zero); otherwise the
-      // independent token/price dot product is $0.0000233 for this fixture.
-      const expectedCost = fixture.reportedCost ?? 0.0000233
-      expect(message?.data).toHaveProperty("cost", expect.closeTo(expectedCost, 10))
-      expect(attempts).toHaveLength(1)
-      expect(attempts[0]?.cost_usd).toBeCloseTo(expectedCost, 10)
-      const events = yield* db
-        .select({ type: EventTable.type })
-        .from(EventTable)
-        .where(eq(EventTable.aggregate_id, sessionID))
-        .orderBy(asc(EventTable.seq))
-        .all()
-      const types = events.map((event) => event.type)
-      const terminal = fixture.finish === "stop" ? "session.step.ended.1" : "session.step.failed.1"
-      expect(types.filter((type) => type === "session.step.streamed.1")).toHaveLength(1)
-      expect(types.filter((type) => type === terminal)).toHaveLength(1)
-      expect(types.indexOf("session.step.streamed.1")).toBeLessThan(types.indexOf(terminal))
-      expect(
-        types.indexOf(fixture.toolChoice === "none" ? "session.tool.failed.2" : "session.tool.success.2"),
-      ).toBeLessThan(types.indexOf(terminal))
-    }),
+        const sessionID = Session.ID.create()
+        const assistantMessageID = SessionMessage.ID.create()
+        const start = Snapshot.ID.make("before")
+        const end = Snapshot.ID.make("after")
+        const files = [RelativePath.make("changed.ts")]
+        let captures = 0
+        let executions = 0
+        const steps = yield* SessionStep.make.pipe(
+          Effect.provide(
+            Layer.mock(Snapshot.Service)({
+              capture: () => Effect.sync(() => (captures++ === 0 ? start : end)),
+              files: (input) => {
+                expect(input).toEqual({ from: start, to: end })
+                return Effect.succeed(files)
+              },
+            }),
+          ),
+        )
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+          .run()
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id: sessionID,
+            project_id: Project.ID.global,
+            slug: "step",
+            directory: "/project",
+            version: "test",
+          })
+          .run()
+        const model = SessionRunnerModel.resolved(
+          languageModel({
+            id: "test-model",
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            limit: { context: 100_000, output: 1_000 },
+            cost: [
+              {
+                input: Money.USDPerMillionTokens.make(1),
+                output: Money.USDPerMillionTokens.make(2),
+                cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
+              },
+            ],
+          },
+        )
+        yield* llm.push(
+          TestLLM.complete(
+            {
+              reason: fixture.finish,
+              usage: {
+                cost:
+                  fixture.reportedCost === undefined ? undefined : { usd: fixture.reportedCost, source: "provider" },
+                inputTokens: 15,
+                outputTokens: 6,
+                nonCachedInputTokens: 10,
+                cacheReadInputTokens: 3,
+                cacheWriteInputTokens: 2,
+                reasoningTokens: 2,
+              },
+            },
+            StreamEvent.toolCall({ id: "call-test", name: "test", input: {} }),
+          ),
+        )
+        const result = yield* steps
+          .attempt({
+            isLocationClosed: () => false,
+            sessionID,
+            assistantMessageID,
+            agent: Agent.defaultID,
+            model,
+            prepared: {
+              retry: () => Effect.void,
+              request: ai.request({ model: model.model, prompt: "Run one tool" }),
+              options: {},
+              executeTool: () =>
+                Effect.sync(() => {
+                  executions++
+                  return { content: [{ type: "text", text: "Completed tool" }] }
+                }),
+            },
+            lastStep: fixture.lastStep,
+            retry: (_cause, _error, retry) =>
+              Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
+            recoverContinuation: true,
+            recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
+          })
+          .pipe(Effect.exit)
+        expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
+        expect(executions).toBe(fixture.lastStep ? 0 : 1)
+        if (Exit.isSuccess(result))
+          expect(result.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep }))
+        expect(yield* llm.requests()).toHaveLength(1)
+        expect(captures).toBe(2)
+        const [message] = yield* SessionHistory.withParts(
+          db,
+          yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+        )
+        expect(message?.data).toMatchObject({
+          finish: fixture.finish,
+          tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } },
+          snapshot: { start, end, files },
+          content: [{ type: "tool", state: { status: fixture.lastStep ? "error" : "completed" } }],
+        })
+        // Oracle: endpoint USD is authoritative (including zero); otherwise the
+        // independent token/price dot product is $0.0000233 for this fixture.
+        const expectedCost = fixture.reportedCost ?? 0.0000233
+        expect(message?.data).toHaveProperty("cost", expect.closeTo(expectedCost, 10))
+        expect(attempts).toHaveLength(1)
+        expect(attempts[0]?.cost_usd).toBeCloseTo(expectedCost, 10)
+        const events = yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, sessionID))
+          .orderBy(asc(EventTable.seq))
+          .all()
+        const types = events.map((event) => event.type)
+        const terminal = fixture.finish === "stop" ? "session.step.ended.1" : "session.step.failed.1"
+        expect(types.filter((type) => type === "session.step.streamed.1")).toHaveLength(1)
+        expect(types.filter((type) => type === terminal)).toHaveLength(1)
+        expect(types.indexOf("session.step.streamed.1")).toBeLessThan(types.indexOf(terminal))
+        expect(types.indexOf(fixture.lastStep ? "session.tool.failed.2" : "session.tool.success.2")).toBeLessThan(
+          types.indexOf(terminal),
+        )
+      }),
   )
 }
 
@@ -336,11 +334,11 @@ it.effect("fails over a routed request before any output is committed", () =>
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -360,7 +358,9 @@ it.effect("fails over a routed request before any output is committed", () =>
       },
     })
     yield* llm.push(
-      TestLLM.failAfter(new AIError({ reason: new ProviderInternalError({ message: "primary unavailable" }) })),
+      TestLLM.failAfter(
+        new AIError({ reason: new AIError.Provider({ problem: "internal", message: "primary unavailable" }) }),
+      ),
     )
 
     const result = yield* steps
@@ -394,148 +394,156 @@ it.effect("fails over a routed request before any output is committed", () =>
 )
 
 for (const measured of [false, true])
-it.live(`hedges to the next target and records the losing leg with ${measured ? "reported usage" : "only a prompt estimate"}`, () =>
-  Effect.gen(function* () {
-    const db = (yield* Database.Service).db
-    const llm = yield* TestLLM.Test
-    ModelRoute.resetHealth()
-    const logged: ModelRouteLog.Event[] = []
-    ModelRouteLog.setSink((event) => void logged.push(event))
-    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
-    const sessionID = Session.ID.create()
-    const assistantMessageID = SessionMessage.ID.create()
-    const steps = yield* SessionStep.make.pipe(
-      Effect.provide(
-        Layer.mock(Snapshot.Service)({
-          capture: () => Effect.succeed(undefined),
-          files: () => Effect.succeed([]),
-        }),
-      ),
-    )
-    yield* db
-      .insert(ProjectTable)
-      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
-      .run()
-    yield* db
-      .insert(SessionTable)
-      .values({
-        id: sessionID,
-        project_id: Project.ID.global,
-        slug: "route-step",
-        directory: "/project",
-        version: "test",
-      })
-      .run()
+  it.live(
+    `hedges to the next target and records the losing leg with ${measured ? "reported usage" : "only a prompt estimate"}`,
+    () =>
+      Effect.gen(function* () {
+        const db = (yield* Database.Service).db
+        const llm = yield* TestLLM.Test
+        ModelRoute.resetHealth()
+        const logged: ModelRouteLog.Event[] = []
+        ModelRouteLog.setSink((event) => void logged.push(event))
+        yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
+        const sessionID = Session.ID.create()
+        const assistantMessageID = SessionMessage.ID.create()
+        const steps = yield* SessionStep.make.pipe(
+          Effect.provide(
+            Layer.mock(Snapshot.Service)({
+              capture: () => Effect.succeed(undefined),
+              files: () => Effect.succeed([]),
+            }),
+          ),
+        )
+        yield* db
+          .insert(ProjectTable)
+          .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+          .run()
+        yield* db
+          .insert(SessionTable)
+          .values({
+            id: sessionID,
+            project_id: Project.ID.global,
+            slug: "route-step",
+            directory: "/project",
+            version: "test",
+          })
+          .run()
 
-    const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
-    const cost = [
-      {
-        input: Money.USDPerMillionTokens.make(1),
-        output: Money.USDPerMillionTokens.make(2),
-        cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
-      },
-    ]
-    const limit = { context: 100_000, output: 1_000 }
-    const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
-      { capabilities, cost, limit },
-    )
-    const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
-      { capabilities, cost, limit },
-    )
-    let fallbackCalls = 0
-    const model = SessionRunnerModel.resolved(primary.model, {
-      capabilities,
-      cost,
-      limit,
-      routing: {
-        routeID: Model.ID.make("smart-slow"),
-        target: primary.ref,
-        attempts: 1,
-        policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
-        hedgeAfterMs: 60,
-        fallback: () => {
-          fallbackCalls++
-          return Effect.succeed(fallback)
-        },
-      },
-    })
-    yield* llm.push(TestLLM.hangAfter(...(measured ? TestLLM.complete({
-      reason: "stop",
-      usage: { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 2 },
-    }) : [])))
-    yield* llm.push(TestLLM.textWithUsage("from the hedge", "t1", 3))
+        const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
+        const cost = [
+          {
+            input: Money.USDPerMillionTokens.make(1),
+            output: Money.USDPerMillionTokens.make(2),
+            cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
+          },
+        ]
+        const limit = { context: 100_000, output: 1_000 }
+        const primary = SessionRunnerModel.resolved(
+          languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
+          { capabilities, cost, limit },
+        )
+        const fallback = SessionRunnerModel.resolved(
+          languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
+          { capabilities, cost, limit },
+        )
+        let fallbackCalls = 0
+        const model = SessionRunnerModel.resolved(primary.model, {
+          capabilities,
+          cost,
+          limit,
+          routing: {
+            routeID: Model.ID.make("smart-slow"),
+            target: primary.ref,
+            attempts: 1,
+            policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
+            hedgeAfterMs: 60,
+            fallback: () => {
+              fallbackCalls++
+              return Effect.succeed(fallback)
+            },
+          },
+        })
+        yield* llm.push(
+          TestLLM.hangAfter(
+            ...(measured
+              ? TestLLM.complete({
+                  reason: "stop",
+                  usage: { inputTokens: 100, nonCachedInputTokens: 100, outputTokens: 2 },
+                })
+              : []),
+          ),
+        )
+        yield* llm.push(TestLLM.textWithUsage("from the hedge", "t1", 3))
 
-    const result = yield* steps
-      .attempt({
-        isLocationClosed: () => false,
-        sessionID,
-        assistantMessageID,
-        agent: Agent.defaultID,
-        model,
-        prepared: {
-          retry: () => Effect.void,
-          request: ai.request({ model: model.model, prompt: "Check the service" }),
-          options: {},
-          executeTool: () => Effect.die("not used"),
-        },
-        retry: (_cause, _error, retry) =>
-          Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
-        estimatedInputTokens: 1_234,
-        prepareFor: (next) =>
-          Effect.succeed({
-            retry: () => Effect.void,
-            request: ai.request({ model: next.model, prompt: "Check the service" }),
-            options: {},
-            executeTool: () => Effect.die("not used"),
-          }),
-        recoverContinuation: true,
-        recoverOverflow: Effect.succeed(false),
-        recoverSignature: Effect.succeed(false),
-      })
-      .pipe(Effect.exit)
+        const result = yield* steps
+          .attempt({
+            isLocationClosed: () => false,
+            sessionID,
+            assistantMessageID,
+            agent: Agent.defaultID,
+            model,
+            prepared: {
+              retry: () => Effect.void,
+              request: ai.request({ model: model.model, prompt: "Check the service" }),
+              options: {},
+              executeTool: () => Effect.die("not used"),
+            },
+            retry: (_cause, _error, retry) =>
+              Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
+            estimatedInputTokens: 1_234,
+            prepareFor: (next) =>
+              Effect.succeed({
+                retry: () => Effect.void,
+                request: ai.request({ model: next.model, prompt: "Check the service" }),
+                options: {},
+                executeTool: () => Effect.die("not used"),
+              }),
+            recoverContinuation: true,
+            recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
+          })
+          .pipe(Effect.exit)
 
-    expect(Exit.isSuccess(result)).toBe(true)
-    if (Exit.isSuccess(result)) expect(result.value._tag).toBe("Completed")
-    const requests = yield* llm.requests()
-    expect(requests).toHaveLength(2)
-    expect(String(requests[1].model.id)).toBe("backup")
-    // The slow primary is counted as slow but not cooled by a single miss.
-    expect(ModelRoute.coolingDown(primary.ref)).toBe(false)
-    expect(fallbackCalls).toBe(1)
-    // The cancelled primary counts once; the prompt estimate is a fallback only.
-    expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: measured ? 102 : 1_234 })
-    const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
-    expect(attempts.map((row) => row.outcome)).toEqual(["hedged-out", "success"])
-    expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 1, tokens: 3 })
-    const lost = attempts.find((row) => row.outcome === "hedged-out")
-    expect(lost).toMatchObject({
-      provider_id: "openai",
-      model_id: "primary",
-      tokens_input: measured ? 100 : 1_234,
-      tokens_estimated: !measured,
-      pricing_evidence: { catalog: cost },
-    })
-    expect(lost?.cost_usd).toBe(measured ? 0.000104 : undefined) // 100 × $1/M + 2 × $2/M.
-    expect(lost?.tokens_output).toBe(measured ? 2 : undefined)
-    expect(lost?.pricing_evidence?.usage).toHaveLength(measured ? 1 : 0)
-    expect(attempts.find((row) => row.outcome === "success")).toMatchObject({
-      provider_id: "anthropic",
-      model_id: "backup",
-      tokens_estimated: false,
-    })
-    // The race itself is named before either leg answers.
-    const starts = logged.flatMap((event) =>
-      event.kind === "decision" && event.row.reason === "hedge-started" ? [event.row] : [],
-    )
-    expect(starts).toHaveLength(1)
-    expect(starts[0]).toMatchObject({
-      selection: "hedge-race",
-      candidates: ["openai/primary", "anthropic/backup"],
-    })
-  }),
-)
+        expect(Exit.isSuccess(result)).toBe(true)
+        if (Exit.isSuccess(result)) expect(result.value._tag).toBe("Completed")
+        const requests = yield* llm.requests()
+        expect(requests).toHaveLength(2)
+        expect(String(requests[1].model.id)).toBe("backup")
+        // The slow primary is counted as slow but not cooled by a single miss.
+        expect(ModelRoute.coolingDown(primary.ref)).toBe(false)
+        expect(fallbackCalls).toBe(1)
+        // The cancelled primary counts once; the prompt estimate is a fallback only.
+        expect(ModelRoute.usageOf(primary.ref).day).toEqual({ requests: 1, tokens: measured ? 102 : 1_234 })
+        const attempts = logged.flatMap((event) => (event.kind === "attempt" ? [event.row] : []))
+        expect(attempts.map((row) => row.outcome)).toEqual(["hedged-out", "success"])
+        expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 1, tokens: 3 })
+        const lost = attempts.find((row) => row.outcome === "hedged-out")
+        expect(lost).toMatchObject({
+          provider_id: "openai",
+          model_id: "primary",
+          tokens_input: measured ? 100 : 1_234,
+          tokens_estimated: !measured,
+          pricing_evidence: { catalog: cost },
+        })
+        expect(lost?.cost_usd).toBe(measured ? 0.000104 : undefined) // 100 × $1/M + 2 × $2/M.
+        expect(lost?.tokens_output).toBe(measured ? 2 : undefined)
+        expect(lost?.pricing_evidence?.usage).toHaveLength(measured ? 1 : 0)
+        expect(attempts.find((row) => row.outcome === "success")).toMatchObject({
+          provider_id: "anthropic",
+          model_id: "backup",
+          tokens_estimated: false,
+        })
+        // The race itself is named before either leg answers.
+        const starts = logged.flatMap((event) =>
+          event.kind === "decision" && event.row.reason === "hedge-started" ? [event.row] : [],
+        )
+        expect(starts).toHaveLength(1)
+        expect(starts[0]).toMatchObject({
+          selection: "hedge-race",
+          candidates: ["openai/primary", "anthropic/backup"],
+        })
+      }),
+  )
 
 it.live("a capped primary hedges to the next target when it stays silent, and gate and hedge slots release", () =>
   Effect.gen(function* () {
@@ -591,14 +599,15 @@ it.live("a capped primary hedges to the next target when it stays silent, and ga
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = {
-      ...SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
-        { capabilities, cost, limit },
-      ),
+      ...SessionRunnerModel.resolved(languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }), {
+        capabilities,
+        cost,
+        limit,
+      }),
       membership: { providerID: "anthropic" },
     }
     let fallbackCalls = 0
@@ -682,220 +691,229 @@ for (const scenario of [
   "backup not sent",
   "backup connection refused",
 ] as const)
-it.effect(`records started requests once and releases hedge slots on cancellation: ${scenario}`, () =>
-  Effect.gen(function* () {
-    const db = (yield* Database.Service).db
-    const llm = yield* TestLLM.Test
-    ModelRoute.resetHealth()
-    const attempts: ModelRouteLog.Attempt[] = []
-    const stopped = new Set<string>()
-    const stoppedAtRecord: boolean[] = []
-    ModelRouteLog.setSink((event) => {
-      if (event.kind === "attempt") {
-        attempts.push(event.row)
-        stoppedAtRecord.push(stopped.has(event.row.model_id))
-      }
-    })
-    yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
-    const offMembershipLimits = ModelRoute.onMembershipLimits(
-      () => ({ concurrent: 10, requestsPerMinute: 100 }),
-      "/project",
-    )
-    yield* Effect.addFinalizer(() => Effect.sync(() => offMembershipLimits()))
-    const sessionID = Session.ID.create()
-    const assistantMessageID = SessionMessage.ID.create()
-    const snapshotStarted = yield* Deferred.make<void>()
-    const preparing = yield* Deferred.make<void>()
-    const backupNotSent = yield* Deferred.make<void>()
-    const steps = yield* SessionStep.make.pipe(
-      Effect.provide(
-        Layer.mock(Snapshot.Service)({
-          capture: () =>
-            scenario === "winner waiting for snapshot"
-              ? Deferred.succeed(snapshotStarted, undefined).pipe(Effect.andThen(Effect.never))
-              : Effect.succeed(undefined),
-          files: () => Effect.succeed([]),
-        }),
-      ),
-    )
-    yield* db
-      .insert(ProjectTable)
-      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
-      .run()
-    yield* db
-      .insert(SessionTable)
-      .values({
-        id: sessionID,
-        project_id: Project.ID.global,
-        slug: "route-step",
-        directory: "/project",
-        version: "test",
+  it.effect(`records started requests once and releases hedge slots on cancellation: ${scenario}`, () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const llm = yield* TestLLM.Test
+      ModelRoute.resetHealth()
+      const attempts: ModelRouteLog.Attempt[] = []
+      const stopped = new Set<string>()
+      const stoppedAtRecord: boolean[] = []
+      ModelRouteLog.setSink((event) => {
+        if (event.kind === "attempt") {
+          attempts.push(event.row)
+          stoppedAtRecord.push(stopped.has(event.row.model_id))
+        }
       })
-      .run()
+      yield* Effect.addFinalizer(() => Effect.sync(() => ModelRouteLog.setSink(undefined)))
+      const offMembershipLimits = ModelRoute.onMembershipLimits(
+        () => ({ concurrent: 10, requestsPerMinute: 100 }),
+        "/project",
+      )
+      yield* Effect.addFinalizer(() => Effect.sync(() => offMembershipLimits()))
+      const sessionID = Session.ID.create()
+      const assistantMessageID = SessionMessage.ID.create()
+      const snapshotStarted = yield* Deferred.make<void>()
+      const preparing = yield* Deferred.make<void>()
+      const backupNotSent = yield* Deferred.make<void>()
+      const steps = yield* SessionStep.make.pipe(
+        Effect.provide(
+          Layer.mock(Snapshot.Service)({
+            capture: () =>
+              scenario === "winner waiting for snapshot"
+                ? Deferred.succeed(snapshotStarted, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.succeed(undefined),
+            files: () => Effect.succeed([]),
+          }),
+        ),
+      )
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: sessionID,
+          project_id: Project.ID.global,
+          slug: "route-step",
+          directory: "/project",
+          version: "test",
+        })
+        .run()
 
-    const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
-    const cost = [
-      {
-        input: Money.USDPerMillionTokens.make(1),
-        output: Money.USDPerMillionTokens.make(2),
-        cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
-      },
-    ]
-    const limit = { context: 100_000, output: 1_000 }
-    const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
-      { capabilities, cost, limit },
-    )
-    const fallback = {
-      ...SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
-        { capabilities, cost, limit },
-      ),
-      membership: { providerID: "anthropic" },
-    }
-    const model = {
-      ...SessionRunnerModel.resolved(primary.model, {
-        capabilities,
-        cost,
-        limit,
-        routing: {
-          routeID: Model.ID.make("smart-slow-capped"),
-          target: primary.ref,
-          attempts: 1,
-          policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
-          hedgeAfterMs: 60,
-          fallback: () => Effect.succeed(fallback),
+      const capabilities = { tools: true, input: ["text"], output: ["text"] } as const
+      const cost = [
+        {
+          input: Money.USDPerMillionTokens.make(1),
+          output: Money.USDPerMillionTokens.make(2),
+          cache: { read: Money.USDPerMillionTokens.make(0.1), write: Money.USDPerMillionTokens.make(0.5) },
         },
-      }),
-      membership: { providerID: "openai" },
-    }
-    // Signal on the pull after the fixture's events, so any supplied finish is already observed.
-    const primaryReceived = yield* Deferred.make<void>()
-    const hedgeReceived = yield* Deferred.make<void>()
-    const noSendFailure =
-      scenario === "backup not sent" || scenario === "backup connection refused"
-        ? new AIError({
-            reason: new TransportError({
-              operation: "request",
-              message: "Connection closed before sending",
-              ...(scenario === "backup not sent"
-                ? { transport: "websocket", phase: "connect", delivery: "not-sent" }
-                : { transport: "http", code: "ECONNREFUSED" }),
-            }),
-          })
-        : undefined
-    yield* llm.push(
-      ...[primaryReceived, hedgeReceived].map((received, index) =>
-        Stream.concat(
-          Stream.fromIterable(
-            scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
-              ? TestLLM.complete(
-                  { reason: "stop", usage: { inputTokens: 5 + index, nonCachedInputTokens: 5 + index, outputTokens: 2 } },
-                  ...(scenario === "winner waiting for snapshot" ? [StreamEvent.textStart({ id: "winner" })] : []),
-                )
-              : [],
-          ),
-          noSendFailure && index === 1
-            ? Stream.fail(noSendFailure)
-            : Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
-        ).pipe(
-          Stream.ensuring(
-            Effect.sync(() => {
-              stopped.add(index === 0 ? "primary" : "backup")
-            }),
+      ]
+      const limit = { context: 100_000, output: 1_000 }
+      const primary = SessionRunnerModel.resolved(
+        languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
+        { capabilities, cost, limit },
+      )
+      const fallback = {
+        ...SessionRunnerModel.resolved(languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }), {
+          capabilities,
+          cost,
+          limit,
+        }),
+        membership: { providerID: "anthropic" },
+      }
+      const model = {
+        ...SessionRunnerModel.resolved(primary.model, {
+          capabilities,
+          cost,
+          limit,
+          routing: {
+            routeID: Model.ID.make("smart-slow-capped"),
+            target: primary.ref,
+            attempts: 1,
+            policy: ModelRoute.policy({ firstTokenTimeoutMs: false }),
+            hedgeAfterMs: 60,
+            fallback: () => Effect.succeed(fallback),
+          },
+        }),
+        membership: { providerID: "openai" },
+      }
+      // Signal on the pull after the fixture's events, so any supplied finish is already observed.
+      const primaryReceived = yield* Deferred.make<void>()
+      const hedgeReceived = yield* Deferred.make<void>()
+      const noSendFailure =
+        scenario === "backup not sent" || scenario === "backup connection refused"
+          ? new AIError({
+              reason: new AIError.Network({
+                operation: "request",
+                message: "Connection closed before sending",
+                ...(scenario === "backup not sent"
+                  ? { transport: "websocket", phase: "connect", delivery: "not-sent" }
+                  : { transport: "http", code: "ECONNREFUSED" }),
+              }),
+            })
+          : undefined
+      yield* llm.push(
+        ...[primaryReceived, hedgeReceived].map((received, index) =>
+          Stream.concat(
+            Stream.fromIterable(
+              scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
+                ? TestLLM.complete(
+                    {
+                      reason: "stop",
+                      usage: { inputTokens: 5 + index, nonCachedInputTokens: 5 + index, outputTokens: 2 },
+                    },
+                    ...(scenario === "winner waiting for snapshot" ? [StreamEvent.textStart({ id: "winner" })] : []),
+                  )
+                : [],
+            ),
+            noSendFailure && index === 1
+              ? Stream.fail(noSendFailure)
+              : Stream.fromEffect(Deferred.succeed(received, undefined).pipe(Effect.andThen(Effect.never))),
+          ).pipe(
+            Stream.ensuring(
+              Effect.sync(() => {
+                stopped.add(index === 0 ? "primary" : "backup")
+              }),
+            ),
           ),
         ),
-      ),
-    )
+      )
 
-    const routeBudget = SessionRunnerRetry.routeBudget()
-    const fiber = yield* steps
-      .attempt({
-        isLocationClosed: () => false,
-        sessionID,
-        assistantMessageID,
-        agent: Agent.defaultID,
-        model,
-        prepared: {
-          retry: () => Effect.void,
-          request: ai.request({ model: model.model, prompt: "Check the service" }),
-          options: {},
-          executeTool: () => Effect.die("not used"),
-        },
-        retry: (_cause, _error, retry) =>
-          Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
-        estimatedInputTokens: 1_234,
-        routeBudget: {
-          ...routeBudget,
-          stream: (source, state) =>
-            routeBudget.stream(source, state).pipe(
-              Stream.tapError((error) =>
-                error === noSendFailure ? Deferred.succeed(backupNotSent, undefined) : Effect.void,
-              ),
+      const routeBudget = SessionRunnerRetry.routeBudget()
+      const fiber = yield* steps
+        .attempt({
+          isLocationClosed: () => false,
+          sessionID,
+          assistantMessageID,
+          agent: Agent.defaultID,
+          model,
+          prepared: {
+            retry: () => Effect.void,
+            request: ai.request({ model: model.model, prompt: "Check the service" }),
+            options: {},
+            executeTool: () => Effect.die("not used"),
+          },
+          retry: (_cause, _error, retry) =>
+            Effect.succeed(retry ? { retry: true, attempt: 1, delay: 0 } : { retry: false }),
+          estimatedInputTokens: 1_234,
+          routeBudget: {
+            ...routeBudget,
+            stream: (source, state) =>
+              routeBudget
+                .stream(source, state)
+                .pipe(
+                  Stream.tapError((error) =>
+                    error === noSendFailure ? Deferred.succeed(backupNotSent, undefined) : Effect.void,
+                  ),
+                ),
+          },
+          prepareFor: (next) =>
+            (scenario === "backup preparing"
+              ? Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void
+            ).pipe(
+              Effect.as({
+                retry: () => Effect.void,
+                request: ai.request({ model: next.model, prompt: "Check the service" }),
+                options: {},
+                executeTool: () => Effect.die("not used"),
+              }),
             ),
-        },
-        prepareFor: (next) =>
-          (scenario === "backup preparing"
-            ? Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never))
-            : Effect.void
-          ).pipe(
-            Effect.as({
-              retry: () => Effect.void,
-              request: ai.request({ model: next.model, prompt: "Check the service" }),
-              options: {},
-              executeTool: () => Effect.die("not used"),
-            }),
-          ),
-        recoverContinuation: true,
-        recoverOverflow: Effect.succeed(false),
-        recoverSignature: Effect.succeed(false),
-      })
-      .pipe(Effect.exit, Effect.forkScoped)
+          recoverContinuation: true,
+          recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
+        })
+        .pipe(Effect.exit, Effect.forkScoped)
 
-    yield* Deferred.await(primaryReceived)
-    yield* TestClock.adjust("60 millis")
-    const backupInvoked = scenario !== "backup preparing"
-    const backupSent = backupInvoked && !noSendFailure
-    yield* Deferred.await(!backupInvoked ? preparing : backupSent ? hedgeReceived : backupNotSent)
-    if (scenario === "winner waiting for snapshot") yield* Deferred.await(snapshotStarted)
-    expect(yield* llm.requests()).toHaveLength(backupInvoked ? 2 : 1)
-    expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(backupInvoked ? 1 : 0)
-    expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(1)
-    expect(attempts.map((row) => row.outcome)).toEqual(scenario === "winner waiting for snapshot" ? ["hedged-out"] : [])
+      yield* Deferred.await(primaryReceived)
+      yield* TestClock.adjust("60 millis")
+      const backupInvoked = scenario !== "backup preparing"
+      const backupSent = backupInvoked && !noSendFailure
+      yield* Deferred.await(!backupInvoked ? preparing : backupSent ? hedgeReceived : backupNotSent)
+      if (scenario === "winner waiting for snapshot") yield* Deferred.await(snapshotStarted)
+      expect(yield* llm.requests()).toHaveLength(backupInvoked ? 2 : 1)
+      expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(backupInvoked ? 1 : 0)
+      expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(1)
+      expect(attempts.map((row) => row.outcome)).toEqual(
+        scenario === "winner waiting for snapshot" ? ["hedged-out"] : [],
+      )
 
-    yield* Fiber.interrupt(fiber)
+      yield* Fiber.interrupt(fiber)
 
-    // Oracle (#2417): interruption during SessionHedge.race releases every
-    // hedge slot — the account returns to zero in flight instead of
-    // leaking the slot for the process lifetime.
-    expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(0)
-    expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(0)
-    expect(attempts).toHaveLength(backupSent ? 2 : 1)
-    expect(stoppedAtRecord).toEqual(backupSent ? [true, true] : [true])
-    for (const [index, target] of (backupSent ? [primary, fallback] : [primary]).entries()) {
-      const measured = scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
-      const estimated = scenario === "winner waiting for snapshot" && index === 0
-      expect(attempts.find((row) => row.model_id === target.ref.id)).toMatchObject({
-        outcome: estimated ? "hedged-out" : "interrupted",
-        hedged: true,
-        tokens_input: measured ? 5 + index : estimated ? 1_234 : undefined,
-        tokens_output: measured ? 2 : undefined,
-        tokens_cache_read: measured ? 0 : undefined,
-        tokens_estimated: estimated,
-        cost_usd: measured ? (9 + index) / 1_000_000 : undefined,
-        pricing_evidence: {
-          source: measured ? "catalog" : undefined,
-          usage: measured ? [{ inputTokens: 5 + index, outputTokens: 2 }] : [],
-        },
-      })
-      expect(ModelRoute.usageOf(target.ref).day).toEqual({
-        requests: 1,
-        tokens: measured ? 7 + index : estimated ? 1_234 : 0,
-      })
-    }
-    if (!backupSent) expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 0, tokens: 0 })
-  }),
-)
+      // Oracle (#2417): interruption during SessionHedge.race releases every
+      // hedge slot — the account returns to zero in flight instead of
+      // leaking the slot for the process lifetime.
+      expect(ModelRoute.membershipSnapshot("anthropic").inFlight).toBe(0)
+      expect(ModelRoute.membershipSnapshot("openai").inFlight).toBe(0)
+      expect(attempts).toHaveLength(backupSent ? 2 : 1)
+      expect(stoppedAtRecord).toEqual(backupSent ? [true, true] : [true])
+      for (const [index, target] of (backupSent ? [primary, fallback] : [primary]).entries()) {
+        const measured =
+          scenario === "pending with usage" || (scenario === "winner waiting for snapshot" && index === 1)
+        const estimated = scenario === "winner waiting for snapshot" && index === 0
+        expect(attempts.find((row) => row.model_id === target.ref.id)).toMatchObject({
+          outcome: estimated ? "hedged-out" : "interrupted",
+          hedged: true,
+          tokens_input: measured ? 5 + index : estimated ? 1_234 : undefined,
+          tokens_output: measured ? 2 : undefined,
+          tokens_cache_read: measured ? 0 : undefined,
+          tokens_estimated: estimated,
+          cost_usd: measured ? (9 + index) / 1_000_000 : undefined,
+          pricing_evidence: {
+            source: measured ? "catalog" : undefined,
+            usage: measured ? [{ inputTokens: 5 + index, outputTokens: 2 }] : [],
+          },
+        })
+        expect(ModelRoute.usageOf(target.ref).day).toEqual({
+          requests: 1,
+          tokens: measured ? 7 + index : estimated ? 1_234 : 0,
+        })
+      }
+      if (!backupSent) expect(ModelRoute.usageOf(fallback.ref).day).toEqual({ requests: 0, tokens: 0 })
+    }),
+  )
 
 it.live("does not hedge when the first target answers in time", () =>
   Effect.gen(function* () {
@@ -937,11 +955,11 @@ it.live("does not hedge when the first target answers in time", () =>
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1039,11 +1057,11 @@ it.effect("cools a target that reports an exhausted quota for the quota cooldown
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1062,7 +1080,7 @@ it.effect("cools a target that reports an exhausted quota for the quota cooldown
         },
       },
     })
-    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })))
 
     const result = yield* steps
       .attempt({
@@ -1136,7 +1154,7 @@ it.effect("benches a routed target after repeated non-retryable timeout failures
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "timeout-model", provider: "timeout-provider", api: OpenAIChat.api }),
+      languageModel({ id: "timeout-model", provider: "timeout-provider", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const model = SessionRunnerModel.resolved(primary.model, {
@@ -1173,7 +1191,7 @@ it.effect("benches a routed target after repeated non-retryable timeout failures
 
     const fail = () =>
       TestLLM.failAfter(
-        new AIError({ reason: new TimeoutError({ message: "request deadline elapsed", timeoutMs: 1_000 }) }),
+        new AIError({ reason: new AIError.Timeout({ message: "request deadline elapsed", timeoutMs: 1_000 }) }),
       )
     yield* llm.push(fail())
     yield* attempt().pipe(Effect.exit)
@@ -1227,7 +1245,7 @@ it.effect("benches a routed target after repeated non-retryable 402 billing fail
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "billing-model", provider: "billing-provider", api: OpenAIChat.api }),
+      languageModel({ id: "billing-model", provider: "billing-provider", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const model = SessionRunnerModel.resolved(primary.model, {
@@ -1263,7 +1281,9 @@ it.effect("benches a routed target after repeated non-retryable 402 billing fail
       })
 
     const fail = () =>
-      TestLLM.failAfter(new AIError({ reason: new UnknownProviderError({ message: "Payment Required (HTTP 402)" }) }))
+      TestLLM.failAfter(
+        new AIError({ reason: new AIError.Provider({ problem: "unknown", message: "Payment Required (HTTP 402)" }) }),
+      )
     yield* llm.push(fail())
     yield* attempt().pipe(Effect.exit)
     const first = ModelRoute.cooldownUntil(primary.ref)
@@ -1316,11 +1336,11 @@ it.effect("fails over to the next target when the retry hook declines a route fa
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1339,7 +1359,7 @@ it.effect("fails over to the next target when the retry hook declines a route fa
         },
       },
     })
-    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })))
 
     const result = yield* steps
       .attempt({
@@ -1411,11 +1431,11 @@ it.effect("switches to the next credential again on a second quota failure in th
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const otherTarget = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let routeFallbackCalls = 0
@@ -1462,7 +1482,7 @@ it.effect("switches to the next credential again on a second quota failure in th
         })
         .pipe(Effect.exit)
 
-    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })))
     const first = yield* attempt(modelA)
     expect(Exit.isSuccess(first)).toBe(true)
     if (Exit.isSuccess(first))
@@ -1471,7 +1491,7 @@ it.effect("switches to the next credential again on a second quota failure in th
     // A second quota failure on the switched credential, in the same assistant message, tries
     // the next credential on the same provider before any different target (proximity order:
     // credential -> leaf -> sibling plan -> next route, #1014).
-    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) })))
+    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) })))
     const second = yield* attempt(modelB)
     expect(Exit.isSuccess(second)).toBe(true)
     if (Exit.isSuccess(second))
@@ -1521,11 +1541,11 @@ it.effect("does not fail over within the same message when a quota failure follo
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1546,7 +1566,7 @@ it.effect("does not fail over within the same message when a quota failure follo
     })
     yield* llm.push(
       TestLLM.failAfter(
-        new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) }),
+        new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) }),
         StreamEvent.textStart({ id: "answer" }),
         StreamEvent.textDelta({ id: "answer", text: "partial" }),
       ),
@@ -1629,11 +1649,11 @@ it.effect("cools a rate-limited target for exactly what the provider asked", () 
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1653,7 +1673,7 @@ it.effect("cools a rate-limited target for exactly what the provider asked", () 
       },
     })
     yield* llm.push(
-      TestLLM.failAfter(new AIError({ reason: new RateLimitError({ message: "slow down", retryAfterMs: 5_000 }) })),
+      TestLLM.failAfter(new AIError({ reason: new AIError.RateLimit({ message: "slow down", retryAfterMs: 5_000 }) })),
     )
 
     const result = yield* steps
@@ -1728,11 +1748,11 @@ it.effect("holds a rate-limited target until the window the provider reported re
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1754,7 +1774,7 @@ it.effect("holds a rate-limited target until the window the provider reported re
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new RateLimitError({
+          reason: new AIError.RateLimit({
             message: "slow down",
             rateLimit: new HttpRateLimitDetails({
               limit: { requests: "60" },
@@ -1840,11 +1860,11 @@ it.effect("retries the same target before failing over when a route allows more 
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -1865,7 +1885,9 @@ it.effect("retries the same target before failing over when a route allows more 
     })
     for (let index = 0; index < 2; index++)
       yield* llm.push(
-        TestLLM.failAfter(new AIError({ reason: new ProviderInternalError({ message: "primary unavailable" }) })),
+        TestLLM.failAfter(
+          new AIError({ reason: new AIError.Provider({ problem: "internal", message: "primary unavailable" }) }),
+        ),
       )
 
     const run = () =>
@@ -1945,11 +1967,11 @@ it.live("fails over when a routed provider misses the first-output deadline", ()
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "slow-primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "slow-primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "fast-backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "fast-backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const model = SessionRunnerModel.resolved(primary.model, {
@@ -2048,11 +2070,11 @@ const lastTargetAttempt = (input: {
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "slow-last", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "slow-last", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const other = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "other", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "other", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -2226,11 +2248,11 @@ it.effect("records the failed attempt that fails over, with the exact error", ()
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -2250,7 +2272,9 @@ it.effect("records the failed attempt that fails over, with the exact error", ()
       },
     })
     yield* llm.push(
-      TestLLM.failAfter(new AIError({ reason: new ProviderInternalError({ message: "primary unavailable" }) })),
+      TestLLM.failAfter(
+        new AIError({ reason: new AIError.Provider({ problem: "internal", message: "primary unavailable" }) }),
+      ),
     )
 
     const result = yield* steps
@@ -2337,11 +2361,11 @@ it.effect("records every failed attempt, including the ones that are retried", (
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -2362,7 +2386,9 @@ it.effect("records every failed attempt, including the ones that are retried", (
     })
     for (let index = 0; index < 2; index++)
       yield* llm.push(
-        TestLLM.failAfter(new AIError({ reason: new ProviderInternalError({ message: "primary unavailable" }) })),
+        TestLLM.failAfter(
+          new AIError({ reason: new AIError.Provider({ problem: "internal", message: "primary unavailable" }) }),
+        ),
       )
 
     const run = () =>
@@ -2445,11 +2471,11 @@ it.effect("a granted retry after routed output has started moves to the next mem
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary-partial", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary-partial", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup-partial", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup-partial", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -2470,7 +2496,7 @@ it.effect("a granted retry after routed output has started moves to the next mem
     })
     yield* llm.push(
       TestLLM.failAfter(
-        new AIError({ reason: new ProviderInternalError({ message: "failed after partial output" }) }),
+        new AIError({ reason: new AIError.Provider({ problem: "internal", message: "failed after partial output" }) }),
         StreamEvent.textStart({ id: "answer" }),
         StreamEvent.textDelta({ id: "answer", text: "partial" }),
       ),
@@ -2548,11 +2574,11 @@ it.effect("a rate limit moves the turn to the next target without retrying the s
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     let fallbackCalls = 0
@@ -2572,7 +2598,7 @@ it.effect("a rate limit moves the turn to the next target without retrying the s
       },
     })
     yield* llm.push(
-      TestLLM.failAfter(new AIError({ reason: new RateLimitError({ message: "slow down", retryAfterMs: 30_000 }) })),
+      TestLLM.failAfter(new AIError({ reason: new AIError.RateLimit({ message: "slow down", retryAfterMs: 30_000 }) })),
     )
 
     const result = yield* steps
@@ -2643,11 +2669,11 @@ it.effect("a target that has already given up twice recently is not retried", ()
     const limit = { context: 100_000, output: 1_000 }
     const policy = ModelRoute.policy({ firstTokenTimeoutMs: false, cooldownMs: 1 })
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     // Two recent give-ups make the primary unsteady: a third transient miss should move the turn, not retry.
@@ -2665,7 +2691,9 @@ it.effect("a target that has already given up twice recently is not retried", ()
         fallback: () => Effect.succeed(fallback),
       },
     })
-    yield* llm.push(TestLLM.failAfter(new AIError({ reason: new ProviderInternalError({ message: "blip" }) })))
+    yield* llm.push(
+      TestLLM.failAfter(new AIError({ reason: new AIError.Provider({ problem: "internal", message: "blip" }) })),
+    )
 
     const result = yield* steps
       .attempt({
@@ -2732,15 +2760,15 @@ it.live("a session that failed over hedges back to its origin, not the next fall
     ]
     const limit = { context: 100_000, output: 1_000 }
     const origin = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const current = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const other = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "third", provider: "google", api: OpenAIChat.api }),
+      languageModel({ id: "third", provider: "google", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     // The session failed over from the origin a moment ago and is now answered by the backup.
@@ -2851,11 +2879,11 @@ describe("escalation follows the route's autonomy", () => {
           ]
           const limit = { context: 100_000, output: 1_000 }
           const primary = SessionRunnerModel.resolved(
-            LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+            languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
             { capabilities, cost, limit },
           )
           const fallback = SessionRunnerModel.resolved(
-            LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+            languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
             { capabilities, cost, limit },
           )
           // A first-output deadline makes the silent primary give up, so failover and the race both show.
@@ -2958,11 +2986,11 @@ it.live("an escalated route races its next target at once, without a configured 
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const policy = ModelRoute.policy({ firstTokenTimeoutMs: false })
@@ -3064,11 +3092,11 @@ it.live("a capped primary races its next target at once on an escalated route, w
     ]
     const limit = { context: 100_000, output: 1_000 }
     const primary = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+      languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const fallback = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+      languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
       { capabilities, cost, limit },
     )
     const policy = ModelRoute.policy({ firstTokenTimeoutMs: false })
@@ -3203,7 +3231,7 @@ describe("the route log and pool health time the model's response, not the step 
       ]
       const limit = { context: 100_000, output: 1_000 }
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       const model = SessionRunnerModel.resolved(primary.model, {
@@ -3308,9 +3336,7 @@ describe("the route log and pool health time the model's response, not the step 
     Effect.gen(function* () {
       const step = yield* timedStep({
         health: thresholds[0].health,
-        response: TestLLM.failAfter(
-          new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
-        ),
+        response: TestLLM.failAfter(new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) })),
         recoverOverflow: Effect.sleep(WAIT_MS).pipe(Effect.as(true)),
       })
 
@@ -3367,11 +3393,11 @@ describe("SessionStep failover classes (#1806)", () => {
       ]
       const limit = { context: 100_000, output: 1_000 }
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       const fallback = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+        languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       let fallbackCalls = 0
@@ -3417,7 +3443,9 @@ describe("SessionStep failover classes (#1806)", () => {
   it.effect("fails over on an authentication failure (the not-signed-in class)", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback } = yield* attemptWith(
-        new AIError({ reason: new AuthenticationError({ message: "Claude Code is not signed in on this machine" }) }),
+        new AIError({
+          reason: new AIError.Authentication({ message: "Claude Code is not signed in on this machine" }),
+        }),
         true,
       )
       expect(Exit.isSuccess(result)).toBe(true)
@@ -3430,7 +3458,7 @@ describe("SessionStep failover classes (#1806)", () => {
   it.effect("fails over on a quota-exhausted failure", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback } = yield* attemptWith(
-        new AIError({ reason: new QuotaExceededError({ message: "Individual quota reached" }) }),
+        new AIError({ reason: new AIError.QuotaExceeded({ message: "Individual quota reached" }) }),
         true,
       )
       expect(Exit.isSuccess(result)).toBe(true)
@@ -3443,7 +3471,7 @@ describe("SessionStep failover classes (#1806)", () => {
   it.effect("fails over on an unclassified InvalidRequest (a model the provider no longer serves)", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback } = yield* attemptWith(
-        new AIError({ reason: new InvalidRequestError({ message: "model not found" }) }),
+        new AIError({ reason: new AIError.InvalidRequest({ message: "model not found" }) }),
         true,
       )
       expect(Exit.isSuccess(result)).toBe(true)
@@ -3456,7 +3484,7 @@ describe("SessionStep failover classes (#1806)", () => {
   it.effect("fails over on a target-side timeout", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback } = yield* attemptWith(
-        new AIError({ reason: new TimeoutError({ message: "provider timed out" }) }),
+        new AIError({ reason: new AIError.Timeout({ message: "provider timed out" }) }),
         true,
       )
       expect(Exit.isSuccess(result)).toBe(true)
@@ -3470,7 +3498,7 @@ describe("SessionStep failover classes (#1806)", () => {
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback } = yield* attemptWith(
         new AIError({
-          reason: new UnsupportedOperationError({
+          reason: new AIError.Unsupported({
             message: "operation not supported by this route",
             operation: "request",
           }),
@@ -3488,7 +3516,7 @@ describe("SessionStep failover classes (#1806)", () => {
     Effect.gen(function* () {
       const { result, fallbackCalls } = yield* attemptWith(
         new AIError({
-          reason: new InvalidRequestError({ message: "request entity too large", classification: "payload-too-large" }),
+          reason: new AIError.PayloadTooLarge({ message: "request entity too large" }),
         }),
         true,
       )
@@ -3501,7 +3529,7 @@ describe("SessionStep failover classes (#1806)", () => {
     Effect.gen(function* () {
       const { result, fallbackCalls } = yield* attemptWith(
         new AIError({
-          reason: new InvalidRequestError({ message: "context length exceeded", classification: "context-overflow" }),
+          reason: new AIError.ContextOverflow({ message: "context length exceeded" }),
         }),
         true,
       )
@@ -3513,7 +3541,7 @@ describe("SessionStep failover classes (#1806)", () => {
   it.effect("errors once with the candidate's failure when every candidate is exhausted", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls } = yield* attemptWith(
-        new AIError({ reason: new InvalidRequestError({ message: "model not found" }) }),
+        new AIError({ reason: new AIError.InvalidRequest({ message: "model not found" }) }),
         false,
       )
       expect(fallbackCalls).toBe(1)
@@ -3571,11 +3599,11 @@ describe("SessionStep dead and walled legs (code#9549)", () => {
       ]
       const limit = { context: 100_000, output: 1_000 }
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       const fallback = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+        languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       let fallbackCalls = 0
@@ -3627,7 +3655,7 @@ describe("SessionStep dead and walled legs (code#9549)", () => {
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback, primary, attempts, requests } = yield* attemptWith(
         new AIError({
-          reason: new AuthenticationError({
+          reason: new AIError.Authentication({
             message:
               "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.",
           }),
@@ -3651,7 +3679,8 @@ describe("SessionStep dead and walled legs (code#9549)", () => {
     Effect.gen(function* () {
       const { result, fallbackCalls, fallback, primary, requests } = yield* attemptWith(
         new AIError({
-          reason: new UnknownProviderError({
+          reason: new AIError.Provider({
+            problem: "unknown",
             message: "Individual quota reached. Please upgrade your subscription to increase your limits.",
           }),
         }),
@@ -3668,7 +3697,7 @@ describe("SessionStep dead and walled legs (code#9549)", () => {
   it.effect("still retries a transient failure on the same target within its attempt budget", () =>
     Effect.gen(function* () {
       const { result, fallbackCalls, requests } = yield* attemptWith(
-        new AIError({ reason: new ProviderInternalError({ message: "primary unavailable" }) }),
+        new AIError({ reason: new AIError.Provider({ problem: "internal", message: "primary unavailable" }) }),
       )
       expect(Exit.isSuccess(result)).toBe(true)
       if (Exit.isSuccess(result)) expect(result.value._tag).toBe("Retry")
@@ -3767,11 +3796,11 @@ describe("empty-completion streak (#1903)", () => {
       )
       yield* setup(db, sessionID, "empty-streak")
       const primary = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "primary", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "primary", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       const fallback = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "backup", provider: "anthropic", api: OpenAIChat.api }),
+        languageModel({ id: "backup", provider: "anthropic", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       let fallbackCalls = 0
@@ -3795,8 +3824,7 @@ describe("empty-completion streak (#1903)", () => {
       const second = yield* runAttempt(steps, llm, sessionID, model, TestLLM.complete(empty))
       expect(Exit.isSuccess(first)).toBe(true)
       expect(Exit.isSuccess(second)).toBe(true)
-      if (Exit.isSuccess(first))
-        expect(first.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: false }))
+      if (Exit.isSuccess(first)) expect(first.value).toEqual(SessionStep.Outcome.EmptyResponse())
       expect(fallbackCalls).toBe(0)
 
       const third = yield* runAttempt(steps, llm, sessionID, model, TestLLM.complete(empty))
@@ -3828,7 +3856,7 @@ describe("empty-completion streak (#1903)", () => {
       )
       yield* setup(db, sessionID, "empty-streak-unrouted")
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "solo", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "solo", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
 
@@ -3859,7 +3887,7 @@ describe("empty-completion streak (#1903)", () => {
       )
       yield* setup(db, sessionID, "empty-streak-bare-stop")
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "solo", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "solo", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
 
@@ -3889,7 +3917,7 @@ describe("empty-completion streak (#1903)", () => {
       )
       yield* setup(db, sessionID, "empty-streak-reset")
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "solo", provider: "openai", api: OpenAIChat.api }),
+        languageModel({ id: "solo", provider: "openai", api: ChatCompletions }),
         { capabilities, cost, limit },
       )
       const productive = TestLLM.complete(
@@ -3943,10 +3971,10 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -3963,7 +3991,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
     yield* llm.push(
       TestLLM.complete({
         reason: "stop",
-        usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 10, cost: 0 },
+        usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 10, cost: { usd: 0, source: "provider" } },
       }),
     )
     yield* steps.attempt({
@@ -4026,10 +4054,10 @@ const stopTwoTools = (how: {
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -4187,10 +4215,10 @@ it.live("stops a running sibling tool when another tool's permission is declined
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -4263,29 +4291,9 @@ it.live("stops a running sibling tool when another tool's permission is declined
   }),
 )
 
-// Without a handoff nothing will take the calls over, so they settle here however the step was interrupted.
-for (const reason of ["shutdown", undefined] as const)
-  it.live(
-    `settles every call as interrupted on ${reason === "shutdown" ? "a server shutdown" : "an unexplained interrupt"} without a handoff`,
-    () =>
-      Effect.gen(function* () {
-        const { exit, data, requests, interrupted } = yield* stopTwoTools({ reason, locationClosed: false })
-        expect(Exit.hasInterrupts(exit)).toBe(true)
-        expect(requests).toBe(1)
-        expect(interrupted).toBe(true)
-        const generic = { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } }
-        expect(data).toMatchObject({
-          error: { type: "aborted", message: "Step interrupted" },
-          content: [
-            { type: "tool", id: "call-cooperative", state: generic },
-            { type: "tool", id: "call-stuck", state: generic },
-          ],
-        })
-      }),
-  )
-
-// A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
-const declineOneTool = (how: { locationClosed: boolean }) =>
+// A tool that ends interrupted on its own is not a step failure while a handoff is saving its work: its siblings keep
+// running, so a saved call doesn't take the other calls in its step down with it.
+const interruptOneOfTwoTools = (how: { handoff: boolean }) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -4309,10 +4317,10 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -4323,13 +4331,141 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
     yield* llm.push(
       TestLLM.complete(
         { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
-        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-exits", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-sibling", name: "test", input: {} }),
+      ),
+    )
+    const exit = yield* Deferred.make<void>()
+    const siblingStarted = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const stopped = yield* Deferred.make<void>()
+    const attempt = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        interruption: () => undefined,
+        handoffPrepared: () => how.handoff,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run two tools" }),
+          options: {},
+          executeTool: (input) =>
+            input.call.id === "call-exits"
+              ? Deferred.await(exit).pipe(Effect.andThen(Effect.interrupt))
+              : Deferred.succeed(siblingStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as({ content: [{ type: "text" as const, text: "done" }] }),
+                  Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+                ),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(siblingStarted)
+    yield* Deferred.succeed(exit, undefined)
+    let stoppedWhileWaiting = false
+    if (how.handoff) {
+      // Nothing should stop the sibling during a handoff, so a moment later it is still waiting.
+      yield* Effect.sleep(20)
+      stoppedWhileWaiting = yield* Deferred.isDone(stopped)
+    } else {
+      // The step's failure watch stops the sibling; wait for it, bounded so a regression fails instead of hanging.
+      yield* Deferred.await(stopped).pipe(Effect.timeoutOption(Duration.seconds(2)))
+    }
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.await(attempt)
+    return { stoppedWhileWaiting, stopped: yield* Deferred.isDone(stopped) }
+  })
+
+it.live("does not stop a sibling when a call ends interrupted during a Code Mode handoff", () =>
+  Effect.gen(function* () {
+    const { stoppedWhileWaiting, stopped } = yield* interruptOneOfTwoTools({ handoff: true })
+    expect(stoppedWhileWaiting).toBe(false)
+    expect(stopped).toBe(false)
+  }),
+)
+
+// Without that handoff an interrupt-only exit fails the step as it always has, and stops the rest.
+it.live("stops a sibling when a call ends interrupted outside a handoff", () =>
+  Effect.gen(function* () {
+    const { stopped } = yield* interruptOneOfTwoTools({ handoff: false })
+    expect(stopped).toBe(true)
+  }),
+)
+
+// Without a handoff nothing will take the calls over, so they settle here however the step was interrupted.
+for (const reason of ["shutdown", undefined] as const)
+  it.live(
+    `settles every call as interrupted on ${reason === "shutdown" ? "a server shutdown" : "an unexplained interrupt"} without a handoff`,
+    () =>
+      Effect.gen(function* () {
+        const { exit, data, requests, interrupted } = yield* stopTwoTools({ reason, locationClosed: false })
+        expect(Exit.hasInterrupts(exit)).toBe(true)
+        expect(requests).toBe(1)
+        expect(interrupted).toBe(true)
+        const generic = { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } }
+        expect(data).toMatchObject({
+          error: { type: "aborted", message: "Step interrupted" },
+          content: [
+            { type: "tool", id: "call-cooperative", state: generic },
+            { type: "tool", id: "call-stuck", state: generic },
+          ],
+        })
+      }),
+  )
+
+const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.ExecuteError[]) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      languageModel({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        ...errors.map((_, index) => StreamEvent.toolCall({ id: String(index), name: "test", input: {} })),
       ),
     )
     const stops: string[] = []
+    const ready = yield* Deferred.make<void>()
     const exit = yield* steps
       .attempt({
-        isLocationClosed: () => how.locationClosed,
+        isLocationClosed: () => locationClosed,
         interruption: () => undefined,
         stopReason: (reason) => Effect.sync(() => void stops.push(reason)),
         sessionID,
@@ -4340,7 +4476,15 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
           retry: () => Effect.void,
           request: ai.request({ model: model.model, prompt: "Run a tool" }),
           options: {},
-          executeTool: () => Effect.fail(new Permission.DeclinedError()),
+          // Both decisions have been made by the time either tool can interrupt its sibling.
+          executeTool: ({ call }) =>
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                const index = Number(call.id)
+                yield* index === errors.length - 1 ? Deferred.succeed(ready, undefined) : Deferred.await(ready)
+                return yield* Effect.fail(errors[index])
+              }),
+            ),
         },
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
@@ -4348,22 +4492,102 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
         recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
-    return { exit, stops }
+    const [message] = yield* SessionHistory.withParts(
+      db,
+      yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
+    return { exit, stops, data: message?.data }
   })
 
-it.live("records a decline as the user's stop before interrupting the step", () =>
+it.live("reports the cause even when its text also appears in the command", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* declineOneTool({ locationClosed: false })
-    expect(Exit.hasInterrupts(exit)).toBe(true)
-    expect(stops).toEqual(["user"])
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Unable to execute command: echo denied", error: new Error("denied") }),
+    )
+    expect(data).toMatchObject({
+      content: [{ type: "tool", state: { status: "error", error: { message: "denied" } } }],
+    })
   }),
 )
 
-it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
+it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* declineOneTool({ locationClosed: true })
-    expect(Exit.isSuccess(exit)).toBe(true)
-    expect(stops).toEqual([])
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Command failed", error: new Error(lines.join("\n")) }),
+    )
+    expect(data).toMatchObject({
+      content: [
+        {
+          type: "tool",
+          state: {
+            status: "error",
+            error: {
+              message: expect.stringMatching(
+                /\nline 1000\n\n\[lines 1001-1400 of 2400 cut \(.+\); full output saved to .+\]\n\nline 1401\n[\s\S]+\nline 2400$/,
+              ),
+            },
+          },
+        },
+      ],
+    })
+  }),
+)
+
+for (const closed of [false, true]) {
+  it.live(`records a permission decline as a user stop (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new Permission.DeclinedError())
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(stops).toEqual(["user"])
+      expect(data).toMatchObject({ content: [{ state: { error: { message: "The user declined this tool call" } } }] })
+    }),
+  )
+
+  it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new Permission.CancelledError())
+      expect(stops).toEqual([])
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted" } } }],
+      })
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Reloaded" } })
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+    }),
+  )
+
+  it.live(`distinguishes question dismissal from reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new QuestionTool.CancelledError())
+      expect(stops).toEqual(closed ? [] : ["user"])
+      expect(Exit.hasInterrupts(exit)).toBe(!closed)
+      const message = closed
+        ? "Interaction cancelled because the location shut down"
+        : "The user dismissed this question"
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted", message } } }],
+      })
+    }),
+  )
+}
+
+it.live("a user rejection takes precedence over a sibling cancelled by reload", () =>
+  Effect.gen(function* () {
+    const { exit, stops, data } = yield* failTools(
+      true,
+      new Permission.CancelledError(),
+      new Permission.DeclinedError(),
+    )
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(stops).toEqual(["user"])
+    expect(data).toMatchObject({
+      content: [
+        { state: { error: { type: "aborted", message: expect.stringContaining("location shut down") } } },
+        { state: { error: { type: "aborted", message: "The user declined this tool call" } } },
+      ],
+    })
   }),
 )
 
@@ -4419,10 +4643,10 @@ for (const finish of ["stop", "content-filter"] as const) {
           })
           .run()
         const model = SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "test-model",
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -4482,3 +4706,93 @@ for (const finish of ["stop", "content-filter"] as const) {
       }),
   )
 }
+
+it.effect("returns Outcome.EmptyResponse for a stop or tool-calls response without visible text or tool calls", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({
+        id: sessionID,
+        project_id: Project.ID.global,
+        slug: "step",
+        directory: "/project",
+        version: "test",
+      })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      languageModel({
+        id: "test-model",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+
+    const runAttempt = (events: readonly StreamEvent[]) =>
+      Effect.gen(function* () {
+        yield* llm.push(events)
+        return yield* steps.attempt({
+          isLocationClosed: () => false,
+          sessionID,
+          assistantMessageID: SessionMessage.ID.create(),
+          agent: Agent.defaultID,
+          model,
+          prepared: {
+            retry: () => Effect.void,
+            request: ai.request({ model: model.model, prompt: "hello" }),
+            options: {},
+            executeTool: () => Effect.die("no tools"),
+          },
+          retry: () => Effect.succeed({ retry: false }),
+          recoverContinuation: true,
+          recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
+        })
+      })
+
+    expect(
+      yield* runAttempt(
+        TestLLM.stop(
+          StreamEvent.reasoningStart({ id: "r" }),
+          StreamEvent.reasoningDelta({ id: "r", text: "thinking" }),
+          StreamEvent.reasoningEnd({ id: "r" }),
+        ),
+      ),
+    ).toMatchObject({ _tag: "EmptyResponse" })
+
+    expect(yield* runAttempt(TestLLM.toolCalls())).toMatchObject({ _tag: "EmptyResponse" })
+
+    expect(
+      yield* runAttempt(
+        TestLLM.stop(
+          StreamEvent.toolCall({ id: "hosted-1", name: "web_search", input: { query: "q" }, providerExecuted: true }),
+          StreamEvent.toolResult({
+            id: "hosted-1",
+            name: "web_search",
+            providerExecuted: true,
+            result: { type: "json", value: [] },
+          }),
+        ),
+      ),
+    ).toMatchObject({ _tag: "Completed", needsContinuation: false })
+  }),
+)

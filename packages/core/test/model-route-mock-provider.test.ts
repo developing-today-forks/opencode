@@ -84,7 +84,7 @@ describe("MockProvider wire fidelity", () => {
     const target = ref("prov", "m")
     mock.set(target, MockScenarios.serverError())
     const error = await failure(mock, target)
-    expect(error.reason._tag).toBe("ProviderInternal")
+    expect(error.reason._tag).toBe("Provider")
     expect(error.isRetryable).toBe(true)
   })
 
@@ -111,9 +111,11 @@ describe("MockProvider wire fidelity", () => {
     const until = ModelRoute.recordTierLimit(target, error.reason.message, now)
     expect(until).toBeGreaterThan(now)
     expect(ModelRoute.membershipHeldUntil("opendesign", undefined, now)).toBe(until)
-    expect(
-      ModelRoute.membershipAcquire("opendesign", undefined, undefined, now),
-    ).toEqual({ granted: false, blockedBy: "hold", waitMs: until - now })
+    expect(ModelRoute.membershipAcquire("opendesign", undefined, undefined, now)).toEqual({
+      granted: false,
+      blockedBy: "hold",
+      waitMs: until - now,
+    })
   })
 
   test("a stated retry-after header lands on the rate-limit reason", async () => {
@@ -130,8 +132,8 @@ describe("MockProvider wire fidelity", () => {
     const target = ref("prov", "m")
     mock.set(target, MockScenarios.dnsFailure())
     const error = await failure(mock, target)
-    expect(error.reason._tag).toBe("Transport")
-    expect(error.reason._tag === "Transport" && error.reason.code).toBe("ENOTFOUND")
+    expect(error.reason._tag).toBe("Network")
+    expect(error.reason._tag === "Network" && error.reason.code).toBe("ENOTFOUND")
     expect(error.reason.http).toBeUndefined()
     expect(SessionStep.failureHint(error).network).toBe(true)
   })
@@ -220,9 +222,11 @@ describe("MockRouteDriver failover (#1806)", () => {
   test("a quota failure breaks the session's pin on an ordered route and the session stays moved", async () => {
     const a = ref("prov-a", "model-a")
     const b = ref("prov-b", "model-b")
-    const route = definition("ordered-route", [a, b], [
-      { selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] },
-    ])
+    const route = definition(
+      "ordered-route",
+      [a, b],
+      [{ selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] }],
+    )
     const mock = new MockProvider()
     mock.set(a, MockScenarios.succeed("from-a"))
     mock.set(b, MockScenarios.succeed("from-b"))
@@ -258,7 +262,7 @@ describe("MockRouteDriver failover (#1806)", () => {
     expect(second.status).toBe("served")
     expect(second.servedIndex).not.toBe(walled)
     expect(second.attempts).toHaveLength(2)
-    expect(second.attempts[0]?.error?.reason._tag).toBe("ProviderInternal")
+    expect(second.attempts[0]?.error?.reason._tag).toBe("Provider")
   })
 
   test("no-candidates only when every member is out", async () => {
@@ -276,9 +280,11 @@ describe("MockRouteDriver failover (#1806)", () => {
   test("an auth failure takes the long bench and the step rotates", async () => {
     const a = ref("prov-a", "model-a")
     const b = ref("prov-b", "model-b")
-    const route = definition("auth-route", [a, b], [
-      { selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] },
-    ])
+    const route = definition(
+      "auth-route",
+      [a, b],
+      [{ selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] }],
+    )
     const mock = new MockProvider()
     mock.set(a, MockScenarios.auth())
     mock.set(b, MockScenarios.succeed("from-b"))
@@ -294,9 +300,11 @@ describe("MockRouteDriver failover (#1806)", () => {
   test("a DNS failure rotates and benches the leaf as a network failure", async () => {
     const a = ref("prov-a", "model-a")
     const b = ref("prov-b", "model-b")
-    const route = definition("dns-route", [a, b], [
-      { selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] },
-    ])
+    const route = definition(
+      "dns-route",
+      [a, b],
+      [{ selection: "ordered", weights: [1, 1], children: [{ leaf: 0 }, { leaf: 1 }] }],
+    )
     const mock = new MockProvider()
     mock.set(a, MockScenarios.dnsFailure())
     mock.set(b, MockScenarios.succeed("from-b"))
@@ -323,8 +331,8 @@ describe("MockRouteDriver failover (#1806)", () => {
     expect(result.status).toBe("served")
     expect(result.servedTarget).toBe(b)
     const reason = result.attempts[0]?.error?.reason
-    expect(reason?._tag).toBe("Transport")
-    expect(reason?._tag === "Transport" && reason.code).toBe("Timeout")
+    expect(reason?._tag).toBe("Network")
+    expect(reason?._tag === "Network" && reason.code).toBe("Timeout")
     expect(reason?.message).toBe("No response output within 50ms")
   })
 

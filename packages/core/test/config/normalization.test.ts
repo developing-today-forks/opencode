@@ -206,7 +206,9 @@ describe("ConfigNormalize", () => {
           const result = normalized(source)
           expect(Schema.decodeUnknownSync(Info)(result.encoded)).toEqual(
             Schema.decodeUnknownSync(Info)(
-              withFlatRoutesFolded(withoutSkippedPools(withoutMalformedNotes(withoutEmptyCompatibilityContainers(source)))),
+              withFlatRoutesFolded(
+                withoutSkippedPools(withoutMalformedNotes(withoutEmptyCompatibilityContainers(source))),
+              ),
             ),
           )
           return true
@@ -481,6 +483,28 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("names the malformed field of a skipped provider", () => {
+    const result = normalized({
+      providers: {
+        local: {
+          models: {
+            "some-model": {
+              variants: { low: { settings: { reasoningEffort: "low" } } },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded).not.toHaveProperty("providers.local")
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["providers", "local"],
+        message: "skipped malformed recognized value (invalid field models.some-model.variants)",
+      },
+    ])
+  })
+
   test("recovers list items for skills, instructions, and permissions", () => {
     const result = normalized({
       skills: { paths: ["./skills", 1], urls: [false, "https://example.com/skills"] },
@@ -580,6 +604,15 @@ describe("ConfigNormalize", () => {
     const result = normalized({ mcp: { example: server } })
     expect(result.diagnostics).toEqual([])
     expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
+  })
+
+  test.each([
+    { type: "local", command: ["example"] },
+    { type: "remote", url: "https://example.com/mcp" },
+  ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
+    const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
+    expect(result.diagnostics).toEqual([])
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.protocol).toBe("legacy")
   })
 
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {
@@ -1042,6 +1075,34 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("drops V1 Copilot enterpriseUrl and variant disabled flags, which aren't provider options", () => {
+    const result = normalized({
+      provider: {
+        "github-copilot": {
+          options: { enterpriseUrl: "github.example.com" },
+          models: {
+            "gpt-5": { variants: { high: { disabled: true }, low: { disabled: false, reasoningEffort: "low" } } },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      "github-copilot": {
+        settings: {},
+        models: {
+          "gpt-5": {
+            variants: [
+              { id: "high", settings: {} },
+              { id: "low", settings: { reasoningEffort: "low" } },
+            ],
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).not.toHaveProperty(["github-copilot", "settings", "enterpriseUrl"])
+    expect(JSON.stringify(result.encoded.providers)).not.toContain("disabled")
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {
@@ -1311,12 +1372,13 @@ describe("model route pools", () => {
       {
         kind: "invalid",
         path: ["experimental", "model_routes", "coding"],
-        message: "skipped malformed recognized value",
+        message:
+          "skipped malformed recognized value (invalid fields schedules.0.when.start, schedules.0.when.timezone, schedules.1.when, schedules.2, schedules.3.when)",
       },
       {
         kind: "invalid",
         path: ["experimental", "model_route_schedules", "0"],
-        message: "skipped malformed recognized value",
+        message: "skipped malformed recognized value (invalid field when.end)",
       },
     ])
     expect(routesOf(result.encoded)).toBeUndefined()
@@ -1592,9 +1654,26 @@ describe("per-field normalization survival guard (#1285)", () => {
     experimental: { portable_shell_scanner: true },
     timezone: "America/Chicago",
     automations: true,
+    identities: { acme: { type: "command", name: "Acme SSO", command: ["acme-token"] } },
   }
 
   const experimentalFixtures: Record<string, unknown> = {
+    decision: { default: "pool" },
+    session_tools: true,
+    session_asset: true,
+    model_promotions: true,
+    model_speeds: true,
+    codemode_repl: true,
+    codemode_agents: true,
+    repo_search: true,
+    portkey: true,
+    bifrost: true,
+    rich_media: true,
+    mcp_apps: true,
+    sidebar_multi_select: true,
+    side_threads: true,
+    remote_gui_plugins: true,
+    machine_relays: ["https://relay.example.com"],
     aliases: { providers: { ds: "deepseek" } },
     portable_shell_scanner: true,
     codemode_vm: true,
@@ -1604,7 +1683,6 @@ describe("per-field normalization survival guard (#1285)", () => {
     artifacts: true,
     video_generate: { model: { providerID: "openai", model: "gpt-6-luna" } },
     console_watches: true,
-    recommended_api: true,
     full_codemode: true,
     machines: true,
     home_memory: true,

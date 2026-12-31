@@ -178,7 +178,7 @@ export const QUOTA_PROBE_DEADLINE_MS = 10_000
 
 export const withQuotaProbeDeadline = async <T>(
   providerId: string,
-  work: Promise<T>,
+  work: T | Promise<T>,
   deadlineMs: number = QUOTA_PROBE_DEADLINE_MS,
 ): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -255,7 +255,13 @@ export const listConfiguredQuotaProvidersDetailed = async (
           ...ctx,
           credentials: [{ ...row, integrationID: resolved.instance.base, active: true }],
         }
-        if (await withQuotaProbeDeadline(resolved.provider.providerId, resolved.provider.isConfigured(single), probeDeadlineMs)) {
+        if (
+          await withQuotaProbeDeadline(
+            resolved.provider.providerId,
+            resolved.provider.isConfigured(single),
+            probeDeadlineMs,
+          )
+        ) {
           usable = true
           break
         }
@@ -577,12 +583,7 @@ export const fetchAllQuota = async (
       try {
         return {
           providerId: id,
-          results: await withQuotaLegDeadline(
-            id,
-            fetchQuotaForProviderInstances(ctx, id),
-            legDeadlineMs,
-            deadlineKind,
-          ),
+          results: await withQuotaLegDeadline(id, fetchQuotaForProviderInstances(ctx, id), legDeadlineMs, deadlineKind),
         }
       } catch (err) {
         return {
@@ -594,8 +595,7 @@ export const fetchAllQuota = async (
               ok: false,
               configured: true,
               error: err instanceof Error ? err.message : String(err),
-              failureClass:
-                err instanceof Error && err.name === "QuotaLegDeadlineError" ? "leg-timeout" : "leg-error",
+              failureClass: err instanceof Error && err.name === "QuotaLegDeadlineError" ? "leg-timeout" : "leg-error",
             }),
           ],
         }

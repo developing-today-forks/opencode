@@ -11,7 +11,6 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { ToolMode } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Database } from "../database/database.js"
-import { DatabaseBatch } from "../database/batch.js"
 import { EventTable } from "../event/sql.js"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 
@@ -96,7 +95,8 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
   if (input.from !== undefined && input.from >= to) return yield* new InvalidRangeError({ from: input.from, to })
   if (input.from !== undefined && to - input.from > MaxSpan)
     return yield* new InvalidRangeError({ from: input.from, to })
-  const project = input.projectID === undefined ? sql`` : sql`AND session.project_id = ${input.projectID}`
+  const projectID = input.projectID || undefined
+  const project = projectID === undefined ? sql`` : sql`AND session.project_id = ${projectID}`
   const from =
     input.from ??
     (yield* db
@@ -330,38 +330,29 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
       { concurrency: 1, discard: true },
     )
 
-  const ids = yield* db
+  // Use an IN subquery rather than a plain JOIN so SQLite keeps driving from `session_v2` into
+  // `event_aggregate_type_seq_idx` even when `projectID` is omitted and `sqlite_stat1` is absent.
+  const sessionIDs = db
     .select({ id: SessionTable.id })
     .from(SessionTable)
-    .where(input.projectID === undefined ? undefined : eq(SessionTable.project_id, input.projectID))
+    .where(projectID === undefined ? undefined : eq(SessionTable.project_id, projectID))
+  const events = yield* db
+    .select({ data: EventTable.data })
+    .from(EventTable)
+    .where(
+      and(
+        inArray(EventTable.aggregate_id, sessionIDs),
+        eq(
+          EventTable.type,
+          Event.versionedType(SessionEvent.UsageRecorded.type, SessionEvent.UsageRecorded.durable.version),
+        ),
+        sql`json_extract(${EventTable.data}, '$.source') = 'compaction'`,
+        gte(EventTable.created, from),
+        lt(EventTable.created, to),
+      ),
+    )
     .all()
     .pipe(Effect.orDie)
-  const events = (yield* Effect.forEach(
-    DatabaseBatch.batches(
-      ids.map((row) => row.id),
-      1,
-      3,
-    ),
-    (batch) =>
-      db
-        .select({ data: EventTable.data })
-        .from(EventTable)
-        .where(
-          and(
-            inArray(EventTable.aggregate_id, batch),
-            eq(
-              EventTable.type,
-              Event.versionedType(SessionEvent.UsageRecorded.type, SessionEvent.UsageRecorded.durable.version),
-            ),
-            sql`json_extract(${EventTable.data}, '$.source') = 'compaction'`,
-            gte(EventTable.created, from),
-            lt(EventTable.created, to),
-          ),
-        )
-        .all()
-        .pipe(Effect.orDie),
-    { concurrency: 4 },
-  )).flat()
   events.forEach((row) => {
     const decoded = decodeUsage(row.data)
     if (Option.isNone(decoded)) return
@@ -416,12 +407,14 @@ function windows(from: number, to: number) {
   }))
 }
 
+// Stored rows can predate the non-negative clamp in SessionUsage (e.g. migrated from v1), so clamp them here too.
 function rowTokens(row: MessageRow): Tokens {
+  const count = (value: number | null) => Math.max(0, value ?? 0)
   return {
-    input: row.input ?? 0,
-    output: row.output ?? 0,
-    reasoning: row.reasoning ?? 0,
-    cache: { read: row.cacheRead ?? 0, write: row.cacheWrite ?? 0 },
+    input: count(row.input),
+    output: count(row.output),
+    reasoning: count(row.reasoning),
+    cache: { read: count(row.cacheRead), write: count(row.cacheWrite) },
   }
 }
 

@@ -146,7 +146,7 @@
           {
             "type": "array",
             "items": {
-              "$ref": "../../../../protocol/openapi.json#/components/schemas/Provider.Info"
+              "$ref": "../../../../protocol/openapi.json#/components/schemas/Provider.InfoWithModels"
             }
           },
           {
@@ -6873,6 +6873,16 @@
           "maximum": 18446744073709551615
         },
         "scripts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "images": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "videos": {
           "type": "integer",
           "minimum": 0,
           "maximum": 18446744073709551615

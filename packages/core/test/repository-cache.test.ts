@@ -18,7 +18,7 @@ const it = testEffect(Layer.empty)
 // Cold Git setup and cloning can exceed Bun's five-second default on Windows.
 setDefaultTimeout(30_000)
 
-describe("RepositoryCache", () => {
+describe.concurrent("RepositoryCache", () => {
   it.live("persists the daily throttle across cache recreation and serializes competing refreshes", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {
@@ -145,7 +145,14 @@ describe("RepositoryCache", () => {
         // The remote default moves from main to next; main itself is untouched.
         yield* Effect.promise(() => branch(fixture.source, "next", "new default\n"))
         yield* Effect.promise(() =>
-          git(fixture.root, "--git-dir", path.join(fixture.root, "origin.git"), "symbolic-ref", "HEAD", "refs/heads/next"),
+          git(
+            fixture.root,
+            "--git-dir",
+            path.join(fixture.root, "origin.git"),
+            "symbolic-ref",
+            "HEAD",
+            "refs/heads/next",
+          ),
         )
 
         expect((yield* cache.ensure({ reference: fixture.reference, refresh: true })).status).toBe("refreshed")
@@ -168,7 +175,9 @@ describe("RepositoryCache", () => {
         expect(initial.status).toBe("cloned")
         const origin = path.join(fixture.root, "origin.git")
         const head = yield* Effect.promise(() => fs.readFile(path.join(origin, "refs", "heads", "main"), "utf8"))
-        yield* Effect.promise(() => git(fixture.root, "--git-dir", origin, "update-ref", "--no-deref", "HEAD", head.trim()))
+        yield* Effect.promise(() =>
+          git(fixture.root, "--git-dir", origin, "update-ref", "--no-deref", "HEAD", head.trim()),
+        )
         const error = yield* Effect.flip(cache.ensure({ reference: fixture.reference, refresh: true }))
         expect(error).toBeInstanceOf(RepositoryCache.FetchFailedError)
         expect(error.message).toContain("not a symbolic ref")
@@ -188,9 +197,7 @@ describe("RepositoryCache", () => {
         yield* Effect.promise(() =>
           git(fixture.root, "--git-dir", origin, "update-ref", "refs/heads/-evil", head.trim()),
         )
-        yield* Effect.promise(() =>
-          git(fixture.root, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/-evil"),
-        )
+        yield* Effect.promise(() => git(fixture.root, "--git-dir", origin, "symbolic-ref", "HEAD", "refs/heads/-evil"))
         const error = yield* Effect.flip(cache.ensure({ reference: fixture.reference, refresh: true }))
         expect(error).toBeInstanceOf(RepositoryCache.FetchFailedError)
         expect(error.message).toContain("not a safe branch name")

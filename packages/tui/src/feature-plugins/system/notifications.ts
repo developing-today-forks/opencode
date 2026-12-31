@@ -108,8 +108,8 @@ export default Plugin.define({
           return
         }
         errored.add(sessionID)
-        // Free and Go usage limits have their own prompt, so they are not reported as failures.
-        const limit = event.data.error.type === "provider.free-limit" || event.data.error.type === "provider.go-limit"
+        // Free and Go usage limits and Go access refusals have their own prompt, so they are not reported as failures.
+        const limit = ["provider.free-limit", "provider.go-limit", "provider.go-access"].includes(event.data.error.type)
         if (!limit)
           context.ui.toast.show({
             sessionID,

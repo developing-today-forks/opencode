@@ -73,6 +73,7 @@ describe("acp session follower failed writes", () => {
         subscribe: () => Stream.make({ type: "server.connected" } as never).pipe(Stream.concat(Stream.never)),
       },
       mcp: { add: () => Effect.void },
+      rpc: () => ({ events: { subscribe: () => Stream.never } }),
     } as unknown as OpenCodeClient
 
     const until = (check: () => boolean, what: string) =>

@@ -9,7 +9,7 @@
 // depends on the agy executable.
 import { Duration, Effect, Schema, Stream } from "effect"
 import { FetchHttpClient, Headers, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AIError, AuthenticationError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import { Auth, MissingCredentialError } from "../route/auth.js"
 
 const OAUTH_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
@@ -253,8 +253,7 @@ export const createTokenManager = (dependencies: {
 
 const tokenManager = createTokenManager({
   readKeyringCreds,
-  refresh: (refreshToken) =>
-    Effect.runPromise(refresh(refreshToken).pipe(Effect.provide(FetchHttpClient.layer))),
+  refresh: (refreshToken) => Effect.runPromise(refresh(refreshToken).pipe(Effect.provide(FetchHttpClient.layer))),
 })
 
 /** Drop the in-memory access token (upstream 401: re-read + refresh on next use). */
@@ -280,7 +279,7 @@ export const keyringAuth = (input: { readonly auth?: Auth.Definition; readonly a
       Effect.mapError(
         (cause) =>
           new AIError({
-            reason: new AuthenticationError({
+            reason: new AIError.Authentication({
               message: cause instanceof Error ? cause.message : String(cause),
               cause,
             }),

@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
@@ -19,8 +20,8 @@ it.effect("Meta selects Messages and lowers native search alongside ordinary fun
     })
     // Fork #1956: AnthropicMessages.PATH carries the "/v1" segment (the base URL is the bare origin) and rendering
     // drops a duplicate segment, so Meta's "/v1" base URL still sends to ".../v1/messages".
-    expect(model.api).toMatchObject({ baseURL: "https://gateway.example/v1", path: AnthropicMessages.PATH })
-    expect(String(Endpoint.renderURL(model.api.baseURL ?? "", String(model.api.path)))).toBe(
+    expect(internal(model.api)).toMatchObject({ baseURL: "https://gateway.example/v1", path: AnthropicMessages.PATH })
+    expect(String(yield* Endpoint.join("https://gateway.example/v1", AnthropicMessages.PATH))).toBe(
       "https://gateway.example/v1/messages",
     )
     expect(MetaMessages.protocol.stream).toBe(AnthropicMessages.protocol.stream)
@@ -88,7 +89,7 @@ it.effect("Meta Images preserves request overlays, bearer auth, JSON edit inputs
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
-      }).model("muse-image-1.0", { api: "meta-images" }),
+      }).image("muse-image-1.0", { api: "meta-images" }),
       prompt: "Edit",
       images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
       format: "webp",
@@ -141,7 +142,7 @@ it.effect("Meta Images validates the final output format before sending the requ
   Effect.gen(function* () {
     const error = yield* ai.image
       .generate({
-        model: Meta.meta({ apiKey: "fixture" }).model("muse-image-1.0", { api: "meta-images" }),
+        model: Meta.meta({ apiKey: "fixture" }).image("muse-image-1.0", { api: "meta-images" }),
         prompt: "Draw",
         format: "png",
         http: { body: { output_format: 42 } },
@@ -219,6 +220,6 @@ it.effect("Meta rejects malformed image data from terminal-only Responses output
         ),
         Effect.flip,
       )
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
   }),
 )

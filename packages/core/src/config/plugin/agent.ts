@@ -2,7 +2,6 @@ export * as ConfigAgentPlugin from "./agent.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
-import path from "path"
 import { Effect } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
@@ -51,13 +50,11 @@ export function apply(editor: Agent.Editor, documents: readonly Document[], home
     editor.update(current.id, (agent) => agent.permissions.push(...permissions))
   }
 
+  const disabled = new Map<Agent.ID, boolean>()
   for (const document of documents) {
     for (const [id, item] of Object.entries(document.info.agents ?? {})) {
       const agentID = Agent.ID.make(id)
-      if (item.disabled) {
-        editor.remove(agentID)
-        continue
-      }
+      if (item.disabled !== undefined) disabled.set(agentID, item.disabled)
 
       const exists = editor.get(agentID) !== undefined
       editor.update(agentID, (agent) => {
@@ -90,6 +87,10 @@ export function apply(editor: Agent.Editor, documents: readonly Document[], home
       })
     }
   }
+  // Definitions still merge while disabled so a later layer can re-enable them without losing their fields.
+  for (const [agentID, isDisabled] of disabled) {
+    if (isDisabled) editor.remove(agentID)
+  }
 }
 
 export function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
@@ -105,12 +106,8 @@ function isPathAction(action: string): action is PathAction {
 }
 
 function expandHome(resource: string, home: string) {
-  if (resource === "~" || resource === "$HOME") return home
-  const relative = resource.startsWith("~/")
-    ? resource.slice(2)
-    : resource.startsWith("$HOME/") || resource.startsWith("$HOME\\")
-      ? resource.slice(6)
-      : undefined
-  if (relative !== undefined) return (path.posix.isAbsolute(home) ? path.posix : path.win32).join(home, relative)
-  return resource
+  if (resource === "$HOME") return home
+  if (resource.startsWith("$HOME/") || resource.startsWith("$HOME\\"))
+    return FSUtil.expandHome(`~/${resource.slice(6)}`, home)
+  return FSUtil.expandHome(resource, home)
 }

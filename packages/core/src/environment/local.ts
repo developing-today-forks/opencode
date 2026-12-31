@@ -6,6 +6,7 @@ import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
 import {
   Failed,
+  isValidReadRange,
   MAX_WHOLE_FILE_BYTES,
   NotFound,
   paginate,
@@ -26,13 +27,7 @@ const STREAM_CHUNK_BYTES = 64 * 1024
 export const localFiles: Files = {
   read: (value, range) =>
     Effect.gen(function* () {
-      if (
-        range !== undefined &&
-        (!Number.isSafeInteger(range.offset) ||
-          range.offset < 0 ||
-          !Number.isSafeInteger(range.length) ||
-          range.length < 0)
-      ) {
+      if (range !== undefined && !isValidReadRange(range)) {
         return yield* new Failed({ path: value, cause: new Error("Invalid read range") })
       }
       const info = yield* stat(value, true)
@@ -102,10 +97,13 @@ export const localFiles: Files = {
       return entries.map((entry) => ({ name: entry.name, type: fileType(entry) }))
     }),
   write: (value, bytes) =>
-    attempt(value, async () => {
-      await fs.mkdir(path.dirname(value), { recursive: true })
-      await fs.writeFile(value, bytes)
-    }),
+    attempt(value, () =>
+      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+        if (errorCode(cause) !== "ENOENT") throw cause
+        await mkdir(path.dirname(value))
+        await fs.writeFile(value, bytes)
+      }),
+    ),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
     Effect.gen(function* () {
@@ -119,7 +117,7 @@ export const localFiles: Files = {
       )
       yield* attempt(from, () => fs.rename(from, destination))
     }),
-  mkdir: (value) => attempt(value, () => fs.mkdir(value, { recursive: true }).then(() => undefined)),
+  mkdir: (value) => attempt(value, () => mkdir(value)),
   append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
   realpath: (value) => attempt(value, () => fs.realpath(value), true),
   stream: (value, options) =>
@@ -129,7 +127,7 @@ export const localFiles: Files = {
           Effect.map(
             Effect.acquireRelease(
               attempt(value, () => openChecked(value, options?.checked), true),
-              (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+              (handle) => Effect.tryPromise(() => handle.close()).pipe(Effect.ignore),
             ),
             (handle) =>
               paginate(options, STREAM_CHUNK_BYTES, (offset, length) =>
@@ -151,13 +149,7 @@ export const localFiles: Files = {
                 return fs.open(temporary, "wx", initial?.isFile() ? 0o600 : 0o666)
               }),
             ),
-            (file) =>
-              Effect.promise(() => file.close()).pipe(
-                Effect.ignore,
-                Effect.andThen(
-                  moved ? Effect.void : Effect.promise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
-                ),
-              ),
+            (file) => closeStagedFile(file, temporary, moved),
           )
           yield* Stream.runForEach(chunks, (bytes) =>
             bytes.length === 0
@@ -167,7 +159,8 @@ export const localFiles: Files = {
           yield* Effect.uninterruptible(
             attempt(value, async () => {
               const existing = await fs.lstat(value).catch(() => undefined)
-              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o7777)
+              // Permission bits only: a replaced file's setuid, setgid and sticky bits are never carried over.
+              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o777)
               await handle.close()
               await fs.rename(temporary, value)
               moved = true
@@ -187,6 +180,18 @@ const READ_CHUNK_BYTES = 1024 * 1024
 
 const wholeFileTooLarge = (value: string, size: number) =>
   new Error(`File of ${size} bytes exceeds the whole-file read limit of ${MAX_WHOLE_FILE_BYTES} bytes: ${value}`)
+
+/**
+ * Closes a staged replacement's handle and removes its temporary file unless it was moved into place. A close that fails,
+ * which `Effect.promise` would turn into a defect `Effect.ignore` cannot catch, still removes the file.
+ */
+export const closeStagedFile = (file: Pick<fs.FileHandle, "close">, temporary: string, moved: boolean) =>
+  Effect.tryPromise(() => file.close()).pipe(
+    Effect.ignore,
+    Effect.ensuring(
+      moved ? Effect.void : Effect.tryPromise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
+    ),
+  )
 
 const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
   let offset = 0
@@ -232,13 +237,15 @@ const readUnknownRange = async (handle: fs.FileHandle, offset: number, length: n
 
 const stat = (value: string, follow: boolean) =>
   attempt(value, () => (follow ? fs.stat(value) : fs.lstat(value)), true).pipe(
-    Effect.map((stats): FileInfo => ({
-      type: fileType(stats),
-      size: stats.size,
-      mtimeMs: stats.mtimeMs,
-      dev: stats.dev,
-      ino: stats.ino,
-    })),
+    Effect.map(
+      (stats): FileInfo => ({
+        type: fileType(stats),
+        size: stats.size,
+        mtimeMs: stats.mtimeMs,
+        dev: stats.dev,
+        ino: stats.ino,
+      }),
+    ),
   )
 
 /**
@@ -286,8 +293,23 @@ function attempt<A>(value: string, run: () => Promise<A>, missing = false) {
   })
 }
 
-const isMissing = (cause: unknown) =>
-  cause !== null &&
-  typeof cause === "object" &&
-  "code" in cause &&
-  (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+const mkdir = (value: string): Promise<void> =>
+  fs.mkdir(value, { recursive: true }).then(
+    () => undefined,
+    async (cause: unknown) => {
+      const code = errorCode(cause)
+      // Bun on Windows can throw EEXIST in recursive mode (oven-sh/bun#21901), and
+      // CreateDirectoryW returns ERROR_ACCESS_DENIED (EPERM) on existing volume roots.
+      if (code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") throw cause
+      const existing = await fs.stat(value).catch(() => undefined)
+      if (!existing?.isDirectory()) throw cause
+    },
+  )
+
+const errorCode = (cause: unknown) =>
+  cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined
+
+const isMissing = (cause: unknown) => {
+  const code = errorCode(cause)
+  return code === "ENOENT" || code === "ENOTDIR"
+}

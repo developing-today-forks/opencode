@@ -25,12 +25,12 @@ const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied:
 
 // Runs a program through Code Mode's own fetch global and returns what it returned, or the message it threw.
 const program = async (code: string) => {
-  const codeMode = CodeModeTool.create(
-    { tools: new Map() },
-    { full: false, agents: false },
-    (_, tool, input, ctx) => execute(tool, input, ctx),
-    allowAll,
-  )
+  const codeMode = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: false, agents: false },
+    executeTool: (_, tool, input, ctx) => execute(tool, input, ctx),
+    permission: allowAll,
+  })
   const result = await Effect.runPromise(
     codeMode.execute(
       {
@@ -129,9 +129,7 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
     expect(plain[0]?.host).toBe("example.com")
     expect(plain[0]?.serverName).toBeUndefined()
     // No validated addresses (literal or opt-in) leaves the URL untouched.
-    expect(CodeModeNetwork.connections(new URL("http://93.184.216.34/"))[0]?.url.href).toBe(
-      "http://93.184.216.34/",
-    )
+    expect(CodeModeNetwork.connections(new URL("http://93.184.216.34/"))[0]?.url.href).toBe("http://93.184.216.34/")
   })
 
   test("private, link-local and localhost destinations are denied without any request", async () => {
@@ -254,7 +252,9 @@ describe("Code Mode fetch outbound-network policy (#2310)", () => {
       expect(await program(`return await (await fetch("http://127.0.0.1:${server.port}/redirect")).text()`)).toContain(
         "denied",
       )
-      expect(await program(`return await (await fetch("http://localhost:${server.port}/host")).text()`)).toBe(`localhost:${server.port}`)
+      expect(await program(`return await (await fetch("http://localhost:${server.port}/host")).text()`)).toBe(
+        `localhost:${server.port}`,
+      )
       expect(hits).toBe(3)
     })
   })

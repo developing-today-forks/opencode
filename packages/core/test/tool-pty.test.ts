@@ -41,9 +41,8 @@ const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Pro
 
 const asserted: Permission.AssertInput[] = []
 let deniedShell: RegExp | undefined
-type AssertError = ReturnType<Permission.Interface["assert"]> extends Effect.Effect<unknown, infer E, unknown>
-  ? E
-  : never
+type AssertError =
+  ReturnType<Permission.Interface["assert"]> extends Effect.Effect<unknown, infer E, unknown> ? E : never
 
 const permission = permissionLayer({
   assert: (input) =>
@@ -92,6 +91,7 @@ const executionNode = makeGlobalNode({
       isActive: () => Effect.succeed(false),
       resume: () => Effect.void,
       wake: () => Effect.void,
+      poke: () => Effect.void,
       interrupt: () => Effect.succeed(false),
       awaitIdle: () => Effect.void,
     }),
@@ -317,7 +317,10 @@ describe("PtyTool", () => {
             call({ action: "write", id, input: "rm -rf /tmp/pty-pro" }, "call-write-partial"),
           )
           expect(partial.status).toBe("completed")
-          const completedLine = yield* executeTool(registry, call({ action: "write", id, input: "of\n" }, "call-write-rest"))
+          const completedLine = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "of\n" }, "call-write-rest"),
+          )
           expect(completedLine.status).toBe("error")
 
           deniedShell = undefined
@@ -338,11 +341,17 @@ describe("PtyTool", () => {
           const id = ptyIDFrom(textOf(spawned))
 
           // Partial command: delivered to the terminal and held as the scanner's pending prefix.
-          const partial = yield* executeTool(registry, call({ action: "write", id, input: "touch " }, "call-desync-partial"))
+          const partial = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "touch " }, "call-desync-partial"),
+          )
           expect(partial.status).toBe("completed")
 
           // Completing the prefix into a denied command is rejected; no bytes are delivered.
-          const denied = yield* executeTool(registry, call({ action: "write", id, input: "blocked\n" }, "call-desync-denied"))
+          const denied = yield* executeTool(
+            registry,
+            call({ action: "write", id, input: "blocked\n" }, "call-desync-denied"),
+          )
           expect(denied.status).toBe("error")
 
           // The scanner must still hold the delivered `touch ` prefix, so this write is scanned
@@ -370,7 +379,10 @@ describe("PtyTool", () => {
       withSession(directory, (registry) =>
         Effect.gen(function* () {
           deniedShell = /rm -rf/
-          const spawned = yield* executeTool(registry, call({ action: "spawn", command: "cat", title: "cat write test" }))
+          const spawned = yield* executeTool(
+            registry,
+            call({ action: "spawn", command: "cat", title: "cat write test" }),
+          )
           expect(spawned.status).toBe("completed")
           const id = ptyIDFrom(textOf(spawned))
 
@@ -408,7 +420,8 @@ describe("PtyTool", () => {
           expect(textOf(listed)).toBe("No terminals in this session.")
         }),
       ),
-    ))
+    ),
+  )
 
   remoteTest("spawn rejects a remote-only workdir before any host filesystem validation (opencode#3070)", () =>
     withDirectory((directory) =>
@@ -426,7 +439,8 @@ describe("PtyTool", () => {
           expect(textOf(listed)).toBe("No terminals in this session.")
         }),
       ),
-    ))
+    ),
+  )
 
   test("write and kill refuse a user-origin terminal in the same session (#3227)", () =>
     withDirectory((directory) =>

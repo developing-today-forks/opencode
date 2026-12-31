@@ -816,7 +816,7 @@ describe("claudeCodeAuth — renewal lead, rate-limit wait, and hold (#6120)", (
       const before = store.get(CREDENTIALS_PATH)
       const error = await apply(sources).catch((cause: unknown) => cause)
       expect(JSON.stringify(error)).toContain(`HTTP ${status}`)
-      expect(JSON.stringify(error)).toContain("ProviderInternal")
+      expect(JSON.stringify(error)).toContain('"problem":"internal"')
       expect(JSON.stringify(error)).not.toContain("Authentication")
       expect(JSON.stringify(error)).not.toContain("auth login claude-code")
       expect(store.get(CREDENTIALS_PATH)).toBe(before)
@@ -1708,7 +1708,7 @@ describe("standing renewal retry — the renewal outlives its request (code#8102
       },
     }
     const error = await apply(sources).catch((cause: unknown) => cause)
-    expect(JSON.stringify(error)).toContain("ProviderInternal")
+    expect(JSON.stringify(error)).toContain('"problem":"internal"')
     expect(JSON.stringify(error)).not.toContain("Authentication")
     await waitFor(() => JSON.parse(store.get(path)!).claudeAiOauth.accessToken === "tok-5xx")
     expect(exchanges).toBe(3)
@@ -1752,7 +1752,7 @@ describe("standing renewal retry — the renewal outlives its request (code#8102
       },
     }
     const error = await apply(sources).catch((cause: unknown) => cause)
-    expect(JSON.stringify(error)).toContain("ProviderInternal")
+    expect(JSON.stringify(error)).toContain('"problem":"internal"')
     await waitFor(() => events.some((event) => event.kind === "rejected"))
     expect(events.map((event) => event.kind)).toEqual(["attempt", "standing-scheduled", "attempt", "rejected"])
     expect(JSON.stringify(events)).toContain("HTTP 400")

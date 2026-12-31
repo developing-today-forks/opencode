@@ -6,7 +6,8 @@ import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Queue, RcMap
 import type { SqlError } from "effect/sql/SqlError"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { AppProcess } from "@opencode/util/process"
@@ -112,7 +113,8 @@ export const signalsLayer = Layer.effect(
   }),
 )
 
-export const signalsNode = makeGlobalNode({
+// Annotated: `SessionExecution.node`'s inferred type reaches back here through the Instance graph's plugins.
+export const signalsNode: LayerNode.Provider<Signals, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Signals,
   layer: signalsLayer,
   deps: [SessionExecution.node, Bus.node, AppProcess.node, FSUtil.node],

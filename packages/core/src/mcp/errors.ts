@@ -4,6 +4,8 @@ import { Schema } from "effect"
 
 // Kept free of the MCP SDK so modules that load at startup can match these errors without loading it.
 
+export const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+
 export class NeedsAuthError extends Schema.TaggedError<NeedsAuthError>()("MCP.NeedsAuthError", {
   server: Schema.String,
   message: Schema.String,
@@ -18,8 +20,12 @@ export class InvalidConfigError extends Schema.TaggedError<InvalidConfigError>()
 export class ConnectError extends Schema.TaggedError<ConnectError>()("MCP.ConnectError", {
   server: Schema.String,
   message: Schema.String,
-  /** The server was reached but refused or broke the handshake, so different connect options might succeed. */
-  answered: Schema.optional(Schema.Boolean),
+  /**
+   * Why connecting the same way again would fail the same way: `answered`, the server was reached but refused or broke
+   * the handshake, so only different connect options might succeed; `missing`, the server isn't there (a local
+   * command that doesn't exist, or a URL that answers 404 or 410).
+   */
+  refusal: Schema.optional(Schema.Literals(["answered", "missing"])),
 }) {}
 
 /** A legacy Streamable HTTP server no longer recognizes this connection's session; the lifecycle reconnects. */

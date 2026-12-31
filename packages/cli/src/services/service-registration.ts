@@ -3,7 +3,7 @@ export * as ServiceRegistration from "./service-registration"
 import { Service, type Info } from "@opencode/client/effect/service"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ProtectedPaths } from "@opencode/util/protected-paths"
-import { Effect, Schedule, Schema } from "effect"
+import { Duration, Effect, Schedule, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { OPENCODE_VERSION } from "../version"
@@ -18,6 +18,7 @@ export const register = Effect.fnUntraced(function* (options: {
   readonly id: string
   readonly file: string
   readonly shutdown: Effect.Effect<void>
+  readonly checkInterval?: Duration.Input
 }) {
   const fs = yield* FSUtil.Service
   const info = {
@@ -63,7 +64,7 @@ export const register = Effect.fnUntraced(function* (options: {
           }),
     ),
     Effect.filterOrFail(owns),
-    Effect.repeat(Schedule.spaced("5 seconds")),
+    Effect.repeat(Schedule.spaced(options.checkInterval ?? "5 seconds")),
     Effect.ignore,
     Effect.andThen(options.shutdown),
     Effect.forkScoped,

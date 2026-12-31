@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { ai, LanguageModel } from "../src/effect.js"
+import { ai } from "../src/effect.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import { ProviderShared } from "../src/protocols/shared.js"
 import { ToolEntry } from "../src/schema/index.js"
+import { languageModel } from "./lib/model.js"
 
 // Issue #2233 (decomposed from #1707): flattenTools joins namespace + leaf
 // names with an unescaped "_" and dedupes the result through a Map, so two
@@ -52,9 +53,9 @@ describe("flattenTools namespace flattening (#2233)", () => {
     expect(flat[0]?.description).toBe("tool b in namespace a")
   })
 
-  test("flattenToolRequest projects the same collision onto the request tools", () => {
+  test("flattenRequest projects the same collision onto the request tools", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: OpenAIResponses.api }),
+      model: languageModel({ id: "fake-model", provider: "fake", api: OpenAIResponses.api }),
       messages: [],
       tools: [
         {
@@ -65,7 +66,7 @@ describe("flattenTools namespace flattening (#2233)", () => {
         { name: "a_b", description: "top-level a_b", inputSchema: { type: "object" } },
       ],
     })
-    const { tools } = ProviderShared.flattenToolRequest(request)
+    const { tools } = ProviderShared.flattenRequest(request)
     expect(tools.map((entry) => entry.name)).toEqual(["a_b"])
     expect(tools[0]?.description).toBe("top-level a_b")
   })

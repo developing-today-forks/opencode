@@ -10,18 +10,19 @@ import { ConfigAgentV1 } from "../v1/config/agent.js"
 import { ConfigMigrateV1 } from "../v1/config/migrate.js"
 import { AbsolutePath } from "../schema.js"
 
+const agentSources = ConfigMarkdown.sources("agent")
+const modeSources = ConfigMarkdown.sources("mode", "*.md")
 const legacySources = [
-  { pattern: "{agent,agents}/**/*.md", primary: false },
-  { pattern: "{mode,modes}/*.md", primary: true },
+  { pattern: agentSources.pattern, primary: false },
+  { pattern: modeSources.pattern, primary: true },
 ] as const
-// Keep in sync with the legacySources patterns and the name-strip regex in decode.
-export const sourceDirectories = ["agent", "agents", "mode", "modes"] as const
+export const sourceDirectories = [...agentSources.directories, ...modeSources.directories]
 const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info)
 const decodeLegacyAgent = SchemaParser.decodeUnknownResult(ConfigAgentV1.Info)
 const formatIssue = SchemaIssue.makeFormatterDefault()
-const agentKeys = new Set(["variant", ...Object.keys(ConfigAgent.Info.fields)])
+const agentKeys = new Set(["name", "variant", ...Object.keys(ConfigAgent.Info.fields)])
 // Fields only V2 understands. A file that uses any of them is read as V2, whatever else it contains.
-const nativeKeys = ["permissions", "request", "system", "disabled"]
+const nativeKeys = ["permissions", "request", "system"]
 
 /**
  * The Documents a config entry carries for the agent definition layer: a
@@ -84,22 +85,31 @@ const decode = Effect.fnUntraced(function* (
   const name = path
     .relative(file.directory, file.filepath)
     .replaceAll("\\", "/")
-    .replace(/^(agent|agents|mode|modes)\//, "")
+    .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
     .replace(/\.md$/, "")
   const body = markdown.content.trim()
   const keys = Object.keys(markdown.data)
   const unsupported = keys.filter((key) => !agentKeys.has(key))
   const legacy = unsupported.length > 0 && !keys.some((key) => nativeKeys.includes(key))
-  const ignored = unsupported.filter((key) => key !== "name")
-  if (!legacy && ignored.length > 0)
-    yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: ignored })
+  if (!legacy && unsupported.length > 0)
+    yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: unsupported })
+  const frontmatter = { ...markdown.data }
+  // A disabled toggle does not make an otherwise-legacy file native; migrate it without dropping V1 fields.
+  if (legacy) {
+    frontmatter.disable = frontmatter.disabled ?? frontmatter.disable
+    delete frontmatter.disabled
+  }
+  // An empty body leaves the prompt unset, so a frontmatter-only file keeps the agent's existing prompt.
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
-        decodeLegacyAgent({ name, ...markdown.data, prompt: body }, { errors: "all" }),
+        decodeLegacyAgent({ name, ...frontmatter, ...(body ? { prompt: body } : {}) }, { errors: "all" }),
         ConfigMigrateV1.migrateAgent,
       )
-    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(markdown.data), system: body }, { errors: "all" })
+    : decodeAgent(
+        { ...ConfigMarkdown.joinLegacyVariant(frontmatter), ...(body ? { system: body } : {}) },
+        { errors: "all" },
+      )
   if (Result.isFailure(decoded)) {
     yield* Effect.logWarning("agent file skipped", {
       filepath: file.filepath,

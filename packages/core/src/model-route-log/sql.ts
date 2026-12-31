@@ -12,8 +12,10 @@ export type AttemptUsage = Pick<
   | "cacheWriteInputTokens"
   | "reasoningTokens"
   | "totalTokens"
-  | "cost"
->
+> & {
+  /** What the provider charged in USD; absent when it reported no charge. */
+  readonly cost?: number
+}
 
 type PricingEvidence = {
   /** Normalized accounting only: never store arbitrary provider metadata. Null in the array means a finish without usage. */

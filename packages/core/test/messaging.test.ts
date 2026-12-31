@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
+import path from "path"
 import { eq } from "drizzle-orm"
 import { DateTime, Effect, Fiber, Stream } from "effect"
 import { TestClock } from "effect/testing"
@@ -26,6 +27,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { ConfigMessaging } from "@opencode/schema/config/messaging"
 import { TuiEvent } from "@opencode/schema/tui-event"
 import { promptLocationNode } from "./fixture/prompt-location"
+import { tmpdir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
 
@@ -49,7 +51,11 @@ const it = testEffect(
   ),
 )
 
-const location = Location.Ref.make({ directory: AbsolutePath.make("/project") })
+// A real folder: a child session is refused when its parent's folder is gone.
+const project = await tmpdir()
+afterAll(() => project[Symbol.asyncDispose]())
+const directory = project.path
+const location = Location.Ref.make({ directory: AbsolutePath.make(directory) })
 
 /** A root with two children and one grandchild under the first child. */
 const family = Effect.gen(function* () {
@@ -85,7 +91,7 @@ describe("Messaging topics and presets", () => {
       expect(yield* name("user")).toBe(`${tree.grandchild.id}/user`)
       expect(yield* name("global")).toBe("global")
       expect(yield* name("roots")).toBe("global/roots")
-      expect(yield* name("workdir")).toBe("dir//project")
+      expect(yield* name("workdir")).toBe(`dir/${directory}`)
       expect(yield* name("project")).toBe(`project/${tree.root.projectID}`)
       expect(yield* name(`private@${tree.sibling.id}`)).toBe(`${tree.sibling.id}/private`)
       expect(yield* name("private@parent")).toBe(`${tree.child.id}/private`)
@@ -183,10 +189,10 @@ describe("Messaging topics and presets", () => {
       expect(values.get("all_root_sessions")?.split(",").toSorted()).toEqual(
         [tree.root.id, tree.stranger.id].toSorted(),
       )
-      expect(values.get("pwd")).toBe("/project")
-      expect(values.get("session_dir")).toBe("/project")
-      expect(values.get("parent_dir")).toBe("/")
-      expect(values.get("original_dir")).toBe("/project")
+      expect(values.get("pwd")).toBe(directory)
+      expect(values.get("session_dir")).toBe(directory)
+      expect(values.get("parent_dir")).toBe(path.dirname(directory))
+      expect(values.get("original_dir")).toBe(directory)
       expect(values.get("private_link")).toBe("/bidi/")
       expect(values.get("today")).toMatch(/^\d{4}-\d{2}-\d{2}$/)
       expect(values.get("session_start_date_hour")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/)
@@ -208,7 +214,7 @@ describe("Messaging topics and presets", () => {
       const tree = yield* family
       const vars = yield* MessagingVars.Service
       const messaging = yield* Messaging.Service
-      yield* vars.configure(new ConfigMessaging.Info({ vars: { toString: "configured" } }), "/project")
+      yield* vars.configure(new ConfigMessaging.Info({ vars: { toString: "configured" } }), directory)
       yield* messaging.setVar({ as: tree.root.id, name: "constructor", value: "ctor" })
       yield* messaging.setVar({ as: tree.root.id, name: "__proto__", value: "proto" })
       const listed = yield* messaging.vars({
@@ -235,13 +241,13 @@ describe("Messaging topics and presets", () => {
       const messaging = yield* Messaging.Service
       yield* vars.configure(
         new ConfigMessaging.Info({ session_start: "Project start {session_id}", delivery: { direct: "inbox" } }),
-        "/project",
+        directory,
       )
       yield* vars.configure(
         new ConfigMessaging.Info({ session_start: "Elsewhere", delivery: { direct: "none" } }),
         "/other",
       )
-      // The latest config applied came from /other; sessions in /project keep their own.
+      // The latest config applied came from /other; sessions in the project keep their own.
       expect(yield* vars.sessionStart(tree.child.id)).toBe(`Project start ${tree.child.id}`)
       expect((yield* messaging.send({ as: tree.child.id, to: "parent", text: "configured?" })).delivered).toEqual([
         { session: tree.root.id, delivery: "inbox" },
@@ -253,10 +259,10 @@ describe("Messaging topics and presets", () => {
       yield* messaging.reranker.register(
         () => (_, candidates) =>
           Effect.sync(() => {
-            calls.push("/project")
+            calls.push(directory)
             return candidates.map((candidate) => candidate.key)
           }),
-        "/project",
+        directory,
       )
       yield* messaging.reranker.register(
         () => (_, candidates) =>
@@ -267,7 +273,7 @@ describe("Messaging topics and presets", () => {
         "/other",
       )
       yield* messaging.query({ as: tree.child.id, query: "configured", match: "advanced" })
-      expect(calls).toEqual(["/project"])
+      expect(calls).toEqual([directory])
       // A location that has not activated gets no other location's reranker.
       const sessions = yield* Session.Service
       const inactive = yield* sessions.create({
@@ -276,7 +282,7 @@ describe("Messaging topics and presets", () => {
       expect((yield* messaging.query({ as: inactive.id, query: "configured", match: "advanced" })).note).toContain(
         "needs a language model",
       )
-      expect(calls).toEqual(["/project"])
+      expect(calls).toEqual([directory])
       yield* messaging.query(
         { as: tree.child.id, query: "configured", match: "advanced" },
         {
@@ -287,7 +293,7 @@ describe("Messaging topics and presets", () => {
             }),
         },
       )
-      expect(calls).toEqual(["/project", "explicit"])
+      expect(calls).toEqual([directory, "explicit"])
     }),
   )
 

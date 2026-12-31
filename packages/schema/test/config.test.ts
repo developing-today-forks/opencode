@@ -231,10 +231,27 @@ describe("ConfigModelRoutes field descriptions", () => {
           "quotaCooldownMs",
         ],
       ],
-      [ConfigModelRoutes.Window, ["daysOfWeek", "daysOfMonth", "dates", "excludeDates", "excludeWindows", "start", "end", "timezone", "from", "until"]],
+      [
+        ConfigModelRoutes.Window,
+        [
+          "daysOfWeek",
+          "daysOfMonth",
+          "dates",
+          "excludeDates",
+          "excludeWindows",
+          "start",
+          "end",
+          "timezone",
+          "from",
+          "until",
+        ],
+      ],
       [ConfigModelRoutes.Schedule, ["id", "targets", "factor", "weight", "note"]],
       [ConfigModelRoutes.GlobalSchedule, ["providers", "models", "targets", "routes", "factor", "weight"]],
-      [ConfigModelRoutes.Route, ["budgets", "hedgeAfterMs", "attempts", "autonomy", "selection", "weights", "schedules", "limit"]],
+      [
+        ConfigModelRoutes.Route,
+        ["budgets", "hedgeAfterMs", "attempts", "autonomy", "selection", "weights", "schedules", "limit"],
+      ],
       [ConfigModelRoutes.Target, ["defaultVariant", "variants", "until", "limit"]],
       [ConfigModelRoutes.Tuning, ["enabled", "intervalMinutes", "windowHours", "notes"]],
       [ConfigModelRoutes.Log, ["captureErrorBodies"]],
@@ -548,8 +565,7 @@ describe("ConfigModel.Selection segment spelling (#456)", () => {
   })
 
   test("rejects variant slash spellings with empty sub-segments like Model.Ref.parse (#467)", () => {
-    for (const variant of ["a//b", "a/", "/b", "/"])
-      expect(() => Model.Ref.parse(`openai/gpt-4#${variant}`)).toThrow()
+    for (const variant of ["a//b", "a/", "/b", "/"]) expect(() => Model.Ref.parse(`openai/gpt-4#${variant}`)).toThrow()
     expect(String(Model.Ref.parse("openai/gpt-4#a/b").variant)).toBe("a/b")
   })
 
@@ -652,10 +668,18 @@ describe("ConfigExperimental routes.settings (#1140)", () => {
 
   test("accepts escalation pairs at the cross-field boundary (#1163)", () => {
     // Equality is valid: every outcome in the window giving up reaches the threshold exactly.
-    expect(decode({ routes: { settings: { escalation: { afterGiveUps: 5, outcomeWindow: 5 } } } }).routes?.settings?.escalation?.afterGiveUps).toBe(5)
+    expect(
+      decode({ routes: { settings: { escalation: { afterGiveUps: 5, outcomeWindow: 5 } } } }).routes?.settings
+        ?.escalation?.afterGiveUps,
+    ).toBe(5)
     // One-sided values at the default of the other side (afterGiveUps 2, outcomeWindow 5) are valid.
-    expect(decode({ routes: { settings: { escalation: { afterGiveUps: 5 } } } }).routes?.settings?.escalation?.afterGiveUps).toBe(5)
-    expect(decode({ routes: { settings: { escalation: { outcomeWindow: 2 } } } }).routes?.settings?.escalation?.outcomeWindow).toBe(2)
+    expect(
+      decode({ routes: { settings: { escalation: { afterGiveUps: 5 } } } }).routes?.settings?.escalation?.afterGiveUps,
+    ).toBe(5)
+    expect(
+      decode({ routes: { settings: { escalation: { outcomeWindow: 2 } } } }).routes?.settings?.escalation
+        ?.outcomeWindow,
+    ).toBe(2)
     // The invariant also holds decoding Escalation on its own.
     const decodeEscalation = Schema.decodeUnknownSync(ConfigModelRoutes.Escalation)
     expect(decodeEscalation({ afterGiveUps: 2, outcomeWindow: 2 }).afterGiveUps).toBe(2)
@@ -674,9 +698,7 @@ describe("ConfigExperimental routes.settings (#1140)", () => {
     const decodeGlobalSchedule = Schema.decodeUnknownSync(ConfigModelRoutes.GlobalSchedule)
     expect(decodeGlobalSchedule({ when: {}, factor: 2 }).factor).toBe(2)
     expect(decodeGlobalSchedule({ when: {}, weight: 5 }).weight).toBe(5)
-    expect(() => decodeGlobalSchedule({ when: {}, factor: 2, weight: 5 })).toThrow(
-      "exactly one of factor and weight",
-    )
+    expect(() => decodeGlobalSchedule({ when: {}, factor: 2, weight: 5 })).toThrow("exactly one of factor and weight")
     expect(() => decodeGlobalSchedule({ when: {} })).toThrow("exactly one of factor and weight")
   })
 })
@@ -687,18 +709,43 @@ test("wildcard switches are reserved flag names", () => {
 })
 
 describe("Config.Patch", () => {
-  test("accepts title model updates, clears, and omits undefined keys", () => {
+  test("accepts agent model updates, clears, and omits undefined keys", () => {
     const decode = Schema.decodeUnknownSync(Config.Patch)
     const encode = Schema.encodeSync(Config.Patch)
 
-    const short = decode({ agents: { title: { model: "anthropic/claude-haiku-5-5" } } })
+    const short = decode({
+      agents: {
+        title: { model: "anthropic/claude-haiku-5-5" },
+        explore: { model: "anthropic/claude-haiku-5-5#low" },
+        general: { model: "openai/gpt-5#high" },
+      },
+    })
     expect(short.agents?.title?.model).toBe("anthropic/claude-haiku-5-5")
+    expect(short.agents?.explore?.model).toBe("anthropic/claude-haiku-5-5#low")
+    expect(short.agents?.general?.model).toBe("openai/gpt-5#high")
     expect(encode(short)).not.toHaveProperty("shell")
 
-    const cleared = decode({ agents: { title: { model: null } } })
+    const cleared = decode({ agents: { title: { model: null }, explore: { model: null } } })
     expect(cleared.agents?.title?.model).toBeNull()
-    expect(encode(cleared)).toEqual({ agents: { title: { model: null } } })
+    expect(cleared.agents?.explore?.model).toBeNull()
+    expect(encode(cleared)).toEqual({ agents: { title: { model: null }, explore: { model: null } } })
 
     expect(() => decode({ agents: { title: { model: "not-a-model-ref" } } })).toThrow()
+  })
+
+  test("accepts experimental remote_gui_plugins updates, clears, and omits undefined keys", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+
+    const on = decode({ experimental: { remote_gui_plugins: true } })
+    expect(on.experimental?.remote_gui_plugins).toBe(true)
+    expect(encode(on)).toEqual({ experimental: { remote_gui_plugins: true } })
+    expect(encode(on).experimental).not.toHaveProperty("mcp_apps")
+
+    expect(decode({ experimental: { remote_gui_plugins: false } }).experimental?.remote_gui_plugins).toBe(false)
+    expect(encode(decode({ experimental: { remote_gui_plugins: null } }))).toEqual({
+      experimental: { remote_gui_plugins: null },
+    })
+    expect(() => decode({ experimental: { remote_gui_plugins: "yes" } })).toThrow()
   })
 })

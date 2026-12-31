@@ -502,52 +502,31 @@ describe("LocationServiceMap", () => {
           const media = ["generate_image", "generate_video"]
           const builtIn = (name: string) => name !== "execute" && !media.includes(name)
           const blockedTools = blockedState.tools.map((tool) => tool.name)
-          expect(blockedTools.filter(builtIn).sort()).toEqual([
-            "edit",
+          // The fork's always-direct tools stay outside Code Mode, so they are listed even with full_codemode on.
+          const expectedBuiltIns = [
+            "cancel",
             "glob",
             "grep",
+            "handoff",
             "mcpx_discover",
             "mcpx_exec",
             "mcpx_project",
             "mcpx_retract",
-            "patch",
             "plan_info",
             "pty",
             "question",
-            "read",
-            "shell",
             "skill",
             "subagent",
             "webfetch",
-            "websearch",
-            "write",
-          ])
+          ]
+          expect(blockedTools.filter(builtIn).sort()).toEqual(expectedBuiltIns)
           const allowedState = yield* update(allowed.path, allowedID)
           expect(allowedState.providers.some((provider) => provider.id === allowedID)).toBe(true)
           expect(allowedState.providers.some((provider) => provider.id === blockedID)).toBe(false)
           const allowedTools = allowedState.tools.map((tool) => tool.name)
           expect(blockedTools.includes("execute")).toBe(allowedTools.includes("execute"))
           media.forEach((name) => expect(allowedTools.includes(name)).toBe(blockedTools.includes(name)))
-          expect(allowedTools.filter(builtIn).sort()).toEqual([
-            "edit",
-            "glob",
-            "grep",
-            "mcpx_discover",
-            "mcpx_exec",
-            "mcpx_project",
-            "mcpx_retract",
-            "patch",
-            "plan_info",
-            "pty",
-            "question",
-            "read",
-            "shell",
-            "skill",
-            "subagent",
-            "webfetch",
-            "websearch",
-            "write",
-          ])
+          expect(allowedTools.filter(builtIn).sort()).toEqual(expectedBuiltIns)
         }),
       ),
     ),
@@ -755,7 +734,6 @@ describe("LocationServiceMap", () => {
     ),
   )
 
-
   it.live("presents a route's configured context cap as its model limit", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((dir) =>
@@ -846,11 +824,7 @@ describe("LocationServiceMap", () => {
             // per-element ceiling, so compaction cannot bypass any target's cap.
             expect(presented?.limit.context).toBe(100_000)
             const definition = presented ? ModelRoute.definition(presented) : undefined
-            expect(definition?.targetLimits).toEqual([
-              { context: 100_000 },
-              { context: 100_000 },
-              { context: 200_000 },
-            ])
+            expect(definition?.targetLimits).toEqual([{ context: 100_000 }, { context: 100_000 }, { context: 200_000 }])
           }).pipe(
             Effect.provide(
               LocationServiceMap.Service.get(Location.Ref.make({ directory: AbsolutePath.make(dir.path) })),

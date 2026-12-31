@@ -1,3 +1,4 @@
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
@@ -51,8 +52,16 @@ interface ExchangeCall {
 /** A fake /muse-code/key endpoint: records each exchange, answers via `respond`. */
 const fakeExchange = (respond: (nth: number) => unknown) => {
   const calls: Array<ExchangeCall> = []
-  const fetchFn = (async (url: unknown, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
-    calls.push({ url: String(url), method: init?.method ?? "GET", headers: init?.headers ?? {}, body: init?.body ?? "" })
+  const fetchFn = (async (
+    url: unknown,
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
+  ) => {
+    calls.push({
+      url: String(url),
+      method: init?.method ?? "GET",
+      headers: init?.headers ?? {},
+      body: init?.body ?? "",
+    })
     return new Response(JSON.stringify(respond(calls.length)), {
       status: 200,
       headers: { "content-type": "application/json" },
@@ -64,7 +73,11 @@ const fakeExchange = (respond: (nth: number) => unknown) => {
 type Handler = Parameters<typeof dynamicResponse>[0]
 type HandlerInput = Parameters<Handler>[0]
 
-const generate = (model: Parameters<typeof ai.request>[0]["model"], request: Record<string, unknown>, handler: Handler) =>
+const generate = (
+  model: Parameters<typeof ai.request>[0]["model"],
+  request: Record<string, unknown>,
+  handler: Handler,
+) =>
   generateResponse(ai.request({ model, ...request } as Parameters<typeof ai.request>[0]), {}).pipe(
     Effect.provide(dynamicResponse(handler)),
   )
@@ -76,9 +89,9 @@ it.effect("MuseDirect composes the native Meta Responses route under its own pro
     expect(model.provider).toBe("_muse")
     expect(model.api.metadataKey).toBe("_muse")
     expect(model.api.baseURL).toBe("https://api.meta.ai/v1")
-    expect(model.api.path).toBe("/responses")
+    expect(internal(model.api).path).toBe("/responses")
     expect(MuseDirectResponses.protocol.id).toBe("muse-direct-responses")
-    expect(model.api.protocol.body).toBe(MuseDirectResponses.protocol.body)
+    expect(internal(model.api).protocol.body).toBe(MuseDirectResponses.protocol.body)
     expect(MuseDirectResponses.protocol.stream.event).toBe(MetaResponses.protocol.stream.event)
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello" }))
     expect(compiled.protocol).toBe("muse-direct-responses")
@@ -348,9 +361,11 @@ it.effect("an over-cap key-exchange response is rejected instead of buffered who
       sources: { readFile: () => accountFile, fetchFn: bigOk.fetchFn },
     })
     const okCalls: Array<Call> = []
-    const okError = yield* generate(directOk.model("muse-spark-1.3-contributor"), { prompt: "Hello" }, handler(okCalls)).pipe(
-      Effect.flip,
-    )
+    const okError = yield* generate(
+      directOk.model("muse-spark-1.3-contributor"),
+      { prompt: "Hello" },
+      handler(okCalls),
+    ).pipe(Effect.flip)
     expect(String(okError)).toContain("exceeded")
     expect(okCalls).toHaveLength(0)
 
@@ -362,9 +377,11 @@ it.effect("an over-cap key-exchange response is rejected instead of buffered who
       sources: { readFile: () => accountFile, fetchFn: bigErrFetch },
     })
     const errCalls: Array<Call> = []
-    const errError = yield* generate(directErr.model("muse-spark-1.3-contributor"), { prompt: "Hello" }, handler(errCalls)).pipe(
-      Effect.flip,
-    )
+    const errError = yield* generate(
+      directErr.model("muse-spark-1.3-contributor"),
+      { prompt: "Hello" },
+      handler(errCalls),
+    ).pipe(Effect.flip)
     expect(String(errError)).toContain("exceeded")
     expect(errCalls).toHaveLength(0)
   }),

@@ -49,8 +49,8 @@ describe("scanSource", () => {
       "f.ts",
       [
         "return c.json({ ok: true })",
-        "return c.text(\"Not Found\")",
-        "yield* api.json(\"POST\", path, { body: {} })",
+        'return c.text("Not Found")',
+        'yield* api.json("POST", path, { body: {} })',
         "const out = yield* generate.text({ prompt })",
         "const a = await response.json()",
       ].join("\n"),
@@ -118,7 +118,6 @@ describe("script scan roots (#1394)", () => {
     expect(SCAN_ROOTS).toContain("packages/ai/script")
     expect(SCAN_ROOTS).toContain("packages/cli/script")
     expect(SCAN_ROOTS).toContain("packages/core/script")
-    expect(SCAN_ROOTS).toContain("packages/patchmark/scripts")
     expect(SCAN_ROOTS).toContain("packages/sdk/script")
     expect(SCAN_ROOTS).toContain("packages/util/script")
     expect(SCAN_ROOTS).toContain("services/site/script")

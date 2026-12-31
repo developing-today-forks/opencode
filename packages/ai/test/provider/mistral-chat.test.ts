@@ -1,7 +1,8 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LanguageModel, StreamEvent, Media, Message, SystemPart, ToolCallPart, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, SystemPart, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { Mistral } from "../../src/providers/mistral.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -9,6 +10,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const model = Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest")
 const request = ai.request({ model, prompt: "Hello" })
@@ -26,7 +28,7 @@ describe("Mistral Chat", () => {
     expect(model.provider).toBe("mistral")
     expect(model.api.name).toBe("mistral-chat")
     expect(model.api.metadataKey).toBe("mistral")
-    expect(model.api.protocol.id).toBe("mistral-chat")
+    expect(internal(model.api).protocol.id).toBe("mistral-chat")
     expect(model.api.baseURL).toBe("https://api.mistral.ai/v1")
     expect(entrypoint.model).toBeFunction()
   })
@@ -242,7 +244,7 @@ describe("Mistral Chat", () => {
 
       const unsupported = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
+          model: languageModel({ ...model, capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
           affinity: "common-key",
           native: { promptCacheKey: "native-key" },
@@ -298,10 +300,10 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }),
-            }),
+            Message.user([
+              { type: "media", media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }) },
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            ]),
             Message.tool({
               id: "Ab12Cd34E",
               name: "inspect",
@@ -310,6 +312,7 @@ describe("Mistral Chat", () => {
                 { type: "text", text: "Result" },
                 { type: "file", mime: "image/jpeg", uri: "https://assets.example.test/output.jpg" },
                 { type: "file", mime: "application/pdf", uri: "cGRm" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
               ],
             }),
           ],
@@ -318,7 +321,10 @@ describe("Mistral Chat", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "user",
-          content: [{ type: "image_url", image_url: "https://assets.example.test/input.png" }],
+          content: [
+            { type: "image_url", image_url: "https://assets.example.test/input.png" },
+            { type: "input_audio", input_audio: "UklGRg==" },
+          ],
         },
         {
           role: "tool",
@@ -328,6 +334,7 @@ describe("Mistral Chat", () => {
             { type: "text", text: "Result" },
             { type: "image_url", image_url: "https://assets.example.test/output.jpg" },
             { type: "document_url", document_url: "data:application/pdf;base64,cGRm" },
+            { type: "input_audio", input_audio: "SUQz" },
           ],
         },
       ])
@@ -401,11 +408,9 @@ describe("Mistral Chat", () => {
 
       expect(response.reasoning).toBe("Consider")
       expect(response.text).toBe("Answer")
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(
-        response.events
-          .filter((event) => event.type === "reasoning-delta")
-          .map((event) => [event.text, event.providerMetadata]),
+        response.events.filter((event) => event.type === "reasoning-delta").map((event) => [event.text, event.native]),
       ).toEqual([
         ["Con", undefined],
         ["sider", undefined],
@@ -414,7 +419,7 @@ describe("Mistral Chat", () => {
         {
           type: "reasoning",
           text: "Consider",
-          providerMetadata: {
+          native: {
             mistral: {
               thinking: {
                 type: "thinking",
@@ -462,13 +467,13 @@ describe("Mistral Chat", () => {
           ),
         ),
       )
-      expect(response.events.find((event) => event.type === "reasoning-start")?.providerMetadata).toBeUndefined()
+      expect(response.events.find((event) => event.type === "reasoning-start")?.native).toBeUndefined()
       expect(response.events.filter((event) => event.type === "reasoning-delta")).toEqual([])
       expect(response.message.content).toEqual([
         {
           type: "reasoning",
           text: "",
-          providerMetadata: {
+          native: {
             mistral: { thinking: { type: "thinking", thinking: [], marker: "opaque" } },
           },
         },
@@ -516,29 +521,27 @@ describe("Mistral Chat", () => {
             event.type === "tool-call",
         ),
       ).toEqual([
-        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-start", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
           name: "lookup",
           text: '{"city":',
-          input: {},
         },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
           name: "lookup",
           text: '"Paris"}',
-          input: { city: "Paris" },
         },
-        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", providerMetadata: undefined },
+        { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
           type: "tool-call",
           id: "Ab12Cd34E",
           name: "lookup",
           input: { city: "Paris" },
           providerExecuted: undefined,
-          providerMetadata: undefined,
+          native: undefined,
         },
       ])
       expect(response.events.filter((event) => event.type === "tool-call")).toHaveLength(1)
@@ -547,7 +550,7 @@ describe("Mistral Chat", () => {
 
   it.effect("rejects scalar tool arguments explicitly at the protocol boundary (#2229)", () =>
     Effect.gen(function* () {
-      // Oracle: the generate call fails with an InvalidProviderOutput naming
+      // Oracle: the generate call fails with an InvalidOutput naming
       // the tool and the scalar kind, instead of completing with a tool call
       // whose input is a scalar that fails downstream object expectations.
       for (const [argumentsText, kind] of [
@@ -570,7 +573,7 @@ describe("Mistral Chat", () => {
           ),
           Effect.flip,
         )
-        expect(error).toMatchObject({ _tag: "AI.Error", reason: { _tag: "InvalidProviderOutput" } })
+        expect(error).toMatchObject({ _tag: "AI.Error", reason: { _tag: "InvalidOutput" } })
         expect(error.message).toContain(`Mistral Chat tool call lookup arguments must be a JSON object, got ${kind}`)
       }
     }),
@@ -590,7 +593,7 @@ describe("Mistral Chat", () => {
         ),
         Effect.flip,
       )
-      expect(error).toMatchObject({ _tag: "AI.Error", reason: { _tag: "InvalidProviderOutput" } })
+      expect(error).toMatchObject({ _tag: "AI.Error", reason: { _tag: "InvalidOutput" } })
       expect(error.message).toContain("Mistral Chat tool call lookup arguments must be a JSON object, got number")
     }),
   )
@@ -725,6 +728,16 @@ describe("Mistral Chat", () => {
     }),
   )
 
+  it.effect("counts reasoning within completion tokens", () =>
+    Effect.gen(function* () {
+      const usage = { prompt_tokens: 7, completion_tokens: 12, completion_tokens_details: { reasoning_tokens: 9 } }
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))))
+      expect(response.usage).toMatchObject({ outputTokens: 12, reasoningTokens: 9, totalTokens: 19 })
+    }),
+  )
+
   it.effect("maps usage variants and clamps cache reads", () =>
     Effect.gen(function* () {
       for (const usage of [
@@ -766,8 +779,8 @@ describe("Mistral Chat", () => {
       }
 
       for (const [raw, tag] of [
-        ["error", "UnknownProvider"],
-        ["network_error", "ProviderInternal"],
+        ["error", "Provider"],
+        ["network_error", "Provider"],
       ] as const) {
         const event = { ...chunk({}, raw), diagnostics: { trace: "failure" } }
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
@@ -830,6 +843,21 @@ describe("Mistral Chat", () => {
         Effect.flip,
       )
       expect(lateContent.message).toContain("content after the finish reason")
+
+      const unknownFinish = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              chunk({
+                tool_calls: [{ index: 0, id: "abc123456", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              chunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(unknownFinish.toolCalls).toEqual([])
+      expect(unknownFinish.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 

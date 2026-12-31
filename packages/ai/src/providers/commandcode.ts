@@ -25,10 +25,11 @@
 // coordinator repoints the config block at this package; nothing here
 // re-enables it.
 import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
 import { CommandCode } from "../protocols/commandcode.js"
 import { Auth } from "../route/auth.js"
 import type { RequestOptions } from "../schema/index.js"
-import { LanguageModel, mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
+import { mergeNativeOptions, ProviderID, type ModelID } from "../schema/index.js"
 import { CommandCodeAuth, type CredentialSources } from "./commandcode-auth.js"
 
 export const id = ProviderID.make("_commandcode")
@@ -51,6 +52,8 @@ export type Config = Omit<RequestOptions, "providerOptions"> & {
 
 export type Settings = ProviderPackage.Settings &
   ProviderOptionsInput & {
+    readonly native?: ProviderOptionsInput
+    readonly providerOptions?: ProviderOptionsInput
     readonly baseURL?: string
     readonly apiKey?: string
     readonly cliVersion?: string
@@ -117,10 +120,10 @@ const configuredApi = (input: Config) => {
 }
 
 export const configure = (input: Config = {}) => {
+  const built = Provider.make({ id, apis: { language: configuredApi(input) } })()
   return {
     id,
-    model: (modelID: string | ModelID) =>
-      LanguageModel.make<ProviderOptionsInput>({ id: modelID, provider: id, api: configuredApi(input) }),
+    model: (modelID: string | ModelID) => built.model(modelID),
     configure,
   }
 }
@@ -129,14 +132,21 @@ export const provider = configure()
 
 export const model: ProviderPackage.Definition<Settings, ProviderOptionsInput>["model"] = (
   modelID,
-  { baseURL, apiKey, cliVersion, body, headers, ...providerOptions },
+  { baseURL, apiKey, cliVersion, body, headers, native, providerOptions, ...settings },
 ) =>
   configure({
     baseURL,
     apiKey,
     cliVersion,
-    http: headers === undefined && body === undefined ? undefined : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
-    providerOptions,
+    http:
+      headers === undefined && body === undefined
+        ? undefined
+        : { ...(headers ? { headers } : {}), ...(body === undefined ? {} : { body }) },
+    // Package settings also carry connection keys (`provider`), so only the options this protocol reads are forwarded.
+    providerOptions: Object.fromEntries(
+      Object.entries({ ...settings, ...providerOptions }).filter(([key]) => CommandCode.nativeKeys.includes(key)),
+    ),
+    native,
   }).model(modelID)
 
 export * as Commandcode from "./commandcode.js"

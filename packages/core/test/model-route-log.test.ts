@@ -10,7 +10,7 @@ import { ModelRouteLog } from "@opencode/core/model-route-log"
 import { QuotaCurrent } from "@opencode/core/quota-current"
 import { ModelRouteReview } from "@opencode/core/model-route-review"
 import { ModelUsage } from "@opencode/core/model-usage"
-import { AIError, AuthenticationError, QuotaExceededError, RateLimitError, Usage } from "@opencode/ai/effect"
+import { AIError, Usage } from "@opencode/ai/effect"
 import { RouteStatsTool } from "@opencode/core/tool/plugin/route-stats"
 import { RouteUsageTool } from "@opencode/core/tool/plugin/route-usage"
 import { RouteAttemptTable, RouteDecisionTable, RouteHealthTable } from "@opencode/core/model-route-log/sql"
@@ -1527,18 +1527,38 @@ describe("ModelRouteLog.observer", () => {
               nonCachedInputTokens: 100,
               outputTokens: 20,
               cacheReadInputTokens: 0,
-              providerMetadata: { test: { arbitrary: "not part of accounting" } },
+              native: { test: { arbitrary: "not part of accounting" } },
             }),
           ],
           expected: 0.0004,
         },
-        { id: "reported", costs: prices, usage: [Usage.make({ cost: 0.75 })], expected: 0.75 },
-        { id: "zero", costs: prices, usage: [Usage.make({ cost: 0, nonCachedInputTokens: 100 })], expected: 0 },
+        {
+          id: "reported",
+          costs: prices,
+          usage: [Usage.make({ cost: { usd: 0.75, source: "provider" } })],
+          expected: 0.75,
+        },
+        {
+          id: "zero",
+          costs: prices,
+          usage: [Usage.make({ cost: { usd: 0, source: "provider" }, nonCachedInputTokens: 100 })],
+          expected: 0,
+        },
         { id: "missing-usage", costs: prices, usage: [], expected: null },
         { id: "empty-usage", costs: prices, usage: [Usage.make({})], expected: null },
         { id: "missing-price", costs: [], usage: [Usage.make({ nonCachedInputTokens: 100 })], expected: null },
-        { id: "measured-zero", costs: prices, usage: [Usage.make({ nonCachedInputTokens: 0, outputTokens: 0 })], expected: 0 },
-        { id: "partial", costs: prices, usage: [Usage.make({ cost: 0.1 }), undefined], expected: null },
+        {
+          id: "measured-zero",
+          costs: prices,
+          usage: [Usage.make({ nonCachedInputTokens: 0, outputTokens: 0 })],
+          expected: 0,
+        },
+        {
+          id: "partial",
+          costs: prices,
+          usage: [Usage.make({ cost: { usd: 0.1, source: "provider" } }), undefined],
+          expected: null,
+        },
       ]
       for (const item of cases) {
         ModelRouteLog.observer({
@@ -1630,7 +1650,7 @@ describe("ModelRouteLog.observer", () => {
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const failure = new AIError({
-        reason: new QuotaExceededError({ message: "out of quota", body: '{"detail":"try again later"}' }),
+        reason: new AIError.QuotaExceeded({ message: "out of quota", body: '{"detail":"try again later"}' }),
       })
       ModelRouteLog.observer({
         routeID: "gen",
@@ -1659,9 +1679,9 @@ describe("ModelRouteLog.observer", () => {
           failure,
           outputStarted: false,
         })
-      attemptFor("auth", new AIError({ reason: new AuthenticationError({ message: "bad key" }) }))
-      attemptFor("quota", new AIError({ reason: new QuotaExceededError({ message: "out of quota" }) }))
-      attemptFor("rate", new AIError({ reason: new RateLimitError({ message: "slow down" }) }))
+      attemptFor("auth", new AIError({ reason: new AIError.Authentication({ message: "bad key" }) }))
+      attemptFor("quota", new AIError({ reason: new AIError.QuotaExceeded({ message: "out of quota" }) }))
+      attemptFor("rate", new AIError({ reason: new AIError.RateLimit({ message: "slow down" }) }))
       attemptFor("plain", new Error("boom"))
       yield* Effect.sleep("100 millis")
       const rows = yield* db.select().from(RouteAttemptTable).all()

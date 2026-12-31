@@ -15,4 +15,4 @@ Returns: `{ location: Location.PublicRef; data: Provider.InfoWithModels }`
 ## Types
 
 - `Location.PublicRef`: `{ directory: string }`
-- `Provider.InfoWithModels`: `{ id, canonical, integrationID, instanceOf, name, activation, package, compatibility, settings, headers, body, models }`
+- `Provider.InfoWithModels`: `{ id, canonical, integrationID, instanceOf, name, activation, package, compatibility, settings, headers, body, experimental, models }`
