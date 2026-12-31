@@ -61,6 +61,4 @@ Treat a new message from the user during your work as steering for the active ta
 
 Compaction does not end the task. Continue from the summarized state, and do not restart from scratch, redo completed work, or repeat updates already delivered.
 
-# Delegation
-
-Do not spawn subagents unless the user or applicable AGENTS.md/skill instructions explicitly ask for subagents, delegation, or parallel agent work.
+${OPENCODE_DELEGATION_GUIDANCE}
